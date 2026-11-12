@@ -277,13 +277,13 @@ pnpm remove dsh-butler
 ```bash
 npm run check:all   # 语法检查：index.js + src / examples / tests / scripts 下每个 .js/.mjs（当前 76 个文件；不含根 client.js，它由 verify:layout 与 npm run check 覆盖）
 npm run check       # 只查两个入口（index.js、src/index.js），装完快速自检用
-npm run smoke       # 合并冒烟：hub / team / t41 / wechat / repair2 / bridge / client-widgets / guide 八套 + 契约接缝自检 + 接线自检，条数以当次输出为准（当前 577）
+npm run smoke       # 合并冒烟：hub / team / t41 / wechat / repair2 / bridge / client-widgets / guide 八套 + 契约接缝自检 + 接线自检，条数以当次输出为准（当前 581）
 npm run acceptance  # 四层验收脚本（交付层 / 结构层 / 可复算层 / 行为层，共 18 项）
 npm run verify:layout  # 只跑布局避让纯函数（22 条），改 client.js 布局后可单独快跑
 npm run example     # 不装宿主的最小示例
 ```
 
-2026-11-13 实测（全绿）：`check:all` **76 个文件**、`smoke` **577/577**（基线 202，+375）、`acceptance` **18/18**、`verify:layout` **22/22**、`suite-client-widgets` **47/47**、`suite-bridge` **146/146**、`suite-guide` **31/31**。
+2026-11-13 实测（全绿）：`check:all` **76 个文件**、`smoke` **581/581**（基线 202，+379）、`acceptance` **18/18**、`verify:layout` **22/22**、`suite-client-widgets` **47/47**、`suite-bridge` **146/146**、`suite-guide` **31/31**。
 
 套件条数会随改动变化，**每次增减都要同步**：本节、`scripts/verify/run-acceptance.mjs` 的 `SMOKE_BASELINE`、以及 `tests/smoke.mjs` 的 `BASELINE`（后者目前是 202，只作「不许倒退」的下限保护；要让冒烟失败得更早，应把它提到与实测一致）。
 

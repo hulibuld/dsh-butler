@@ -34,7 +34,7 @@
 
 **实测（2026-11-13）**
 
-- 三条总基线：`check:all` **76 个文件**、`smoke` **577/577**（基线 202，+375）、`acceptance` **18/18**；`verify:layout` **22/22**、`verify-real-context` **13/13**、`suite-bridge` **146/146**、`suite-client-widgets` **47/47**、`suite-guide` **31/31**。
+- 三条总基线：`check:all` **76 个文件**、`smoke` **581/581**（基线 202，+379）、`acceptance` **18/18**；`verify:layout` **22/22**、`verify-real-context` **13/13**、`suite-bridge` **146/146**、`suite-client-widgets` **47/47**、`suite-guide` **31/31**。
 - 真机（临时 profile `rescue`，端口 18491，1280×813）：侧边栏 `display:none`、`_titleGroup`/`_previewBadge`/`_heroWorkspaceRow`/`_headerBlank`/`_modes` 全 `none`、`_frame` 计算值 `1280px 0px`、三卡就位、鲸鱼 `146×108`、灯柱细条 `hidden`、四颗快捷按钮、齿轮面板四段全渲染；`/settings` 写入后 `settings.json` 真落盘。
 
 ### 首次使用说明文件（2026-11-13，未发版）
@@ -58,7 +58,7 @@
 **实测（2026-11-13 00:19）**
 
 - 真主机装配后桌面文件真的出现了：4215 字节，`state.json` 记 `firstRunDone: true` / `guideVersion: 1` / `guideWrittenAt: 2026-11-12T16:19:12.859Z`；文件内容与 `buildGuideText()` 逐字节相同（`identical: true`）。
-- 当时：`npm run smoke` → 563/563（+31 来自 suite-guide）、`check:all` → 75 个文件、`acceptance` 18/18。（数字随界面 v4 涨到 577 / 76 / 18。）
+- 当时：`npm run smoke` → 563/563（+31 来自 suite-guide）、`check:all` → 75 个文件、`acceptance` 18/18。（数字随界面 v4 涨到 581 / 76 / 18。）
 
 ### 界面 v3：八种小组件 + 灯柱 + 封板键 + 管家设置页（2026-11-13，未发版）
 

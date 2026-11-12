@@ -23,9 +23,10 @@ import { checkDshVersion, compareVersions, satisfies, DSH_RANGE } from '../src/l
 import { createLogger } from '../src/lib/log.js'
 import { budgetAttention, isInterruptWorthy } from '../src/services/attention-budget.js'
 import { SUMMARY_CHAR_MAX } from '../src/host/terminal-report.js'
-import { mkdtempSync, readdirSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createSession as launchSession } from '../src/session/launcher.js'
 
 let failed = 0
 const lines = []
@@ -177,6 +178,28 @@ async function main() {
   const sessionBuilt = createTeamService({ host: sessionHost, config: normalizeConfig().config, logger: createLogger('error'), store: sessionStore.store })
   const sessionOk = await sessionBuilt.service.createSession({ sessionId: 's-ok' })
   ok('有 agents 时建会话成功并返回句柄', sessionOk.ok === true && typeof sessionOk.dispose === 'function')
+  // P1 默认模型：设置页选过的 provider/model 要被翻成宿主 AgentOptions；显式传参优先。
+  const settingsHome = mkdtempSync(join(tmpdir(), 'butler-settings-'))
+  const settingsRoot = join(settingsHome, 'butler', 'work_orders')
+  mkdirSync(join(settingsHome, 'butler'), { recursive: true })
+  writeFileSync(join(settingsHome, 'butler', 'settings.json'), JSON.stringify({
+    defaultModel: { provider: 'a', model: 'm-one', reasoningEffort: '' },
+  }), 'utf8')
+  const createdArgs = []
+  const settingsHost = { agents: { create: async (options) => { createdArgs.push(options); return { dispose: () => {} } }, list: () => [] } }
+  const launchDeps = { host: settingsHost, config: normalizeConfig().config, logger: createLogger('error'), workOrderRoot: settingsRoot }
+  const withSettings = await launchSession({ preset: '', workOrderId: 'wo-s1' }, launchDeps)
+  ok('设置里的默认模型被翻进 agentOptions', withSettings.ok === true && withSettings.agentOptions?.provider === 'a' && withSettings.agentOptions?.model === 'm-one')
+  ok('宿主 create 收到同一份 agentOptions', createdArgs[0]?.agentOptions?.provider === 'a' && createdArgs[0]?.agentOptions?.model === 'm-one')
+  const explicit = await launchSession({ preset: '', workOrderId: 'wo-s2', agentOptions: { provider: 'p2', model: 'm-two' } }, launchDeps)
+  ok('显式传 agentOptions 时不被设置覆盖', explicit.ok === true && explicit.agentOptions === undefined && createdArgs[1]?.agentOptions?.provider === 'p2')
+  const halfSettings = mkdtempSync(join(tmpdir(), 'butler-settings-half-'))
+  mkdirSync(join(halfSettings, 'butler'), { recursive: true })
+  writeFileSync(join(halfSettings, 'butler', 'settings.json'), JSON.stringify({
+    defaultModel: { provider: 'a', model: '', reasoningEffort: 'high' },
+  }), 'utf8')
+  const half = await launchSession({ preset: '', workOrderId: 'wo-s3' }, { ...launchDeps, workOrderRoot: join(halfSettings, 'butler', 'work_orders') })
+  ok('只填一半就按继承处理（不猜另一半）', half.ok === true && half.agentOptions === undefined && createdArgs[2]?.agentOptions === undefined)
   // P1 面板能力：pin 置顶 + cleanup 归档（钉住的跳过）
   const pinTarget = await svc.planWorkOrder({ objective: 'pin 面板测试' })
   const archiveTarget = await svc.planWorkOrder({ objective: 'cleanup 归档测试' })

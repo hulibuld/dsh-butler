@@ -1,0 +1,199 @@
+/**
+ * 客户端小组件层的回归网兜（界面 v3 / t3）。
+ *
+ * 覆盖范围只有「能在 node 里断言的部分」：接口形状、组件注册表、存档迁移、
+ * 第三方接入接口、视觉纪律的静态约束。真机渲染（拖拽、避让、SSE、麦克风）
+ * 不在这里，必须在浏览器里看 —— 这一层不假装验过。
+ *
+ * 装载方式与 scripts/verify/verify-layout-avoid.mjs 一致：用 `new Function` 只喂
+ * `window.__ModuleLoader__` 与 `localStorage`，然后 `factory()` 无参调用。
+ * 因此本文件顺带钉住「模块顶层不许碰 document」这条约束。
+ */
+
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const CLIENT = join(here, '..', 'client.js')
+const SOURCE = readFileSync(CLIENT, 'utf8')
+
+let passed = 0
+let failed = 0
+const failures = []
+
+function check(name, ok, evidence) {
+  if (ok) {
+    passed += 1
+    console.log(`PASS  ${name}${evidence ? '  —— ' + evidence : ''}`)
+    return
+  }
+  failed += 1
+  failures.push(name)
+  console.log(`FAIL  ${name}${evidence ? '  —— ' + evidence : ''}`)
+}
+
+/** 每次装载都拿一份全新的模块实例与全新的 localStorage，断言之间不串味。 */
+function load(seed) {
+  let captured = null
+  const fakeWindow = { __ModuleLoader__: { load: (spec) => { captured = spec } } }
+  const store = Object.assign({}, seed)
+  const fakeStorage = {
+    getItem: (key) => (store[key] === undefined ? null : store[key]),
+    setItem: (key, value) => { store[key] = String(value) },
+    removeItem: (key) => { delete store[key] },
+  }
+  new Function('window', 'localStorage', SOURCE)(fakeWindow, fakeStorage)
+  const plugin = captured && typeof captured.factory === 'function' ? captured.factory() : null
+  return { plugin, store, captured }
+}
+
+// ── 1. factory 的无参契约（verify 脚本与真宿主的共同前提）──────────────────
+
+const first = load(null)
+check('factory() 无参可调，不抛', first.plugin !== null, first.plugin ? 'ok' : '返回了 null')
+check('factory() 交出五个键', first.plugin !== null
+  && ['apply', 'dispose', 'inject', 'placeCard', 'loadState'].every((key) => key in first.plugin),
+  first.plugin ? Object.keys(first.plugin).join(',') : '')
+check('inject 声明了 slots', first.plugin !== null
+  && Array.isArray(first.plugin.inject) && first.plugin.inject.includes('slots'),
+  first.plugin ? JSON.stringify(first.plugin.inject) : '')
+
+// ── 2. 存档：首屏无档时的形状（曾因缺 extra/hidden 在首屏抛错）──────────────
+
+const fresh = first.plugin ? first.plugin.loadState() : null
+check('无存档时 extra / hidden 也在（首屏不许抛）',
+  fresh !== null && Array.isArray(fresh.extra) && Array.isArray(fresh.hidden),
+  fresh ? `extra=${Array.isArray(fresh.extra)} hidden=${Array.isArray(fresh.hidden)}` : '')
+check('默认四案例 key 恰为 board/policy/audit/clock',
+  fresh !== null && fresh.widgets.map((spec) => spec.key).join(',') === 'board,policy,audit,clock',
+  fresh ? fresh.widgets.map((spec) => spec.key).join(',') : '')
+check('默认几何未被本轮改动（360×256 / 360×236 / 320×190 / 240×190）',
+  fresh !== null && fresh.widgets.map((spec) => spec.w + 'x' + spec.h).join(' ') === '360x256 360x236 320x190 240x190',
+  fresh ? fresh.widgets.map((spec) => spec.w + 'x' + spec.h).join(' ') : '')
+check('默认不是占满窗口', fresh !== null && fresh.fullscreen === false)
+
+// ── 3. 存档迁移：旧档 / extra / hidden / 第三方 ───────────────────────────
+
+const KEY = 'dsh.butler.client.v1'
+const legacy = load({
+  [KEY]: JSON.stringify({
+    enabled: true,
+    fullscreen: true,
+    policy: { taskType: 'team', size: '中' },
+    widgets: [{ key: 'board', anchor: 'tl', ox: 40, oy: 90, w: 300, h: 200 }, { key: 'clock', mode: 'notes' }],
+  }),
+}).plugin.loadState()
+check('旧档（无 layoutRev）几何回默认、偏好保留',
+  legacy.widgets[0].anchor === 'tr' && legacy.widgets[0].ox === 16 && legacy.widgets[0].w === 360
+  && legacy.policy.taskType === 'team' && legacy.widgets[3].mode === 'notes' && legacy.fullscreen === true,
+  `board ${legacy.widgets[0].anchor}/${legacy.widgets[0].ox}/${legacy.widgets[0].w}、taskType=${legacy.policy.taskType}、clock.mode=${legacy.widgets[3].mode}`)
+
+const withExtra = load({
+  [KEY]: JSON.stringify({
+    layoutRev: 3,
+    extra: [
+      { key: 'dashboard-1', type: 'dashboard', anchor: 'tl', ox: 20, oy: 20, w: 320, h: 220, style: 'compact' },
+      { key: 'bogus', type: 'nope' },
+    ],
+    hidden: ['audit', ''],
+  }),
+}).plugin.loadState()
+check('extra 里已注册的类型保留、未注册的丢弃',
+  withExtra.extra.length === 1 && withExtra.extra[0].type === 'dashboard',
+  `extra=${withExtra.extra.length} 项`)
+check('extra 的款式只在注册表声明内接受', withExtra.extra[0].style === 'compact')
+check('hidden 只收非空字符串', withExtra.hidden.join(',') === 'audit', JSON.stringify(withExtra.hidden))
+
+const withExternal = load({
+  [KEY]: JSON.stringify({
+    layoutRev: 3,
+    extra: [{ key: 'ext-myhello', type: 'external', anchor: 'br', ox: 24, oy: 24, w: 280, h: 180 }],
+  }),
+}).plugin.loadState()
+check('第三方组件（type=external）能过存档恢复',
+  withExternal.extra.length === 1 && withExternal.extra[0].key === 'ext-myhello',
+  JSON.stringify(withExternal.extra.map((spec) => spec.key)))
+check('第三方组件的几何被夹到下限之上',
+  withExternal.extra[0].w >= 200 && withExternal.extra[0].h >= 120)
+
+// ── 4. 组件注册表：八种 + 时钟三款式 ─────────────────────────────────────
+
+const types = ['board', 'dashboard', 'policy', 'audit', 'clock', 'lampbar', 'notes', 'quick']
+check('注册表至少八种小组件', types.every((type) => SOURCE.includes(`\n      ${type}: {`)),
+  types.filter((type) => !SOURCE.includes(`\n      ${type}: {`)).join(',') || '八种齐全')
+check('时钟声明了三款式 digital/analog/electronic',
+  /clock: \{[^}]*styles: \['digital', 'analog', 'electronic'\]/.test(SOURCE))
+check('时钟三款式各有渲染落点',
+  SOURCE.includes("style === 'analog'") && SOURCE.includes("style === 'electronic'")
+  && SOURCE.includes('sevenDigit') && SOURCE.includes('analogClock'))
+check('指针款真画三根针（不是转图片）',
+  SOURCE.includes("hand('h-hand'") && SOURCE.includes("hand('m-hand'") && SOURCE.includes("hand('s-hand'"))
+check('电子款是点阵（SEGMENTS 十个数码）',
+  ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'].every((digit) => SOURCE.includes(`'${digit}': [`)))
+
+// ── 5. 第三方接入接口 ───────────────────────────────────────────────────
+
+check('导出 window.__DSH_BUTLER__', SOURCE.includes('window.__DSH_BUTLER__ = api'))
+check('接口带 registerWidget / listWidgets / unregisterWidget / addWidget / removeWidget',
+  ['registerWidget', 'listWidgets', 'unregisterWidget', 'addWidget', 'removeWidget']
+    .every((name) => SOURCE.includes(name + '(') || SOURCE.includes(name + ':')))
+check('接口带 version', /version: '1\.0\.0'/.test(SOURCE))
+check('registerWidget 对坏输入返回 false 而不抛',
+  SOURCE.includes('if (!isPlainObject(spec)) return false')
+  && SOURCE.includes("if (typeof spec.render !== 'function') return false"))
+check('第三方渲染抛错只影响自己这一格',
+  SOURCE.includes('小组件渲染失败：'))
+
+// ── 6. 视觉纪律（静态）────────────────────────────────────────────────
+
+check('零 box-shadow', !SOURCE.includes('box-shadow'))
+check('零 backdrop-filter / blur', !SOURCE.includes('backdrop-filter') && !SOURCE.includes('blur('))
+check('零 @keyframes / animation', !SOURCE.includes('@keyframes') && !SOURCE.includes('animation:'))
+const transitions = [...SOURCE.matchAll(/transition:\s*([a-z-]+)\s+([0-9.]+m?s)/g)].map((match) => match[2])
+check('过渡只有 .15s 与 .2s 两档',
+  transitions.every((value) => value === '.15s' || value === '.2s'),
+  [...new Set(transitions)].join(' / '))
+check('有 prefers-reduced-motion 收口', SOURCE.includes('prefers-reduced-motion'))
+const bareHex = [...SOURCE.matchAll(/(?:color|background|border-color|stroke|fill):\s*(#[0-9a-fA-F]{3,8})/g)]
+check('颜色不裸写十六进制（全部走 var(--dsw-*/--dsh-* 兜底）', bareHex.length === 0,
+  bareHex.length ? bareHex.slice(0, 3).map((match) => match[0]).join('; ') : '0 处')
+
+// ── 7. 数据口径：不填 0、不编工单号 ─────────────────────────────────────
+
+check('拿不到数据写「数据源未接入」', SOURCE.includes("'数据源未接入：'"))
+check('灯柱标签来自端点原文，不自己拼工单号',
+  SOURCE.includes('textOf(item.label)') && !SOURCE.includes("'任务 ' + runId"))
+check('仪表盘不可得时写「不可得」+ 原因进 title',
+  SOURCE.includes("cell.textContent = '不可得'") && SOURCE.includes('cell.title = textOf(metric.reason)'))
+check('思维档位照抄端点给的 id，不硬编码 light/balanced/deep',
+  !SOURCE.includes("'balanced'") && !SOURCE.includes("'deep'"))
+
+// ── 8. 生命周期：卸载要能还原 ───────────────────────────────────────────
+
+check('dispose 会停掉语音拾取', /function dispose\(\)[\s\S]{0,300}stopVoice\(\)/.test(SOURCE))
+check('dispose 会还原占满窗口', /function dispose\(\)[\s\S]{0,900}applyFullscreen\(\)/.test(SOURCE))
+check('dispose 会删掉 window.__DSH_BUTLER__', /function dispose\(\)[\s\S]{0,1200}delete window\.__DSH_BUTLER__/.test(SOURCE))
+// 两处 setTimeout 都是便签输入的 300ms debounce（时钟卡的便签模式 + 独立便签组件各一份），
+// 不是轮询。除了这两个，全文件不许再有定时器。
+const delays = [...SOURCE.matchAll(/setTimeout\(/g)]
+check('零定时轮询：setInterval 为 0，setTimeout 只有便签 300ms debounce',
+  !SOURCE.includes('setInterval') && delays.length === 2
+  && (SOURCE.match(/\}, 300\)/g) || []).length === 2,
+  `setTimeout=${delays.length} 处，均为 300ms debounce`)
+
+// ── 9. 挂槽：四条都要有，且都包了 guard ─────────────────────────────────
+
+for (const slot of ['shell.overlay', 'conversation.hero.brand.mark', 'conversation.input.right', 'settings.section']) {
+  check(`挂了 ${slot}`, SOURCE.includes(`name: '${slot}'`))
+}
+check('挂槽失败只 warn 不抛（一个挂件失败不连累插件）', SOURCE.includes("console.warn('[dsh-butler] '"))
+
+console.log('')
+// 末行必须是 `N/N 通过`：tests/smoke.mjs 靠这个正则汇总各套件的通过数。
+console.log(`${passed}/${passed + failed} 通过`)
+if (failed > 0) {
+  console.log('失败项：')
+  for (const name of failures) console.log('  - ' + name)
+  process.exit(1)
+}

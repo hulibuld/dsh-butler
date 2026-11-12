@@ -1,0 +1,66 @@
+{
+  "name": "dsh-butler",
+  "version": "0.1.0",
+  "private": false,
+  "description": "一句话进来，一份能开工的活派出去，一个结果回到用户眼前：/dev-hub 负责路由到该走的链，/dsh-plugin-team 负责用一支智能体团队把插件写出来。",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "src",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-slots"
+      ],
+      "platform": "web"
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hulibuld/dsh-butler.git"
+  },
+  "homepage": "https://github.com/hulibuld/dsh-butler#readme",
+  "bugs": {
+    "url": "https://github.com/hulibuld/dsh-butler/issues"
+  },
+  "dependencies": {},
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0",
+    "dsh": ">=0.2.0-rc.1 <0.3.0-0"
+  },
+  "scripts": {
+    "check": "node --check index.js && node --check src/index.js",
+    "check:all": "node -e \"const{execFileSync}=require('node:child_process');const{readdirSync}=require('node:fs');const{join}=require('node:path');const walk=(d,a=[])=>{for(const e of readdirSync(d,{withFileTypes:true})){if(e.name==='node_modules'||e.name==='.git')continue;const p=join(d,e.name);if(e.isDirectory())walk(p,a);else if(/\\.(js|mjs|cjs)$/.test(e.name))a.push(p)}return a};const files=['index.js',...walk('src'),...walk('examples'),...walk('tests'),...walk('scripts')];for(const f of files)execFileSync(process.execPath,['--check',f],{stdio:'inherit'});console.log('node --check 全部通过：'+files.length+' 个文件')\"",
+    "smoke": "node tests/smoke.mjs",
+    "acceptance": "node scripts/verify/run-acceptance.mjs",
+    "verify:layout": "node scripts/verify/verify-layout-avoid.mjs",
+    "example": "node examples/minimal.mjs"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "dsh-butler",
+    "dev-hub",
+    "agent-team",
+    "review-loop"
+  ],
+  "author": "hulibuld (https://github.com/hulibuld)",
+  "license": "MIT"
+}

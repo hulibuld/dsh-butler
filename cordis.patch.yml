@@ -1,0 +1,46 @@
+# plugins/dsh-butler/cordis.patch.yml
+#
+# 单包两个命令，只 insert 自己一个 group；不动根 cordis.yml，不 override 他组。
+#
+# 入口说明：本包没有构建步骤，入口就是 index.js（不走构建产物目录），files 白名单里也没有构建产物条目。
+#
+# config 段只放可省项。未知键不会让装配失败：src/config.js 的 normalizeConfig 只取已知键，
+# 其余原样忽略。
+#
+# 这里出现的每个键都必须能在 src/config.js 的 CONFIG_SCHEMA 里查到（21 条叶子路径），
+# 否则就是「写了没消费者」的键 —— 运维会以为改了就生效。核对方法：
+#   node -e "import('../plugins/dsh-butler/src/config.js').then(m=>console.log(m.schemaPaths().join('\n')))"
+# butler.* 也在这张表里（以前是 src/index.js 的私有 normalizeButler，现已删除），
+# 所以 patch 里的 butler.* 与代码里的默认值只有一份真源。
+#
+# 默认值全部取安全侧：
+#   butler.enabled        true          宿主接入层接线生效（不接线等于这层白写）
+#   butler.wake           true          只「被动被唤醒」：执行体终态报告触发，不是主动心跳、无定时器
+#   butler.publish        draft-only    只出草稿；要真跑需改成 execute 且 security.allowIrreversible=true
+#   butler.publishMaxRetry 1            失败原样报错，最多重试一次；消费者是
+#                                       src/host/bridge.js 的 publish → runPublishPlan({maxRetry})
+#   butler.permission.mode normal       动作面三档：full 不问 / normal 核心批准要同意 / readonly 只读放行其余先问
+# 另外 routing.* 是预留键，本版不生效（空串 = 继承宿主运行时路由，不写死任何 provider）。
+- insert:
+    - id: dsh-butler:root
+      name: dsh-butler
+      config:
+        routing:
+          provider: ''
+          model: ''
+          reasoningEffort: ''
+        security:
+          allowIrreversible: false
+          requireConfirmEachTime: true
+        teams:
+          maxMembers: 3
+          defaultTemplate: standard
+          confirmMax: 2
+          reviewRound: 1
+        butler:
+          enabled: true
+          wake: true
+          publish: draft-only
+          publishMaxRetry: 1
+          permission:
+            mode: normal

@@ -129,15 +129,17 @@ node -e "import('dsh-butler').then(m=>console.log(Object.keys(m).sort().join(','
 
 `/` 开头的命令会去 `COMMANDS` 里查是否真注册过，查不到就拒（`E_CHAIN_UNKNOWN` + `supported`），不写概念。
 
-## 界面：八种小组件（`client.js`，2962 行）
+## 界面：五种小组件 + 灯柱 + 快捷按钮（`client.js`）
 
 2026-11-11 起本包是**双入口**：宿主侧一套命令 / 工具 / 服务（`src/`），浏览器侧一个客户端界面（`client.js`）。`package.json` 的 `dsh.client = { "inject": ["@deepseek-ai/dsh-client-ui-renderer", "@deepseek-ai/dsh-client-ui-slots"], "platform": "web" }` 让宿主把 `client.js` 当 client 插件加载，`exports["./client"]` 指向同一文件。
 
 `client.js` 与 `dsh-widget-shell` 同形：`window.__ModuleLoader__.load({ id: 'dsh-butler', factory })`。工厂 `factory(require)` 三态兼容（老 loader 传 `require` 函数、新 runner 直接传 `React` 本体、`verify-layout-avoid.mjs` 完全无参调用），返回 `{ apply, dispose, inject: ['slots'], placeCard, loadState }` 五键——后两键是布局验证脚本的入口，不许删。样式是单个 `<style id="dsh-butler-style">`，类名一律 `dbutler-` / `dbw-` 前缀；小组件位置 / 尺寸 / 开合 / 款式存 `localStorage` 的 `dsh.butler.client.v1`，便签另存 `dsh.butler.notes.v1`。
 
-界面挂两个宿主 slot：`shell.overlay`（id `dsh-butler-overlay`，order 100）放小组件层，`conversation.hero.brand.mark`（id `dsh-butler-whale`，order 100）放像素鲸鱼。另有两个 React 挂件：`conversation.input.right`（封板键）与 `settings.section`（管家界面设置页）。
+界面挂两个宿主 slot：`shell.overlay`（id `dsh-butler-overlay`，order 100）放小组件层，`conversation.hero.brand.mark`（id `dsh-butler-whale`，order 100）放像素鲸鱼（146px，3.6s 呼吸动效）。另有两个 React 挂件：`conversation.input.right`（封板键）与 `settings.section`（管家界面设置页）。
 
-### 八种小组件
+界面底板还常驻三样东西，它们不是小组件、不跟着拖拽走：**左侧灯柱细条**（`.dbutler-strip`，只有设置里打开才出现）、**右下快捷按钮行**（`.dbutler-tools`，四颗：刷新 / 麦克风 / 重置布局 / 清空便签）、**左下齿轮**（`.dbutler-gear`，点开是管家设置面板）。
+
+### 五种小组件
 
 小组件是 `shell.overlay` 里可拖、可缩、可关的独立方块。任意组件右上角有 ×，关掉写进存档、刷新后仍关着；右下角「＋ 小组件」点开是画廊，已开的标亮、点一下关掉，没开的点一下加上。
 
@@ -145,37 +147,60 @@ node -e "import('dsh-butler').then(m=>console.log(Object.keys(m).sort().join(','
 |---|---|---|---|
 | `board` | 工单看板 | `POST /board` → `workOrders` / `attentionBudget` / `degradedListing` | — |
 | `dashboard` | 仪表盘 | `POST /dashboard` → `metrics`（数组，八项指标） | 紧凑 / 详细 |
-| `policy` | 模型路由 | `POST /policy` → `decision` / `rules` / `inputs` / `available.providers` | — |
 | `audit` | 审计流 | `POST /audit` → `entries` / `truncated` / `reason` / `badLines` | 紧凑 / 详细 |
 | `clock` | 时钟 | 纯本地（`requestAnimationFrame`） | 数字 / 指针 / 电子 / 便签 |
-| `lampbar` | 灯柱 | 任务态 `POST /rate`；语音态 `getUserMedia` + `AnalyserNode` | 任务（深）/ 语音（浅） |
 | `notes` | 便签 | 纯本地 `localStorage` | — |
-| `quick` | 快捷操作 | 五个按钮，全走本机既有能力 | — |
 
-**默认只有四张**（工单看板 / 模型路由 / 审计流 / 时钟），其余四种由用户点「＋」自己加。理由不是审美：`verify-layout-avoid.mjs` 用 22 条断言钉死了默认四张卡的逐值几何，默认多出组件会让用例⑨⑬ 变红。新增实例走 `state.extra` 通道，与默认四张的几何恢复通道互不干扰。
+2026-11-13 削掉三种：`policy`（模型路由）不再是卡片，结论并进工单卡底部那行「谁判断 / 谁执行」与设置面板；`quick`（快捷操作）改成右下按钮行；`lampbar`（灯柱）改成常驻细条 + 设置开关。理由一致：三者都不是数据卡，做成可拖方块只占地方、还要跟真的卡片抢位置。
+
+**默认只有三张**（工单看板 / 审计流 / 时钟），其余两种由用户点「＋」自己加。理由不是审美：`verify-layout-avoid.mjs` 用 22 条断言钉死了默认三张卡的逐值几何，默认多出组件会让用例⑨⑬ 变红。新增实例走 `state.extra` 通道，与默认三张的几何恢复通道互不干扰。
 
 三款式时钟都是真画：指针款 12 格刻度 + 三根针（秒针走强调色），电子款 3×5 点阵七段数字，数字款大字 + 日期。款式切换在标题栏，即改即画、存档。
 
-### 灯柱的双语义
+### 灯柱细条的双语义
 
-同一个组件两种含义，靠明暗区分：
+灯柱不是小组件，是贴在最底部的一条 34px 细条（`.dbutler-strip`），在左下齿轮面板里开。同一个条两种含义，靠明暗区分：
 
-- **任务态（深色）**：柱高 ∝ 每分钟输出 token 数，数据来自 `POST /rate`（90 秒滚动窗口，每列一个 run，最多 24 列，标签 `任务 <runId 前 6 位>`）。柱高按窗口内峰值归一，全零时给一条 3px 细线——不假装有流量。
-- **语音态（浅色）**：12 根柱的波形 × 实时音量，来自 `getUserMedia({audio:true})` + `AnalyserNode.getByteTimeDomainData()`。**只有用户点了麦克风键才申请权限**；缺 `navigator.mediaDevices`、缺 `AudioContext`、用户拒权三种情况都静默回落任务态 + 播报一句原因，不弹窗。
+- **任务态（深色）**：柱高 ∝ 每分钟输出 token 数，数据来自 `POST /rate`（90 秒滚动窗口，每列一个 run，最多 24 列，标签 `任务 <runId 前 6 位>`）。柱高按窗口内峰值归一；**一个 run 都没有时整条不显示**——空着的灯柱只会让人以为它坏了。
+- **语音态（浅色）**：32 根柱的波形 × 实时音量，来自 `getUserMedia({audio:true})` + `AnalyserNode.getByteTimeDomainData()`。**只有用户点了麦克风键才申请权限**；设置里没开灯柱时点麦克风只播报「先在设置里打开灯柱，再开麦克风」；缺 `navigator.mediaDevices`、缺 `AudioContext`、用户拒权三种情况都静默回落任务态 + 播报一句原因，不弹窗。
 
 `subagent/start` 事件不带工单号，所以灯柱的 `workOrderId` 拿不到时给 `null`，绝不拿 runId 冒充。
 
+### 左下齿轮：管家设置面板
+
+页面左下角一颗胶囊键，点开四段：
+
+1. **Butler 默认模型**：渠道 → 模型 → 思考强度三级联动，数据来自 `POST /policy` 的 `available.providers`。选完点「存下来」写 `POST /settings`。档位为空时如实写「这个模型没有可选的思考档位」——本机所有渠道的 `efforts` 都是空数组，所以这一行长期是这句话，不是 bug。
+2. **灯柱**：一个开关。
+3. **小组件**：五种逐个开关。
+4. **其它**：重置布局 / 清空便签。
+
+存进 `$DSH_HOME/butler/settings.json`（与 `work_orders/` 同级），`src/session/launcher.js` 派活时读它并翻成宿主的 `AgentOptions`；调用方显式传了 `agentOptions` 就以调用方为准，不被用户偏好悄悄覆盖。
+
+### 侧边栏与空白会话文案常驻隐藏
+
+`CHROME_HIDE` 八条 CSS 补丁（`applyChrome()`），管家界面开启时生效：
+
+| 选择器 | 藏掉的东西 |
+|---|---|
+| `_frame` → `gridTemplateColumns: minmax(0,1fr) minmax(0,0px)` | 三栏变两栏 |
+| `_sidebarCol` | 整个侧边栏 |
+| `_handle` | 侧边栏拖拽把手 |
+| `_titleGroup` | 「探索未至之境」标题组 |
+| `_previewBadge` | 「预览版」角标 |
+| `_heroWorkspaceRow` | 「默认工作区」与「标准模式」按钮行 |
+| `_headerBlank` | 空白会话顶部那条标题行 |
+| `_modes` | 输入框左下的权限切换器（默认已是完全权限） |
+
+关掉管家界面时逐条按记下的 inline 原值还原，不靠删 className。宿主首屏的侧边栏与 hero 文字是分批挂载的，所以 `scheduleLayout()` 的 rAF 里还会再补一次 `applyChrome(false)`（不重排，避免 rAF 自激）。
+
 ### 封板键与预设
 
-输入框右侧一枚「封板」。桥的六个端点全是只读快照、没有写入口，所以这一键不假装落单：读出宿主输入框（`div[contenteditable="true"][role="textbox"]`）里的草稿 → 复制到剪贴板 → `aria-live` 播报「粘到 `/butler` 后面就是一张派单任务书」。真能落单的路是 `/butler` 命令与 `plugin_team` 工具，两条都在宿主侧。
+输入框右侧一枚「封板」。桥里除 `/settings` 外全是只读快照，没有派单写入口，所以这一键不假装落单：读出宿主输入框（`div[contenteditable="true"][role="textbox"]`）里的草稿 → 复制到剪贴板 → `aria-live` 播报「粘到 `/butler` 后面就是一张派单任务书」。真能落单的路是 `/butler` 命令与 `plugin_team` 工具，两条都在宿主侧。
 
 剪贴板走同步 `execCommand('copy')`：`navigator.clipboard.writeText` 在非真用户手势下会一直挂着（既不 resolve 也不 reject），`await` 它等于把按钮钉死在「封板中」。临时 textarea 追加在 `#dsh-butler-root` 里、复制完立刻摘掉，不往 `document.body` 加节点。
 
 预设选择器读 `POST /presets`（桥没有这条端点时整块不显示，不硬编码任何预设名）。宿主已有「停止生成」键，这里**不做第二个停止键**。
-
-### 占满窗口
-
-开时把 `_sidebarCol` 与 `_handle` 设 `display:none`、`_frame` 的 `grid-template-columns` 改成 `minmax(0,1fr) minmax(0,0px)`；关时按记下的原始 inline 值逐字还原（`removeProperty` 或写回原值），不靠删 className。只在管家界面开启时生效。
 
 ### 第三方接入
 
@@ -197,7 +222,7 @@ window.__DSH_BUTLER__.registerWidget({ id, name, size: { w, h }, render(containe
 
 最后一条是有代价的决定：叠着加的那张会盖住底下的卡，而被盖住的卡既拖不动也点不到 ×，用户看到的是一块点不动的板——比不加更糟。
 
-### `/api/dsh-butler` 桥（六个端点）
+### `/api/dsh-butler` 桥（七个端点）
 
 实现在 `src/web/`：`http.js`（守卫）/ `routes.js`（路由与入参）/ `events.js`（SSE）/ `changed.js`（事件源中转）/ `index.js`（装到 `webServer` 的 effect）。
 
@@ -208,7 +233,8 @@ window.__DSH_BUTLER__.registerWidget({ id, name, size: { w, h }, render(containe
 | `/api/dsh-butler/policy` | POST | `{ taskType?, size?, writeScope?, reviewCount?, failureCount?, costRemainingUsd? }` | `{ ok: true, data: { inputs, decision, rules, available } }`；`available.providers[]` 是运行时 `llm.listProviders()` 的内容，取不到时 `{ providers: [], unavailable: { code, message } }` |
 | `/api/dsh-butler/audit` | POST | `{ limit?: number }`（缺省 20，钳到 1..200） | `{ ok: true, data: { entries, truncated, reason?, badLines? } }`；读不到也是 200，不是 500 |
 | `/api/dsh-butler/rate` | POST | `{}` | `{ ok: true, data: { runs: [{ runId, workOrderId, columns: [{ label, tokensPerMinute, samples }] }], windowMs: 90000 } }`；采样器在装配期建一个共用，样本 <2 的 run 不输出 |
-| `/api/dsh-butler/events` | GET | 无 | SSE：首帧 `: connected\n\n`，之后 `data: {"type":"changed","card","at","reason"}\n\n`；`card` ∈ `board` / `dashboard` / `audit` / `policy` / `rate` |
+| `/api/dsh-butler/settings` | POST | `{}` 只读；`{ defaultModel: { provider, model, reasoningEffort } }` 写入 | `{ ok: true, data: { ok, settings, path, existed } }` 或 `{ ok: true, data: { ok, settings, path, saved: true } }`；这是桥里**唯一会写盘**的端点，只写 `settings.json`；没配落盘根时写回 500、读回 `{ ok: false, code: 'settings-unavailable' }` |
+| `/api/dsh-butler/events` | GET | 无 | SSE：首帧 `: connected\n\n`，之后 `data: {"type":"changed","card","at","reason"}\n\n`；`card` ∈ `board` / `dashboard` / `audit` / `policy` / `rate` / `settings` |
 
 守卫三条，**顺序写死**：
 
@@ -249,15 +275,15 @@ pnpm remove dsh-butler
 仅克隆仓库内可用（`tests/`、`examples/`、`scripts/` 都不在 `files` 白名单里）：
 
 ```bash
-npm run check:all   # 语法检查：index.js + src / examples / tests / scripts 下每个 .js/.mjs（当前 75 个文件；不含根 client.js，它由 verify:layout 与 npm run check 覆盖）
+npm run check:all   # 语法检查：index.js + src / examples / tests / scripts 下每个 .js/.mjs（当前 76 个文件；不含根 client.js，它由 verify:layout 与 npm run check 覆盖）
 npm run check       # 只查两个入口（index.js、src/index.js），装完快速自检用
-npm run smoke       # 合并冒烟：hub / team / t41 / wechat / repair2 / bridge / client-widgets / guide 八套 + 契约接缝自检 + 接线自检，条数以当次输出为准（当前 563）
+npm run smoke       # 合并冒烟：hub / team / t41 / wechat / repair2 / bridge / client-widgets / guide 八套 + 契约接缝自检 + 接线自检，条数以当次输出为准（当前 577）
 npm run acceptance  # 四层验收脚本（交付层 / 结构层 / 可复算层 / 行为层，共 18 项）
 npm run verify:layout  # 只跑布局避让纯函数（22 条），改 client.js 布局后可单独快跑
 npm run example     # 不装宿主的最小示例
 ```
 
-2026-11-13 实测（全绿）：`check:all` **75 个文件**、`smoke` **563/563**（基线 202，+361）、`acceptance` **18/18**、`verify:layout` **22/22**、`suite-client-widgets` **42/42**、`suite-bridge` **137/137**、`suite-guide` **31/31**。
+2026-11-13 实测（全绿）：`check:all` **76 个文件**、`smoke` **577/577**（基线 202，+375）、`acceptance` **18/18**、`verify:layout` **22/22**、`suite-client-widgets` **47/47**、`suite-bridge` **146/146**、`suite-guide` **31/31**。
 
 套件条数会随改动变化，**每次增减都要同步**：本节、`scripts/verify/run-acceptance.mjs` 的 `SMOKE_BASELINE`、以及 `tests/smoke.mjs` 的 `BASELINE`（后者目前是 202，只作「不许倒退」的下限保护；要让冒烟失败得更早，应把它提到与实测一致）。
 
@@ -288,6 +314,7 @@ src/core/paths.js                # 落盘根派生（$DSH_HOME/butler/work_order
 src/core/memory.js               # 最小任务记忆：只收 must_hold / not_doing，20 条 / 80 字 / 8KB
 src/core/write-scope.js          # write_scope 重叠只提示不拦截（hintWriteScope）
 src/core/guide.js                # 首次使用说明：桌面那份 md + state.json 的 firstRunDone（计划书 §九）
+src/core/settings.js             # Butler 默认模型（provider/model/reasoningEffort）与 toAgentOptions
 src/core/index.js                # core 层出口
 src/schema/index.js              # 16 字段清单（唯一一份）+ 转出 work-order-schema 的校验函数
 src/lib/work-order-schema.js     # 字段校验实现（done_when 四要素 / cancel_path / context_refs / tools_allow）
@@ -328,13 +355,13 @@ src/{members,orchestrator,stages}.js  # 编制 / 编排 / 阶段表
 src/tools/index.js               # 两个工具一份工厂
 src/effects/index.js             # 成对回收的订阅
 src/web/index.js                 # 桥的装配（webServer 子 fiber + effect）
-src/web/http.js                  # 守卫 / JSON 读写 / 信封（六条路由共用）
-src/web/routes.js                # 六个端点：board / dashboard / policy / audit / rate / events
+src/web/http.js                  # 守卫 / JSON 读写 / 信封（七条路由共用）
+src/web/routes.js                # 七个端点：board / dashboard / policy / audit / rate / settings / events
 src/web/changed.js               # 三处事件源共用的静默中转（emitChanged / attachChangedChannel）
 src/model/channels.js            # 运行时渠道枚举（llm.listProviders/listModels/resolveModel，60s TTL）
 src/host/rate-tracker.js         # token/min 采样器（session/event → assistant/message usage.outputTokens，90s 窗口）
 src/web/events.js                # SSE 通道（连接集合 / 帧 / destroy 回收）
-client.js                        # 浏览器侧界面（裸 DOM + 两个 React 挂件；八种小组件）
+client.js                        # 浏览器侧界面（裸 DOM + 两个 React 挂件；五种小组件 + 灯柱细条 + 快捷按钮 + 左下齿轮）
 ```
 
 **验收脚本与测试套件**（都不在 `files` 白名单，仅克隆仓库内可用）
@@ -350,8 +377,8 @@ tests/suite-team.mjs               # 工单与团队服务 / 停滞标记 / 通�
 tests/suite-t41.mjs                # schema / 状态机 / 发布脚本 / 唤醒 / 记忆（26 条）
 tests/suite-wechat.mjs             # 企业微信 webhook companion 桥（19 条）
 tests/suite-repair2.mjs            # 修复轮回归网：审计项 F-10 ~ F-13（20 条）
-tests/suite-bridge.mjs             # 客户端桥：守卫 / 信封 / 六个端点 / JSONL 尾部读（137 条）
-tests/suite-client-widgets.mjs     # 客户端小组件：factory 契约 / 存档迁移 / 八种类型 / 视觉纪律（42 条）
+tests/suite-bridge.mjs             # 客户端桥：守卫 / 信封 / 七个端点 / settings 读写 / JSONL 尾部读（146 条）
+tests/suite-client-widgets.mjs     # 客户端小组件：factory 契约 / 存档迁移 / 五种类型 / 款式持久化 / 视觉纪律（47 条）
 tests/suite-guide.mjs              # 首次使用说明：四道判定 / 坏状态 / 写失败 / 正文口径 / doctor（31 条）
 examples/minimal.mjs               # 不装宿主的最小示例
 ```
@@ -370,11 +397,11 @@ examples/minimal.mjs               # 不装宿主的最小示例
 - **已真机装进 desktop profile**（2026-11-12）：`dependencies` 加 `link:`、`pnpm install` 后 `dsh.profile.bundles` 39 项含 `dsh-butler`。桌面端进程不继承 `process.env.DSH_HOME`，所以 `~/.dsh/profiles/desktop/cordis.patch.yml` 里给它配了 `config.workOrderRoot`——不带这个键时会以 `E_DSH_HOME_MISSING` 中止装配（`docs/架构.md` G-2 的有意设计，不静默退化成纯内存）。
 - `$DSH_HOME` 的实际值只在本机取证过（取值形如 `<用户主目录>/.dsh`，本文不写具体路径）；派生逻辑不依赖这个具体值。
 - 锁是文件级互斥（`open(path,'wx')`），不是跨主机的分布式锁：同一台机器上多进程安全，多机共享一个目录不安全。
-- **客户端界面在真宿主里逐项验过**（2026-11-13，临时 profile `rescue`，端口 18491，视口 1280×813）：八种小组件全部渲染、× 关掉后刷新仍关着、款式切换持久化、拖拽与缩放落盘、占满窗口开/关的 inline 值逐字还原、设置页 12 行、第三方 `registerWidget` 最小示例跑通、封板键真鼠标点下去播报「已复制到剪贴板」。**仍只验过 1280×813 一种视口**；1080p、窄窗口、长工单列表滚动没测。
+- **客户端界面在真宿主里逐项验过**（2026-11-13，临时 profile `rescue`，端口 18491，视口 1280×813）：三种小组件全部渲染、× 关掉后刷新仍关着、时钟三款式切换并跨重载持久化、拖拽与缩放落盘、侧边栏与空白会话文案八条常驻隐藏（各元素 `display:none` 实测）、左下齿轮面板四段全渲染（渠道 4 项 / 灯柱开关 / 五组件开关 / 重置与清空）、`/settings` 写盘真落 `settings.json`、第三方 `registerWidget` 最小示例跑通、封板键真鼠标点下去播报「已复制到剪贴板」。**只验过 1280×813 一种视口**；1080p、窄窗口、长工单列表滚动没测。
 - **灯柱语音态没验到底**：`navigator.mediaDevices` 与 `AudioContext` 都在、权限 API 报 `prompt`，但在这个 headless 的 ego 会话里 `getUserMedia` 既不 resolve 也不 reject（真浏览器带真麦克风时不会这样）。代码三条回落路径（缺 API / 缺 AudioContext / 拒权）都写了，**真机拾音跳动没眼见为实**。
 - **灯柱任务态没验到有柱的样子**：本机没有正在运行的多 agent 任务，`/rate` 恒返回 `{ runs: [], windowMs: 90000 }`，卡片如实显示「当前没有正在跑的任务（采样窗口内不足两个样本）」。柱高归一与 24 列上限只有单元断言覆盖。
 - **SSE 全链路已在真宿主上验过**（2026-11-12 01:38）：临时 profile 里用一次性探针调真业务函数 `recordAudit()`，浏览器 `EventSource` 经**真实 `dsh-host-webserver` 路由分发**实收 4 帧（间隔 ~5 秒、`card:'audit'`），**审计卡自动重绘**、无需手动刷新。落仓回归：`tests/suite-bridge.mjs` 137 条 + `npm run acceptance` 第 17 项（`verify-sse-live.mjs` 8 条，真 `http.Server` + 真 `fetch`）。三处事件源（`team-service` dispatch/pin/status、`core/audit` `recordAudit`、`host/wake` `handleTerminalReport`）都经 `src/web/changed.js` 的 `emitChanged()` 发帧。**仍未验**：A 处（工单状态变更）与 C 处（终态回流）只在合成探针下跑过，没在真实多 agent 会话里端到端跑过。
-- **1280 宽下加不满八个组件**：五张卡时整屏没有任何 ≥200×120 的空位（穷举实测），第六种起会按 1 / 0.85 / 0.72 / 0.6 / 0.5 逐档缩小再找，连最小都放不下就如实播报「放不下」。宽屏（overlay 1448）推算四张新组件零重叠，所以这是窗口太窄，不是算法错。
+- **1280 宽下加不满五种组件**：三张默认卡 + 再加两张时整屏就找不到 ≥200×120 的空位（穷举实测），再往后会按 1 / 0.85 / 0.72 / 0.6 / 0.5 逐档缩小再找，连最小都放不下就如实播报「放不下」。宽屏（overlay 1448）推算多张组件零重叠，所以这是窗口太窄，不是算法错。
 - **`/policy` 的 `available.providers` 只有本机的实测形状**：本机所有渠道的 `efforts` 都是空数组（模型不支持选思考档位），所以「有档位时怎么渲染」只走了代码路径、没见到真数据。三条硬规矩写在 `src/model/channels.js` 文件头：不写死档位名、`efforts` 空就不显示不传、失效回落要在 UI 说明原因。
 
 ## License

@@ -7,7 +7,7 @@
  *   - guard **先来源后方法**（顺序反了，外部来源就能用 405 探测端点存在）；
  *   - 坏 JSON 与 >64 KiB 同一条 400 文案；
  *   - SSE 三个响应头与首帧逐字，断开后 `size()` 归 0；
- *   - 五个数据端点的 JSON 响应头（content-type + referrer-policy）逐字；
+ *   - 六个数据端点的 JSON 响应头（content-type + referrer-policy）逐字；
  *   - HEAD /events 只回头、不进连接集合（size 不增，断开后归 0）；
  *   - SSE 帧的键集合恒 ⊆ {type,card,at,reason}，只有 dashboard 帧可能带 fingerprint；
  *   - 信封两层不压平（顶层 `ok` 是桥口径，`data.ok` 是源函数口径）。
@@ -19,9 +19,9 @@
  * 不在 package.json 的 files 白名单里，不会被打进包。
  */
 
-import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import {
   AUDIT_MAX_BYTES,
@@ -34,6 +34,7 @@ import {
   createBridgeRoutes,
   normalizePolicyInputs,
   policyRoute,
+  settingsRoute,
 } from '../src/web/routes.js'
 import { recordAudit } from '../src/core/audit.js'
 import { CHANNEL_MODEL_LIMIT } from '../src/model/channels.js'
@@ -254,22 +255,24 @@ async function main() {
 
   const routes = createBridgeRoutes({ runtime: makeRuntime(undefined), channel: createEventChannel() })
 
-  ok('桥恰好六条路由', routes.length === 6, `实际 ${routes.length} 条`)
-  ok('六条路由 kind 全部是 exact', routes.every((route) => route.kind === 'exact'), routes.map((route) => route.kind).join(','))
+  ok('桥恰好七条路由', routes.length === 7, `实际 ${routes.length} 条`)
+  ok('七条路由 kind 全部是 exact', routes.every((route) => route.kind === 'exact'), routes.map((route) => route.kind).join(','))
   ok('/board 路径逐字', BRIDGE_PATHS.board === '/api/dsh-butler/board', BRIDGE_PATHS.board)
   ok('/dashboard 路径逐字', BRIDGE_PATHS.dashboard === '/api/dsh-butler/dashboard', BRIDGE_PATHS.dashboard)
   ok('/policy 路径逐字', BRIDGE_PATHS.policy === '/api/dsh-butler/policy', BRIDGE_PATHS.policy)
   ok('/audit 路径逐字', BRIDGE_PATHS.audit === '/api/dsh-butler/audit', BRIDGE_PATHS.audit)
   ok('/rate 路径逐字', BRIDGE_PATHS.rate === '/api/dsh-butler/rate', BRIDGE_PATHS.rate)
+  ok('/settings 路径逐字', BRIDGE_PATHS.settings === '/api/dsh-butler/settings', BRIDGE_PATHS.settings)
   ok('/events 路径逐字', BRIDGE_PATHS.events === '/api/dsh-butler/events', BRIDGE_PATHS.events)
   ok(
-    '路由顺序是 board → dashboard → policy → audit → rate → events',
+    '路由顺序是 board → dashboard → policy → audit → rate → settings → events',
     routes.map((route) => route.path).join(',') === [
       BRIDGE_PATHS.board,
       BRIDGE_PATHS.dashboard,
       BRIDGE_PATHS.policy,
       BRIDGE_PATHS.audit,
       BRIDGE_PATHS.rate,
+      BRIDGE_PATHS.settings,
       BRIDGE_PATHS.events,
     ].join(','),
     routes.map((route) => route.path).join(','),
@@ -541,7 +544,7 @@ async function main() {
     return verdict === true && probe.status === 0
   })())
 
-  ok('CARDS 是五个卡片名', CARDS.join(',') === 'board,dashboard,audit,policy,rate', CARDS.join(','))
+  ok('CARDS 是六个卡片名', CARDS.join(',') === 'board,dashboard,audit,policy,rate,settings', CARDS.join(','))
   ok(
     'changedFrame 把未知卡片回落成 board',
     changedFrame({ card: 'nope' }).card === 'board',
@@ -1225,6 +1228,85 @@ async function main() {
       available.warnings[0].includes('lane-b'),
     JSON.stringify(available?.warnings),
   )
+
+  // ── /settings：桥里唯一会写盘的端点 ──────────────────────────────────
+  // 真形状是 `<$DSH_HOME>/butler/work_orders`，settings.json 与它同级 —— 用一个
+  // 单层的临时目录会算出 `<tmp>/settings.json`，那是另一回事。
+  const settingsRoot = join(mkdtempSync(join(tmpdir(), 'dsh-butler-bridge-set-')), 'butler', 'work_orders')
+  mkdirSync(settingsRoot, { recursive: true })
+  const settingsRuntime = { service: undefined, home, workOrderRoot: settingsRoot }
+
+  const readInitial = makeRes()
+  await settingsRoute({ runtime: settingsRuntime })(makeReq({ body: {} }), readInitial)
+  ok(
+    '/settings 只读时不写盘，三个键都是空串（继承宿主，不猜默认模型）',
+    readInitial.status === 200 &&
+      readInitial.json?.data?.ok === true &&
+      JSON.stringify(readInitial.json?.data?.settings?.defaultModel) === JSON.stringify({ provider: '', model: '', reasoningEffort: '' }) &&
+      readInitial.json?.data?.existed === false,
+    JSON.stringify(readInitial.json?.data),
+  )
+  ok(
+    '/settings 只读时不产生 settings.json',
+    !existsSync(join(dirname(settingsRoot), 'settings.json')),
+    join(dirname(settingsRoot), 'settings.json'),
+  )
+
+  const settingsWritten = makeRes()
+  await settingsRoute({ runtime: settingsRuntime })(
+    makeReq({ body: { defaultModel: { provider: 'buddy', model: 'deepseek-v4.1-flash', reasoningEffort: 'high' } } }),
+    settingsWritten,
+  )
+  ok(
+    '/settings 带 defaultModel 时写盘并回 saved:true + 落盘路径',
+    settingsWritten.status === 200 &&
+      settingsWritten.json?.data?.saved === true &&
+      settingsWritten.json?.data?.path === join(dirname(settingsRoot), 'settings.json') &&
+      settingsWritten.json?.data?.settings?.defaultModel?.provider === 'buddy',
+    JSON.stringify(settingsWritten.json?.data),
+  )
+  ok(
+    '/settings 写完真的落在 work_orders 同级的 settings.json',
+    existsSync(join(dirname(settingsRoot), 'settings.json')),
+    join(dirname(settingsRoot), 'settings.json'),
+  )
+
+  const reread = makeRes()
+  await settingsRoute({ runtime: settingsRuntime })(makeReq({ body: {} }), reread)
+  ok(
+    '/settings 再读回来是刚存的那份，existed 变 true',
+    reread.json?.data?.existed === true &&
+      JSON.stringify(reread.json?.data?.settings?.defaultModel) ===
+        JSON.stringify({ provider: 'buddy', model: 'deepseek-v4.1-flash', reasoningEffort: 'high' }),
+    JSON.stringify(reread.json?.data?.settings),
+  )
+
+  const cleared = makeRes()
+  await settingsRoute({ runtime: settingsRuntime })(
+    makeReq({ body: { defaultModel: { provider: '', model: '', reasoningEffort: '' } } }),
+    cleared,
+  )
+  ok(
+    '/settings 传三个空串就是清掉（回到继承宿主），不是"没设置"和"设成空"两种状态',
+    cleared.json?.data?.saved === true &&
+      JSON.stringify(cleared.json?.data?.settings?.defaultModel) ===
+        JSON.stringify({ provider: '', model: '', reasoningEffort: '' }),
+    JSON.stringify(cleared.json?.data?.settings),
+  )
+
+  const noRoot = makeRes()
+  await settingsRoute({ runtime: { workOrderRoot: '' } })(makeReq({ body: {} }), noRoot)
+  const noRootWrite = makeRes()
+  await settingsRoute({ runtime: { workOrderRoot: '' } })(
+    makeReq({ body: { defaultModel: { provider: 'p', model: 'm' } } }),
+    noRootWrite,
+  )
+  ok(
+    '/settings 没有落盘根时写失败回 500，不假装存下来了',
+    noRootWrite.status === 500 && noRootWrite.json?.ok === false,
+    `${noRootWrite.status} ${noRootWrite.text.slice(0, 120)}`,
+  )
+  ok('/settings 没有落盘根时读也不炸，回结构化不可用', noRoot.status === 200 && noRoot.json?.data?.ok === false, noRoot.text.slice(0, 120))
 
   console.log(lines.join('\n'))
   console.log(`\n${lines.length - failed}/${lines.length} 通过${failed ? `，${failed} 条失败` : ''}`)

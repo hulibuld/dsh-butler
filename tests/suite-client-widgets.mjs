@@ -65,13 +65,13 @@ const fresh = first.plugin ? first.plugin.loadState() : null
 check('无存档时 extra / hidden 也在（首屏不许抛）',
   fresh !== null && Array.isArray(fresh.extra) && Array.isArray(fresh.hidden),
   fresh ? `extra=${Array.isArray(fresh.extra)} hidden=${Array.isArray(fresh.hidden)}` : '')
-check('默认四案例 key 恰为 board/policy/audit/clock',
-  fresh !== null && fresh.widgets.map((spec) => spec.key).join(',') === 'board,policy,audit,clock',
+check('默认三案例 key 恰为 board/audit/clock',
+  fresh !== null && fresh.widgets.map((spec) => spec.key).join(',') === 'board,audit,clock',
   fresh ? fresh.widgets.map((spec) => spec.key).join(',') : '')
-check('默认几何未被本轮改动（360×256 / 360×236 / 320×190 / 240×190）',
-  fresh !== null && fresh.widgets.map((spec) => spec.w + 'x' + spec.h).join(' ') === '360x256 360x236 320x190 240x190',
+check('默认几何未被本轮改动（360×256 / 320×190 / 240×190）',
+  fresh !== null && fresh.widgets.map((spec) => spec.w + 'x' + spec.h).join(' ') === '360x256 320x190 240x190',
   fresh ? fresh.widgets.map((spec) => spec.w + 'x' + spec.h).join(' ') : '')
-check('默认不是占满窗口', fresh !== null && fresh.fullscreen === false)
+check('默认灯柱关着（它在设置里，不是默认就占一条底边）', fresh !== null && fresh.lampbar === false)
 
 // ── 3. 存档迁移：旧档 / extra / hidden / 第三方 ───────────────────────────
 
@@ -79,15 +79,15 @@ const KEY = 'dsh.butler.client.v1'
 const legacy = load({
   [KEY]: JSON.stringify({
     enabled: true,
-    fullscreen: true,
+    lampbar: true,
     policy: { taskType: 'team', size: '中' },
     widgets: [{ key: 'board', anchor: 'tl', ox: 40, oy: 90, w: 300, h: 200 }, { key: 'clock', mode: 'notes' }],
   }),
 }).plugin.loadState()
 check('旧档（无 layoutRev）几何回默认、偏好保留',
   legacy.widgets[0].anchor === 'tr' && legacy.widgets[0].ox === 16 && legacy.widgets[0].w === 360
-  && legacy.policy.taskType === 'team' && legacy.widgets[3].mode === 'notes' && legacy.fullscreen === true,
-  `board ${legacy.widgets[0].anchor}/${legacy.widgets[0].ox}/${legacy.widgets[0].w}、taskType=${legacy.policy.taskType}、clock.mode=${legacy.widgets[3].mode}`)
+  && legacy.policy.taskType === 'team' && legacy.widgets[2].mode === 'notes' && legacy.lampbar === true,
+  `board ${legacy.widgets[0].anchor}/${legacy.widgets[0].ox}/${legacy.widgets[0].w}、taskType=${legacy.policy.taskType}、clock.mode=${legacy.widgets[2].mode}、lampbar=${legacy.lampbar}`)
 
 const withExtra = load({
   [KEY]: JSON.stringify({
@@ -119,9 +119,28 @@ check('第三方组件的几何被夹到下限之上',
 
 // ── 4. 组件注册表：八种 + 时钟三款式 ─────────────────────────────────────
 
-const types = ['board', 'dashboard', 'policy', 'audit', 'clock', 'lampbar', 'notes', 'quick']
-check('注册表至少八种小组件', types.every((type) => SOURCE.includes(`\n      ${type}: {`)),
-  types.filter((type) => !SOURCE.includes(`\n      ${type}: {`)).join(',') || '八种齐全')
+// 收窄到五种：模型路由并进工单卡底部那行，快捷操作改按钮行，灯柱改底部细条 ——
+// 三者都不是可拖方块，留在注册表里只会让「＋」画廊里多三样点了没用或占地方的东西。
+const types = ['board', 'dashboard', 'audit', 'clock', 'notes']
+check('注册表恰五种小组件', types.every((type) => SOURCE.includes(`\n      ${type}: {`)),
+  types.filter((type) => !SOURCE.includes(`\n      ${type}: {`)).join(',') || '五种齐全')
+check('模型路由 / 快捷操作 / 灯柱都不再是小组件',
+  !SOURCE.includes('\n      policy: {') && !SOURCE.includes('\n      quick: {') && !SOURCE.includes('\n      lampbar: {'))
+// 款式是用户偏好，必须进存档：真机上出现过「选了指针，刷新又回数字」——
+// persist() 只写 mode 没写 style，loadState() 也就没得恢复。
+const styled = load({
+  [KEY]: JSON.stringify({
+    layoutRev: 3,
+    enabled: true,
+    widgets: [{ key: 'clock', anchor: 'tl', ox: 16, oy: 52, w: 240, h: 190, mode: 'clock', style: 'analog' }],
+  }),
+}).plugin.loadState()
+check('存档里的款式能恢复回来（选了指针，刷新还是指针）',
+  styled.widgets.some((spec) => spec.key === 'clock' && spec.style === 'analog'),
+  JSON.stringify(styled.widgets.map((spec) => spec.key + ':' + (spec.style || '-'))))
+check('persist() 会写出 widgets[].style',
+  /widgets: state\.widgets\.map\(\(spec\) => \(\{[\s\S]{0,400}style:/.test(SOURCE))
+
 check('时钟声明了三款式 digital/analog/electronic',
   /clock: \{[^}]*styles: \['digital', 'analog', 'electronic'\]/.test(SOURCE))
 check('时钟三款式各有渲染落点',
@@ -149,7 +168,19 @@ check('第三方渲染抛错只影响自己这一格',
 
 check('零 box-shadow', !SOURCE.includes('box-shadow'))
 check('零 backdrop-filter / blur', !SOURCE.includes('backdrop-filter') && !SOURCE.includes('blur('))
-check('零 @keyframes / animation', !SOURCE.includes('@keyframes') && !SOURCE.includes('animation:'))
+// 鲸鱼呼吸是唯一允许的动效：Japlos 里那颗语音球本身是活的，静态图标看着像加载失败。
+// 约束从「零 animation」改成「只有这一条，且必须能被 reduced-motion 关掉」。
+const animations = [...SOURCE.matchAll(/@keyframes\s+([a-z-]+)/g)].map((match) => match[1])
+check('动效只有鲸鱼呼吸一条，且名字唯一',
+  animations.length === 1 && animations[0] === 'dbw-breathe',
+  animations.join(','))
+// 只有两条 animation 声明：正向的挂在 .dbw-whale 上，另一条是 reduced-motion 里的 none。
+check('呼吸动效挂在 .dbw-whale 上，不是全站 animation',
+  (SOURCE.match(/animation:/g) || []).length === 2
+  && /\.dbw-whale\{animation:dbw-breathe/.test(SOURCE)
+  && /\.dbw-whale\{animation:none !important/.test(SOURCE))
+check('reduced-motion 会关掉呼吸',
+  /prefers-reduced-motion[\s\S]{0,300}dbw-whale\{animation:none !important/.test(SOURCE))
 const transitions = [...SOURCE.matchAll(/transition:\s*([a-z-]+)\s+([0-9.]+m?s)/g)].map((match) => match[2])
 check('过渡只有 .15s 与 .2s 两档',
   transitions.every((value) => value === '.15s' || value === '.2s'),
@@ -172,7 +203,7 @@ check('思维档位照抄端点给的 id，不硬编码 light/balanced/deep',
 // ── 8. 生命周期：卸载要能还原 ───────────────────────────────────────────
 
 check('dispose 会停掉语音拾取', /function dispose\(\)[\s\S]{0,300}stopVoice\(\)/.test(SOURCE))
-check('dispose 会还原占满窗口', /function dispose\(\)[\s\S]{0,900}applyFullscreen\(\)/.test(SOURCE))
+check('dispose 会还原宿主骨架与文字', /function dispose\(\)[\s\S]{0,900}restoreChrome\(\)/.test(SOURCE))
 check('dispose 会删掉 window.__DSH_BUTLER__', /function dispose\(\)[\s\S]{0,1200}delete window\.__DSH_BUTLER__/.test(SOURCE))
 // 两处 setTimeout 都是便签输入的 300ms debounce（时钟卡的便签模式 + 独立便签组件各一份），
 // 不是轮询。除了这两个，全文件不许再有定时器。

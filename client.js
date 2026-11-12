@@ -72,18 +72,16 @@ window.__ModuleLoader__.load({
       return {
         // 默认开着：本插件的全部意义就是把这块界面显示出来；开关在设置页里，状态记在本地。
         enabled: true,
-        // 占满窗口：藏掉宿主侧边栏与拖拽把手，让主页会话只留 Butler。关掉时逐项还原原始 inline style。
-        fullscreen: false,
+        // 侧边栏与 hero 文字现在常驻隐藏（见 CHROME_HIDE），不再是一个开关。
+        // 只有「关掉管家界面」时才整体还原 —— 那是唯一该把宿主壳还回去的时刻。
         policy: { taskType: '', size: '' },
+        // 灯柱不是小组件，是一条常驻细条：开关在设置里，位置固定在右下。
+        lampbar: false,
         widgets: [
           // board 原 h=340 会压住宿主输入区。输入区顶边实测会在 288–308 之间浮动（首屏有/无
           // 引导块时高度不同），故按最紧的 288 反算：可用高度 = 288 - 12(gap) - 16(oy) = 260，
           // 取 256 留余量 —— 顶部 16 起、到 272 收尾，最紧的情况下也不碰输入区。
           { key: 'board', anchor: 'tr', ox: 16, oy: 16, w: 360, h: 256 },
-          // policy 原 h=300：1280×813 下 top=497，与输入区 y308–546 相撞；而下方 546+12 起放 300 会到 858
-          // 超出视口、上方 308-12-300 又是负数，避让两头都放不下只能保持原位——所以要缩高度。
-          // 可用上限 = (813-16) - (546+12) = 239，取 236 留 3px 取整余量。正文区 overflow:auto，不丢内容。
-          { key: 'policy', anchor: 'br', ox: 16, oy: 16, w: 360, h: 236 },
           { key: 'audit', anchor: 'bl', ox: 16, oy: 16, w: 320, h: 190 },
           { key: 'clock', anchor: 'tl', ox: 16, oy: 52, w: 240, h: 190, mode: 'clock' }
         ]
@@ -92,31 +90,26 @@ window.__ModuleLoader__.load({
 
     const TITLES = {
       board: '工单看板',
-      policy: '模型路由',
       audit: '审计流',
       clock: '时钟 / 便签'
     }
 
-    // 八种小组件。前四种 = 既有四卡（board/policy/audit/clock），dashboard 与
-    // lampbar/notes/quick 是本轮新增。`source` 是数据来源的桥端点，null = 纯本地。
+    // 五种小组件：三种常驻（board/audit/clock）+ 两种随加（dashboard/notes）。
+    // `source` 是数据来源的桥端点，null = 纯本地。
     //
-    // 默认实例仍然只有 defaults() 里那四个：新增的四种由用户点「＋」自己加。
-    // 这样 `scripts/verify/verify-layout-avoid.mjs` 的 22 条几何断言一条都不用改
-    // （用例⑨⑬⑭ 断的就是默认那四张卡的坐标与 key）。
+    // 「模型路由」不再是小组件（它的结论并进了工单卡底部那行「谁判断 / 谁执行」），
+    // 「快捷操作」也不再是看板（改成右下角一排按钮），灯柱更不是小组件（设置里的开关
+    // 控制一条常驻细条）。这三种都不是数据卡，做成可拖动的方块只会占地方。
     const WIDGET_TYPES = {
       board: { title: '工单看板', icon: 'board', source: 'board', styles: null },
       dashboard: { title: '仪表盘', icon: 'gauge', source: 'dashboard', styles: ['compact', 'detail'] },
-      policy: { title: '模型路由', icon: 'policy', source: 'policy', styles: null },
       audit: { title: '审计流', icon: 'audit', source: 'audit', styles: ['compact', 'detail'] },
       clock: { title: '时钟', icon: 'clock', source: null, styles: ['digital', 'analog', 'electronic'] },
-      lampbar: { title: '灯柱', icon: 'running', source: 'rate', styles: null },
-      notes: { title: '便签', icon: 'notes', source: null, styles: null },
-      quick: { title: '快捷操作', icon: 'expand', source: null, styles: null }
+      notes: { title: '便签', icon: 'notes', source: null, styles: null }
     }
 
-    // 默认实例的四个 key。loadState 只给这四个恢复几何（用例⑬⑭ 依赖），
-    // 其余类型走 `extra` 通道，互不干扰。
-    const DEFAULT_KEYS = ['board', 'policy', 'audit', 'clock']
+    // 默认实例的三个 key。loadState 只给这三个恢复几何，其余类型走 `extra` 通道。
+    const DEFAULT_KEYS = ['board', 'audit', 'clock']
 
     const STYLE_LABELS = {
       compact: '紧凑',
@@ -134,12 +127,9 @@ window.__ModuleLoader__.load({
     const SIZE_OF_TYPE = {
       board: { w: 360, h: 256 },
       dashboard: { w: 320, h: 220 },
-      policy: { w: 360, h: 236 },
       audit: { w: 320, h: 190 },
       clock: { w: 240, h: 190 },
-      lampbar: { w: 280, h: 170 },
-      notes: { w: 260, h: 200 },
-      quick: { w: 260, h: 150 }
+      notes: { w: 260, h: 200 }
     }
 
     function typeOfSpec(spec) {
@@ -239,7 +229,7 @@ window.__ModuleLoader__.load({
         }
         return {
           enabled: parsed.enabled !== false,
-          fullscreen: parsed.fullscreen === true,
+          lampbar: parsed.lampbar === true,
           policy: {
             taskType: typeof policy.taskType === 'string' ? policy.taskType : '',
             size: ['小', '中', '大'].includes(policy.size) ? policy.size : ''
@@ -248,8 +238,11 @@ window.__ModuleLoader__.load({
             const item = saved.get(spec.key)
             if (!item) return spec
             const mode = item.mode === 'notes' ? 'notes' : 'clock'
-            // 布局版本变了：几何回到默认，但「时钟还是便签」是用户偏好，照旧保留。
-            if (!sameLayout) return { ...spec, mode }
+            // 款式只在注册表声明过的范围内接受（clock 是 digital/analog/electronic）。
+            const styles = stylesOf(spec)
+            const style = styles !== null && styles.includes(item.style) ? item.style : ''
+            // 布局版本变了：几何回到默认，但「时钟还是便签」与款式是用户偏好，照旧保留。
+            if (!sameLayout) return { ...spec, mode, ...(style ? { style } : {}) }
             return {
               ...spec,
               anchor: ['tl', 'tr', 'bl', 'br'].includes(item.anchor) ? item.anchor : spec.anchor,
@@ -257,7 +250,8 @@ window.__ModuleLoader__.load({
               oy: Number.isFinite(item.oy) ? Math.max(0, item.oy) : spec.oy,
               w: Number.isFinite(item.w) ? Math.max(MIN_W, item.w) : spec.w,
               h: Number.isFinite(item.h) ? Math.max(MIN_H, item.h) : spec.h,
-              mode
+              mode,
+              ...(style ? { style } : {})
             }
           }),
           extra,
@@ -275,7 +269,7 @@ window.__ModuleLoader__.load({
         localStorage.setItem(KEY, JSON.stringify({
           layoutRev: LAYOUT_REV,
           enabled: state.enabled,
-          fullscreen: state.fullscreen === true,
+          lampbar: state.lampbar === true,
           policy: state.policy,
           widgets: state.widgets.map((spec) => ({
             key: spec.key,
@@ -284,7 +278,10 @@ window.__ModuleLoader__.load({
             oy: spec.oy,
             w: spec.w,
             h: spec.h,
-            mode: spec.mode === 'notes' ? 'notes' : 'clock'
+            mode: spec.mode === 'notes' ? 'notes' : 'clock',
+            // 款式（数字/指针/电子）是用户偏好，必须跟着存 —— 早先漏了这一格，
+            // 真机上表现为「选了指针，刷新又回数字」。
+            style: typeof spec.style === 'string' ? spec.style : ''
           })),
           // 用户自己加的小组件与关掉的小组件各走一条通道，几何语义与默认四卡无关。
           extra: state.extra.map((spec) => ({
@@ -429,14 +426,18 @@ window.__ModuleLoader__.load({
       'color:var(--dsh-text-muted);cursor:pointer;transition:background .15s,color .15s;}',
       '.dbutler-close:hover,.dbutler-act:hover{background:var(--dsh-bg-hover);color:var(--dsh-text);}',
       // ── 灯柱 ────────────────────────────────────────────────────────────
+      // 不是小组件，是一条常驻细条：贴在输入条正下方的空白处，横着排，最高 34px。
       // 两语义靠明度区分：语音态用强调色（浅），任务态用强调色掺应用底（深）。
-      '.dbutler-lamp{display:flex;align-items:flex-end;gap:4px;height:100%;min-height:60px;}',
-      '.dbutler-lamp-col{flex:1 1 0;min-width:6px;max-width:22px;display:flex;flex-direction:column;',
-      'justify-content:flex-end;align-items:center;gap:3px;height:100%;}',
+      '.dbutler-strip{position:absolute;left:16px;right:16px;bottom:12px;height:34px;',
+      'display:flex;align-items:flex-end;gap:3px;pointer-events:none;}',
+      '.dbutler-lamp{display:flex;align-items:flex-end;gap:4px;height:100%;min-height:0;flex:1 1 auto;',
+      'overflow:hidden;}',
+      '.dbutler-lamp-col{flex:1 1 0;min-width:5px;max-width:14px;display:flex;flex-direction:column;',
+      'justify-content:flex-end;align-items:center;gap:2px;height:100%;}',
       '.dbutler-lamp-bar{width:100%;border-radius:3px;min-height:3px;',
       'background:var(--dsh-accent);transition:height .15s;}',
       '.dbutler-lamp[data-mode="task"] .dbutler-lamp-bar{background:var(--dsh-accent-strong);}',
-      '.dbutler-lamp-name{font-size:var(--dsh-font-11,11px);color:var(--dsh-text-muted);',
+      '.dbutler-lamp-name{font-size:9px;color:var(--dsh-text-muted);',
       'max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
       // ── 时钟三款式 ──────────────────────────────────────────────────────
       '.dbutler-analog{display:block;margin:0 auto;}',
@@ -461,7 +462,13 @@ window.__ModuleLoader__.load({
       '.dbutler-dash-k{color:var(--dsh-text-muted);font-size:var(--dsh-font-11,11px);}',
       '.dbutler-dash-v{font-size:var(--dsh-font-12,12px);text-align:right;}',
       '.dbutler-dash-v[data-tone="off"]{color:var(--dsh-text-muted);}',
-      '.dbutler-quick{display:flex;flex-wrap:wrap;gap:5px;}',
+      // 快捷操作不是看板，是一排小按钮：贴在「＋ 小组件」左边，一行放下。
+      '.dbutler-tools{position:absolute;right:104px;bottom:16px;display:flex;align-items:center;gap:2px;',
+      'pointer-events:auto;}',
+      '.dbutler-tool{padding:5px 9px;border-radius:7px;border:1px solid transparent;background:transparent;',
+      'color:var(--dsh-text-muted);font-size:var(--dsh-font-11,11px);cursor:pointer;',
+      'transition:background .15s,color .15s;}',
+      '.dbutler-tool:hover{background:var(--dsh-bg-hover);color:var(--dsh-text);}',
       // ── 「＋」与组件画廊 ─────────────────────────────────────────────────
       '.dbutler-add{position:absolute;right:16px;bottom:16px;display:flex;align-items:center;gap:5px;',
       'padding:5px 13px;border-radius:9px;border:1px solid var(--dsh-border);background:var(--dsh-bg-card);',
@@ -477,6 +484,29 @@ window.__ModuleLoader__.load({
       '.dbutler-gallery-item:hover{background:var(--dsh-bg-hover);}',
       '.dbutler-gallery-item[data-on="true"]{color:var(--dsh-accent);}',
       '.dbutler-gallery-item:disabled{color:var(--dsh-text-muted);cursor:default;}',
+      // ── 左下角设置键与它自己的面板 ──────────────────────────────────────
+      //
+      // 不挂在宿主的 settings.section 里：用户要的是「点左下角那颗齿轮就出来」，
+      // 而侧边栏现在是常驻隐藏的，走宿主设置页得先把侧边栏打开，绕远了。
+      '.dbutler-gear{position:absolute;left:16px;bottom:16px;display:flex;align-items:center;gap:5px;',
+      'padding:5px 11px;border-radius:9px;border:1px solid var(--dsh-border);background:var(--dsh-bg-card);',
+      'color:var(--dsh-text-muted);font-size:var(--dsh-font-11,11px);cursor:pointer;',
+      'pointer-events:auto;transition:background .15s,color .15s;}',
+      '.dbutler-gear:hover{background:var(--dsh-bg-hover);color:var(--dsh-text);}',
+      '.dbutler-gear[data-on="true"]{color:var(--dsh-accent);border-color:var(--dsh-accent-strong);}',
+      '.dbutler-panel{position:absolute;left:16px;bottom:54px;width:344px;max-height:calc(100% - 96px);',
+      'overflow:auto;padding:11px 13px;border-radius:9px;border:1px solid var(--dsh-border);',
+      'background:var(--dsh-bg-card);pointer-events:auto;display:flex;flex-direction:column;gap:9px;}',
+      '.dbutler-panel-title{font-size:var(--dsh-font-13,13px);font-weight:600;color:var(--dsh-text);}',
+      '.dbutler-panel-lead{font-size:var(--dsh-font-11,11px);color:var(--dsh-text-muted);line-height:1.6;}',
+      '.dbutler-panel-section{font-size:var(--dsh-font-11,11px);color:var(--dsh-text-muted);',
+      'padding-top:5px;border-top:1px solid var(--dsh-border);}',
+      '.dbutler-panel-row{display:flex;align-items:center;gap:9px;justify-content:space-between;}',
+      '.dbutler-panel-label{font-size:var(--dsh-font-12,12px);color:var(--dsh-text);}',
+      '.dbutler-panel-hint{font-size:var(--dsh-font-11,11px);color:var(--dsh-text-muted);line-height:1.55;}',
+      '.dbutler-panel-select{max-width:186px;padding:3px 7px;border-radius:5px;',
+      'border:1px solid var(--dsh-border);background:var(--dsh-bg-sunken);color:var(--dsh-text);',
+      'font-size:var(--dsh-font-11,11px);}',
       // ── React 层：封板键与管家设置页 ────────────────────────────────
       '.dbw-seal{display:flex;align-items:center;gap:7px;flex-wrap:wrap;position:relative;}',
       '.dbw-seal-select{max-width:132px;padding:3px 6px;border-radius:6px;',
@@ -524,7 +554,8 @@ window.__ModuleLoader__.load({
       '.dbw-btn:hover{background:var(--dsw-alias-interactive-bg-hover,#363636);}',
       '.dbw-switch:focus-visible,.dbw-btn:focus-visible,.dbw-seal-btn:focus-visible',
       '{outline:3px solid var(--dsh-focus);outline-offset:4px;}',
-      '@media (prefers-reduced-motion: reduce){.dbutler-root *{transition:none !important;}}',
+      '@media (prefers-reduced-motion: reduce){.dbutler-root *{transition:none !important;}',
+      '.dbw-whale{animation:none !important;}}',
       // ── React 挂件层 ─────────────────────────────────────────────────────
       // 这一段渲染在宿主 slot 里，不在 .dbutler-root 作用域内，所以不能借用上面那层
       // --dsh-* 别名（那里是 .dbutler-root 的局部变量），一律直接消费 --dsw-*。
@@ -532,14 +563,24 @@ window.__ModuleLoader__.load({
       'font-family:var(--dsw-font-family,-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif);',
       'font-size:12px;line-height:1.55;color:var(--dsw-alias-label-primary,#e4f0fe);}',
       '.dbw-layer>*{pointer-events:auto;}',
-      // 鲸鱼：宽度锁 52px，颜色只由 currentColor 传下来 —— 宿主切明暗时自动跟着变蓝或变深。
-      '.dbw-whale{display:block;width:52px;height:auto;color:var(--dsw-alias-state-business-primary,#76e1f2);',
-      'shape-rendering:crispEdges;}',
+      // 鲸鱼：宽度按 Japlos 那颗语音识别球的实际直径同比换算 —— 截图里球 218px / 窗口 1911px
+      // = 11.4%，本机窗口 1280 → 146px（取整到偶数，缩放时边缘不抖）。颜色只由 currentColor
+      // 传下来，宿主切明暗时自动跟着变蓝或变深。
+      '.dbw-whale{display:block;width:146px;height:auto;color:var(--dsw-alias-state-business-primary,#76e1f2);',
+      'shape-rendering:crispEdges;transform-origin:50% 50%;}',
+      // 呼吸：球在 Japlos 里是活的（说话时放大、静下来缓回来），这里用最轻的一档——
+      // 只动缩放与透明度，不动位置，所以不会推开旁边的字。
+      '@keyframes dbw-breathe{0%,100%{transform:scale(1);opacity:.92;}50%{transform:scale(1.05);opacity:1;}}',
+      '.dbw-whale{animation:dbw-breathe 3.6s ease-in-out infinite;}',
       '.dbw-icon{display:block;flex:none;color:currentColor;}',
     ].join('')
 
     let root = null
     let overlay = null
+    // 灯柱细条与快捷操作那一排按钮都不在 overlay 里、也不属于任何一张卡：
+    // 它们是界面底板的一部分，跟着 enabled 走，不跟拖拽走。
+    let strip = null
+    let tools = null
     let cards = new Map()
     let bodies = new Map()
     let frame = 0
@@ -558,7 +599,14 @@ window.__ModuleLoader__.load({
     const auditState = { phase: 'idle', error: '', data: null }
     const dashboardState = { phase: 'idle', error: '', data: null }
     const rateState = { phase: 'idle', error: '', data: null }
+    const settingsState = { phase: 'idle', error: '', data: null }
     const eventState = { phase: 'idle', error: '' }
+
+    // 管家自己的偏好（目前只有「默认模型 + 思考档位」）。它不在 localStorage 里，
+    // 而是宿主侧 settings.json —— 因为真正要它的是 src/session/launcher.js 建子会话那一刻，
+    // 那时代码在宿主进程里，读不到浏览器的 localStorage。
+    let settingsPick = { provider: '', model: '', reasoningEffort: '' }
+    let panelOpen = false
 
     // 用户自己注册进来的小组件：id → { spec, render }。第三方接入接口（window.__DSH_BUTLER__）
     // 往这里写，render() 拿到的是真实的 DOM 容器。
@@ -1008,174 +1056,9 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function renderPolicy(spec) {
-      const body = bodies.get(bodyKeyOf(spec, 'policy'))
-      if (!body) return
-      body.textContent = ''
-
-      const controls = node('div', 'dbutler-chips')
-      const typeSelect = node('select', 'dbutler-select')
-      const blank = document.createElement('option')
-      blank.value = ''
-      blank.textContent = '未选任务类型'
-      typeSelect.appendChild(blank)
-      for (const [value, label] of CHAINS) {
-        const option = document.createElement('option')
-        option.value = value
-        option.textContent = label
-        if (state.policy.taskType === value) option.selected = true
-        typeSelect.appendChild(option)
-      }
-      typeSelect.addEventListener('change', () => {
-        state.policy.taskType = typeSelect.value
-        persist()
-        refreshPolicy()
-      })
-      controls.appendChild(typeSelect)
-
-      const sizeSelect = node('select', 'dbutler-select')
-      for (const [value, label] of [['', '写面自动'], ['小', '小'], ['中', '中'], ['大', '大']]) {
-        const option = document.createElement('option')
-        option.value = value
-        option.textContent = label
-        if (state.policy.size === value) option.selected = true
-        sizeSelect.appendChild(option)
-      }
-      sizeSelect.addEventListener('change', () => {
-        state.policy.size = ['小', '中', '大'].includes(sizeSelect.value) ? sizeSelect.value : ''
-        persist()
-        refreshPolicy()
-      })
-      controls.appendChild(sizeSelect)
-      body.appendChild(controls)
-
-      if (policyState.phase === 'error') {
-        body.appendChild(mutedLine(errorText(policyState)))
-        const retry = node('button', 'dbutler-btn', '重试')
-        retry.type = 'button'
-        retry.dataset.tone = 'accent'
-        retry.style.marginTop = '8px'
-        retry.addEventListener('click', () => { refreshPolicy() })
-        body.appendChild(retry)
-        return
-      }
-      if (policyState.phase !== 'ready') {
-        body.appendChild(mutedLine(policyState.phase === 'loading' ? '读取中…' : '等待读取…'))
-        return
-      }
-
-      const data = policyState.data
-      const decision = isPlainObject(data.decision) ? data.decision : null
-      const inputs = isPlainObject(data.inputs) ? data.inputs : {}
-      const rules = Array.isArray(data.rules) ? data.rules : []
-
-      if (!decision) {
-        body.appendChild(mutedLine('数据源未接入：/policy 响应里没有 decision 字段'))
-        return
-      }
-
-      // Router / Walker 双层（计划书 §3.1 线 C）：Router 决定「谁判断」，Walker 是「谁执行」。
-      // 本轮两项都还不是真实模型名（preset/provider/model 恒 inherited，P7 例外 lightest），
-      // 所以照实写「继承宿主 / 最轻量档」，绝不编 deepseek-v3 之类的名字（契约 §4.2）。
-      body.appendChild(node('div', 'dbutler-section', 'Router · 谁判断'))
-      const routerTable = node('div', 'dbutler-list')
-      routerTable.appendChild(kvRow('命中规则', textOf(decision.rule) || '未知'))
-      routerTable.appendChild(kvRow('思考档位', modelText(decision.effort)))
-      body.appendChild(routerTable)
-
-      body.appendChild(node('div', 'dbutler-section', 'Walker · 谁执行'))
-      const walkerTable = node('div', 'dbutler-list')
-      walkerTable.appendChild(kvRow('执行模型', modelText(decision.model)))
-      walkerTable.appendChild(kvRow('代价上限', Number.isFinite(decision.ceilingUsd) ? '$' + decision.ceilingUsd : '未知'))
-      body.appendChild(walkerTable)
-
-      body.appendChild(noteLine('本轮 Router/Walker 都不是真实模型名：preset/provider/model 恒 inherited（P7 例外 lightest），故照实写「继承宿主 / 最轻量档」'))
-
-      if (decision.requiresConfirmation === true) {
-        const chips = node('div', 'dbutler-chips')
-        const chip = node('span', 'dbutler-chip', '要你确认')
-        chip.dataset.tone = 'accent'
-        chips.appendChild(chip)
-        body.appendChild(chips)
-      }
-
-      const taskType = textOf(inputs.taskType)
-      const scope = Array.isArray(inputs.writeScope) ? inputs.writeScope.length : null
-      // 渠道与思考档位：数据来自 /policy 的 available.providers（宿主 llm 服务枚举）。
-      // efforts 为空的模型在本机就是不支持选档位 —— 不显示选择器，也不假装有三档。
-      const available = isPlainObject(data.available) ? data.available : null
-      const providers = available && Array.isArray(available.providers) ? available.providers : null
-      if (providers) {
-        body.appendChild(node('div', 'dbutler-section', '可用渠道与思考档位'))
-        const channelList = node('div', 'dbutler-list')
-        let shown = 0
-        for (const provider of providers) {
-          if (!isPlainObject(provider)) continue
-          const models = Array.isArray(provider.models) ? provider.models : []
-          for (const model of models) {
-            if (!isPlainObject(model)) continue
-            if (shown >= CHANNEL_RENDER_LIMIT) break
-            const efforts = Array.isArray(model.efforts) ? model.efforts : []
-            const row = node('div', 'dbutler-kv')
-            row.appendChild(node('span', 'dbutler-kv-k', textOf(model.name) || textOf(model.id) || '未命名'))
-            // 档位照抄端点给的 id，不自造 light/balanced/deep 这类名字。
-            const labels = efforts.map((item) => textOf(item && item.name) || textOf(item && item.id)).filter(Boolean)
-            row.appendChild(node('span', 'dbutler-kv-v',
-              labels.length > 0 ? labels.join(' / ') : '无档位（该模型不支持选）'))
-            const titleParts = [textOf(provider.name) || textOf(provider.id)]
-            if (textOf(model.defaultEffort)) titleParts.push('默认 ' + textOf(model.defaultEffort))
-            row.title = titleParts.filter(Boolean).join(' · ')
-            channelList.appendChild(row)
-            shown += 1
-          }
-          if (shown >= CHANNEL_RENDER_LIMIT) break
-        }
-        if (shown === 0) {
-          channelList.appendChild(mutedLine('这个宿主上没有可枚举的渠道（llm 服务没返回任何 model）'))
-        }
-        body.appendChild(channelList)
-        if (Array.isArray(available.warnings) && available.warnings.length > 0) {
-          body.appendChild(noteLine('枚举时有 ' + available.warnings.length + ' 条告警：' + textOf(available.warnings[0])))
-        }
-        if (available.unavailable && !available.unavailable.hidden) {
-          body.appendChild(noteLine('llm 服务取不到：' + (textOf(available.unavailable.message) || '宿主没给原因')))
-        }
-      } else {
-        body.appendChild(mutedLine('数据源未接入：/policy 响应里没有 available.providers'))
-      }
-
-      body.appendChild(node('div', 'dbutler-section', '按什么算的'))
-      const echo = node('div', 'dbutler-list')
-      echo.appendChild(kvRow('任务类型', taskType || '未选任务类型（将落 P8）'))
-      echo.appendChild(kvRow('写面大小', textOf(inputs.size) || '未知'))
-      echo.appendChild(kvRow('写面条数', scope === null ? '不可得（请求未带 writeScope）' : String(scope)))
-      body.appendChild(echo)
-
-      if (!Number.isFinite(inputs.reviewCount) || inputs.reviewCount === 0) {
-        body.appendChild(noteLine('审查数无来源，按缺省 0 算，非实测'))
-      }
-      if (!Number.isFinite(inputs.failureCount) || inputs.failureCount === 0) {
-        body.appendChild(noteLine('失败历史无来源，按缺省 0 算，非实测'))
-      }
-      if (!Number.isFinite(inputs.costRemainingUsd)) {
-        body.appendChild(noteLine('成本余量不可得：config 无 butler.model.costCeilingUsdPerOrder，P7 不会命中'))
-      } else {
-        body.appendChild(noteLine('成本余量：' + inputs.costRemainingUsd + ' USD'))
-      }
-
-      if (rules.length > 0) {
-        body.appendChild(node('div', 'dbutler-section', '策略表 P1–P8'))
-        const hit = textOf(decision.rule)
-        for (const rule of rules) {
-          if (!isPlainObject(rule)) continue
-          const row = node('div', 'dbutler-rule')
-          if (textOf(rule.rule) === hit) row.dataset.hit = 'true'
-          row.appendChild(node('span', 'dbutler-rule-code', textOf(rule.rule)))
-          row.appendChild(node('span', 'dbutler-rule-when', textOf(rule.when) + ' · ' + modelText(rule.effort) + ' · $' + rule.ceilingUsd))
-          body.appendChild(row)
-        }
-      }
-    }
+    // 模型路由不再是一张卡：它的结论（谁判断 / 谁执行 / 按什么算的）现在只出现在
+    // 工单卡底部那一行，以及设置页的「默认模型」一节。`policyState` 与 `refreshPolicy()`
+    // 仍在：那一行与设置页要读同一份 /policy 快照。
 
     // ── 卡四：时钟（三款式）/ 便签 ───────────────────────────────────────
 
@@ -1444,45 +1327,39 @@ window.__ModuleLoader__.load({
     // （`任务 <runId 前 6 位>`）。端点没就绪就如实说，不画 0 高度柱。
     const LAMP_MAX_COLUMNS = 24
 
-    function renderLampbar(spec) {
-      const body = bodies.get(bodyKeyOf(spec, 'lampbar'))
-      if (!body) return
-      body.textContent = ''
-      const card = cards.get(bodyKeyOf(spec, 'lampbar'))
+    // 灯柱：不是小组件，是一条常驻细条（位置在 .dbutler-strip 里定）。
+    // 语音态浅色拾音柱；任务态深色柱，柱高 = 每分钟输出 token 数按窗口峰值归一。
+    function renderLampStrip() {
+      if (!strip) return
+      strip.textContent = ''
       const mode = voice.active ? 'voice' : 'task'
-      if (card) card.dataset.lampMode = mode
+      strip.dataset.mode = mode
       const holder = node('div', 'dbutler-lamp')
       holder.dataset.mode = mode
 
       if (mode === 'voice') {
         const level = voice.level
-        const count = 12
+        const count = 32
         for (let index = 0; index < count; index += 1) {
           const column = node('div', 'dbutler-lamp-col')
           const wave = Math.abs(Math.sin((index / count) * Math.PI * 2))
           const bar = node('div', 'dbutler-lamp-bar')
-          bar.style.height = Math.max(3, Math.round(level * wave * 100)) + '%'
+          bar.style.height = Math.max(2, Math.round(level * wave * 100)) + '%'
           column.appendChild(bar)
           holder.appendChild(column)
         }
-        body.appendChild(holder)
-        body.appendChild(mutedLine('正在拾音（再点一次麦克风停下）'))
+        strip.appendChild(holder)
         return
       }
 
       if (rateState.phase === 'error') {
-        body.appendChild(mutedLine(errorText(rateState)))
+        strip.appendChild(mutedLine(errorText(rateState)))
         return
       }
-      if (rateState.phase !== 'ready') {
-        body.appendChild(mutedLine(rateState.phase === 'loading' ? '读取中…' : '等待读取…'))
-        return
-      }
+      if (rateState.phase !== 'ready') return
       const runs = rateState.data && Array.isArray(rateState.data.runs) ? rateState.data.runs : []
-      if (runs.length === 0) {
-        body.appendChild(mutedLine('当前没有正在跑的任务（采样窗口内不足两个样本）'))
-        return
-      }
+      // 没有任务跑的时候整条细条不显示：空着的灯柱只会让人以为坏了。
+      if (runs.length === 0) return
       const columns = runs.slice(0, LAMP_MAX_COLUMNS)
       let peak = 0
       for (const run of columns) {
@@ -1501,26 +1378,16 @@ window.__ModuleLoader__.load({
           bar.style.height = peak > 0 ? Math.max(3, Math.round((value / peak) * 100)) + '%' : '3px'
           bar.title = textOf(item.label) + ' · ' + value + ' tok/min' + (Number.isFinite(item.samples) ? '（' + item.samples + ' 个样本）' : '')
           column.appendChild(bar)
-          const name = node('div', 'dbutler-lamp-name', textOf(item.label) || '任务')
-          name.title = name.textContent
-          column.appendChild(name)
           holder.appendChild(column)
         }
       }
-      body.appendChild(holder)
-      if (runs.length > columns.length) {
-        body.appendChild(mutedLine('另有 ' + (runs.length - columns.length) + ' 个任务未显示（上限 ' + LAMP_MAX_COLUMNS + ' 列）'))
-      }
-      const windowMs = rateState.data && rateState.data.windowMs
-      if (Number.isFinite(windowMs)) {
-        body.appendChild(mutedLine('采样窗口 ' + Math.round(windowMs / 1000) + ' 秒；柱高 = 每分钟输出 token 数，按窗口峰值归一'))
-      }
+      strip.appendChild(holder)
     }
 
     async function refreshRate() {
       if (rateState.phase === 'loading') return
       rateState.phase = 'loading'
-      renderAllOfType('lampbar')
+      renderLampStrip()
       try {
         rateState.data = await callBridge('rate', {})
         rateState.error = ''
@@ -1530,7 +1397,7 @@ window.__ModuleLoader__.load({
         rateState.error = error instanceof Error ? error.message : String(error)
         rateState.phase = 'error'
       }
-      renderAllOfType('lampbar')
+      renderLampStrip()
     }
 
     // 语音拾音：**只有用户点了麦克风键**才申请权限。拒权就静默回落到任务态，
@@ -1550,7 +1417,7 @@ window.__ModuleLoader__.load({
       voice.analyser = null
       voice.level = 0
       voice.active = false
-      renderAllOfType('lampbar')
+      renderLampStrip()
     }
 
     function pumpVoice() {
@@ -1565,17 +1432,14 @@ window.__ModuleLoader__.load({
       }
       // 轻微平滑，避免柱子在帧与帧之间抖成噪点。
       voice.level = voice.level * 0.6 + peak * 0.4
-      // 可能是用户后来加的那张灯柱（在 state.extra 里），所以走 visibleSpecs()。
-      for (const spec of visibleSpecs()) {
-        if (typeOfSpec(spec) === 'lampbar') renderLampbar(spec)
-      }
+      renderLampStrip()
     }
 
     async function startVoice() {
-      // 灯柱通常是用户自己加的那张（存在 state.extra），别只在默认四卡里找。
-      const spec = visibleSpecs().find((item) => typeOfSpec(item) === 'lampbar')
-      if (!spec) {
-        announce('先添加灯柱小组件，再打开麦克风')
+      // 灯柱不是小组件，开关在设置里（state.lampbar）。没开就没有地方显示拾音，
+      // 硬开只会白申请一次麦克风权限。
+      if (state.lampbar !== true) {
+        announce('先在设置里打开灯柱，再开麦克风')
         return
       }
       if (voice.active) { stopVoice(); announce('已停止拾音'); return }
@@ -1604,51 +1468,49 @@ window.__ModuleLoader__.load({
         voice.active = true
         voice.level = 0
         announce('开始拾音')
-        renderLampbar(spec)
+        renderLampStrip()
         pumpVoice()
       } catch (error) {
         // 拒权、无设备、被系统占用都走到这里：静默回落任务态，只播报一句原因。
         voice.active = false
         voice.level = 0
-        renderLampbar(spec)
+        renderLampStrip()
         announce('没拿到麦克风权限（' + (error && error.message ? error.message : error) + '），灯柱留在任务态')
       }
     }
 
-    // ── 快捷操作：只列宿主真实支持的动作，能做的直接做，不能做的照实说明 ──
-    function renderQuick(spec) {
-      const body = bodies.get(bodyKeyOf(spec, 'quick'))
-      if (!body) return
-      body.textContent = ''
-      const wrap = node('div', 'dbutler-quick')
-
+    // ── 快捷操作：一排小按钮，不是看板 ──────────────────────────────────
+    //
+    // 用户要的是「按一下就能做」，不是「打开一个卡片看有哪些能做」。所以这四个动作
+    // 直接贴在「＋ 小组件」左边，永远可见、不用先加组件。「占满窗口」那颗删了 ——
+    // 侧边栏现在是常驻隐藏，没有窗口可占。
+    function renderToolRow() {
+      if (!tools) return
+      tools.textContent = ''
       const add = (label, hint, run) => {
-        const button = node('button', 'dbutler-btn', label)
+        const button = node('button', 'dbutler-tool', label)
         button.type = 'button'
         button.title = hint
         button.addEventListener('click', run)
-        wrap.appendChild(button)
+        tools.appendChild(button)
       }
 
-      add('刷新全部', '四张数据卡各拉一次最新快照', () => {
+      add('刷新', '工单、审计、仪表盘各拉一次最新快照', () => {
         refreshBoard()
-        refreshPolicy()
         refreshAudit()
         refreshDashboard()
         refreshRate()
       })
-      add(voice.active ? '停止拾音' : '打开麦克风', '灯柱切到语音拾音模式；只在点这一下时才申请权限', () => { startVoice() })
-      add('占满窗口', '藏掉宿主侧边栏与拖拽把手，让主页只留 Butler', () => { setFullscreen(!state.fullscreen) })
-      add('重置布局', '把四张默认卡与所有小组件的位置尺寸恢复出厂值', () => { resetLayout() })
+      add(voice.active ? '停止拾音' : '麦克风', '灯柱切到语音拾音；只在点这一下时才申请权限', () => { startVoice() })
+      add('重置布局', '把常驻卡与所有小组件的位置尺寸恢复出厂值', () => { resetLayout() })
       add('清空便签', '只清本机存的那段文字，不动任何工单', () => {
         saveNotes('')
-        renderNotesBody()
-        renderClockBody(new Date())
+        // 便签可能同时出现在「便签组件」和「时钟卡的便签款」上，两处都要重画 ——
+        // 无参调 renderNotesBody() 只会落回 key 'notes'，那张卡被关着时等于什么也没刷。
+        renderAllOfType('notes')
+        renderAllOfType('clock')
         announce('便签已清空')
       })
-
-      body.appendChild(wrap)
-      body.appendChild(mutedLine('这些按钮都走本机既有能力：刷新打桥端点、麦克风走浏览器权限、占满窗口只改宿主 inline 样式。'))
     }
 
     // ── SSE：事件只做失效通知，数据一律回 POST 拉 ─────────────────────────
@@ -1700,9 +1562,17 @@ window.__ModuleLoader__.load({
 
     // ── 卡片骨架：拖拽 / 缩放 / 布局 ─────────────────────────────────────
 
+    // 卡头里有下拉与按钮：在它们身上按下时不能进拖拽逻辑，否则 mousedown 被
+    // preventDefault 吃掉，下拉根本展不开（实测过：点款式下拉没反应，存档里始终没有 style 键）。
+    function isInteractiveTarget(target) {
+      if (!target || typeof target.closest !== 'function') return false
+      return target.closest('select,button,input,textarea,a,[contenteditable="true"]') !== null
+    }
+
     function attachDrag(card, handle, spec) {
       handle.addEventListener('mousedown', (event) => {
         if (event.button !== 0) return
+        if (isInteractiveTarget(event.target)) return
         event.preventDefault()
         const startX = event.clientX
         const startY = event.clientY
@@ -1860,13 +1730,10 @@ window.__ModuleLoader__.load({
       // 一律把 spec 传下去：同一个类型可以开两张卡（第二张存在 state.extra 里），
       // 不传 spec 会退回默认 key、两张卡画到同一格。
       if (type === 'board') { renderBoard(spec); return }
-      if (type === 'policy') { renderPolicy(spec); return }
       if (type === 'audit') { renderAudit(spec); return }
       if (type === 'clock') { renderClockBody(new Date(), spec); return }
       if (type === 'dashboard') { renderDashboard(spec); return }
-      if (type === 'lampbar') { renderLampbar(spec); return }
       if (type === 'notes') { renderNotesBody(spec); return }
-      if (type === 'quick') { renderQuick(spec); return }
       if (type === 'external') { renderExternal(spec); return }
     }
 
@@ -1890,11 +1757,12 @@ window.__ModuleLoader__.load({
       }
     }
 
-    // 只在界面上真有这类组件时才拉数据。type 是注册表里的类型名，rate 对应灯柱。
+    // 只在界面上真有这类组件时才拉数据。
+    // 灯柱不是小组件，判据是设置里的开关（state.lampbar），不是「界面上有没有这张卡」。
     function refreshVisible(type) {
+      if (type === 'lampbar') { if (state.lampbar === true) refreshRate(); return }
       if (!visibleSpecs().some((spec) => typeOfSpec(spec) === type)) return
       if (type === 'dashboard') { refreshDashboard(); return }
-      if (type === 'lampbar') { refreshRate(); return }
     }
 
     function refreshSource(source) {
@@ -2133,7 +2001,14 @@ window.__ModuleLoader__.load({
     function addBuiltin(type) {
       const entry = WIDGET_TYPES[type]
       if (!entry) return
-      // 默认四卡被关掉的话，再点「＋」直接把它打开（不新建第二个同类型实例，免得 key 冲突）。
+      // 同类型已经有一张开着，就不再新建第二张 —— 用户点的是「加这个组件」，
+      // 不是「再来一份一模一样的数据」。界面上已经有的，说了也不再加。
+      const already = visibleSpecs().find((item) => typeOfSpec(item) === type)
+      if (already) {
+        announce('「' + entry.title + '」已经在界面上了')
+        return
+      }
+      // 默认卡被关掉的话，再点「＋」直接把它打开（不新建第二个同类型实例，免得 key 冲突）。
       // 这一步必须在找落点之前：加回一张本来就有关掉前位置的卡，不需要新位置。
       const fallback = state.widgets.find((item) => typeOfSpec(item) === type && state.hidden.indexOf(item.key) !== -1)
       if (fallback) {
@@ -2183,39 +2058,34 @@ window.__ModuleLoader__.load({
       announce('布局已恢复默认')
     }
 
-    // 占满窗口：只改宿主骨架的 inline style，且**开之前先记下原值**，
-    // 关掉时逐项写回 —— 不删 className、不猜宿主本来是什么。
+    // 清掉宿主自己的界面壳：侧边栏、拖拽把手、首页标题组、预览版角标、工作区/模式这两个
+    // 下拉。用户要的是「主页只留鲸鱼」，所以这不是开关，是常驻状态 —— 只有整个管家界面
+    // 关掉（或插件卸载）时才还原。
+    //
+    // 可逆性靠**先记原值再改**：每一项都记下改之前的 inline 值（哪怕是空串），
+    // 还原时逐项写回，不删 className、不猜宿主本来是什么。
     const framePatches = new Map()
 
-    function setFullscreen(on) {
-      state.fullscreen = on === true
-      persist()
-      applyFullscreen()
-      renderSettings()
-      announce(state.fullscreen ? '已占满窗口（侧边栏与拖拽把手已隐藏）' : '已恢复宿主三栏')
-    }
+    // 侧边栏与骨架：一个改 grid，另外两个直接不显示。
+    const CHROME_HIDE = [
+      ['[class*="_frame"]', 'gridTemplateColumns', 'minmax(0,1fr) minmax(0,0px)'],
+      ['[class*="_sidebarCol"]', 'display', 'none'],
+      ['[class*="_handle"]', 'display', 'none'],
+      // 首页标题「探索未至之境」+「预览版」角标：整组都不显示，只留 slot 里的鲸鱼。
+      ['[class*="_titleGroup"]', 'display', 'none'],
+      ['[class*="_previewBadge"]', 'display', 'none'],
+      // 输入框上方的「默认工作区」与「标准模式」两枚按钮所在的行。
+      ['[class*="_heroWorkspaceRow"]', 'display', 'none'],
+      // 空白会话顶部那条「DeepSeek · 新会话」标题行：主页只留鲸鱼，
+      // 这行既不是内容也没法点（`_headerBlank` 只在没有会话内容时出现，有正文时它变成真标题，得留着）。
+      ['[class*="_headerBlank"]', 'display', 'none'],
+      // 输入框左下的「工作区内修改」权限切换器：默认就是完全权限（profile 里
+      // `permission.defaultPreset: danger-full-access`），留着这颗只能让人担心自己
+      // 是不是被降权了。收起来，权限仍可在宿主设置里改。
+      ['[class*="_modes"]', 'display', 'none']
+    ]
 
-    function applyFullscreen() {
-      const frame = document.querySelector('[class*="_frame"]')
-      const sidebar = document.querySelector('[class*="_sidebarCol"]')
-      const handle = document.querySelector('[class*="_handle"]')
-      if (!frame) return
-      if (state.fullscreen) {
-        // 第一次打开时把原值记下来（哪怕原来是空串），关掉时逐项写回。
-        for (const item of [
-          [frame, 'gridTemplateColumns'],
-          [sidebar, 'display'],
-          [handle, 'display']
-        ]) {
-          if (!item[0] || framePatches.has(item[0])) continue
-          framePatches.set(item[0], { prop: item[1], value: item[0].style[item[1]] || '' })
-        }
-        frame.style.gridTemplateColumns = 'minmax(0,1fr) minmax(0,0px)'
-        if (sidebar) sidebar.style.display = 'none'
-        if (handle) handle.style.display = 'none'
-        scheduleLayout()
-        return
-      }
+    function restoreChrome() {
       for (const [element, saved] of framePatches) {
         const cssProp = saved.prop === 'gridTemplateColumns' ? 'grid-template-columns' : 'display'
         if (saved.value === '') element.style.removeProperty(cssProp)
@@ -2223,6 +2093,25 @@ window.__ModuleLoader__.load({
       }
       framePatches.clear()
       scheduleLayout()
+    }
+
+    // relayout=false 给「已经在重排流程里」的调用点用：那里紧接着就 layoutAll()，
+    // 再 scheduleLayout 一次会变成 rAF 自激循环（每帧都重排，白白吃 CPU）。
+    function applyChrome(relayout) {
+      const frame = document.querySelector('[class*="_frame"]')
+      if (!frame) return
+      // 管家界面关着时不改宿主的任何样式，一开就清、一关就还。
+      if (state.enabled !== true) {
+        restoreChrome()
+        return
+      }
+      for (const [selector, prop, value] of CHROME_HIDE) {
+        const element = document.querySelector(selector)
+        if (!element || framePatches.has(element)) continue
+        framePatches.set(element, { prop, value: element.style[prop] || '' })
+        element.style[prop] = value
+      }
+      if (relayout !== false) scheduleLayout()
     }
 
     // 播报区：封板结果、SSE 断线、麦克风被拒这类状态用 aria-live 说出，
@@ -2252,12 +2141,14 @@ window.__ModuleLoader__.load({
       cards = new Map()
       bodies = new Map()
       overlay = null
+      strip = null
+      tools = null
       clockViews.clear()
       liveRegion = null
       clockSecond = -1
 
       if (!state.enabled) {
-        applyFullscreen()
+        applyChrome()
         return
       }
 
@@ -2273,20 +2164,291 @@ window.__ModuleLoader__.load({
         overlay.appendChild(card)
       }
 
+      // 灯柱细条与快捷按钮不属于任何一张卡：一个贴在底部横贯，一个贴在右下。
+      // 两者都在 overlay 里（要跟着中心的矩形走），但都不是可拖动的卡片。
+      strip = node('div', 'dbutler-strip')
+      strip.hidden = state.lampbar !== true
+      overlay.appendChild(strip)
+
+      tools = node('div', 'dbutler-tools')
+      overlay.appendChild(tools)
+
+      // 左下角齿轮 + 它自己的面板：这两个是「界面底板」，不属于任何一张卡，
+      // 也不跟着拖拽走 —— 用户要的是「点左下角就能改设置」。
+      overlay.appendChild(buildGear())
+      if (panelOpen) overlay.appendChild(buildPanel())
+
+      if (galleryOpen) overlay.appendChild(buildGallery())
       overlay.appendChild(buildAddButton())
-      applyFullscreen()
+      applyChrome()
 
       layoutAll()
       for (const spec of visibleSpecs()) renderBody(spec)
+      renderLampStrip()
+      renderToolRow()
       startClock()
     }
 
-    // 「＋」浮动键与它展开的组件画廊：点开列出全部八种，已开的标出来、点一下关掉，
+    // 「＋」浮动键与它展开的组件画廊：点开列出全部五种，已开的标出来、点一下关掉，
     // 没开的点一下加上。被关掉的默认卡也在这里，所以「关掉」是永远可逆的。
     let galleryOpen = false
 
+    // ── 管家偏好（默认模型 / 思考档位）────────────────────────────────────
+    //
+    // 存的是宿主侧 settings.json，不是 localStorage —— 真正要它的是
+    // `src/session/launcher.js` 建子会话那一刻，那时代码在宿主进程里。
+    // 这里的三个值只是界面上的选择，点「存下来」才写盘。
+    function availableProviders() {
+      const data = policyState.phase === 'ready' ? policyState.data : null
+      const available = data && isPlainObject(data.available) ? data.available : null
+      const providers = available && Array.isArray(available.providers) ? available.providers : []
+      return providers.filter((provider) => isPlainObject(provider) && textOf(provider.id))
+    }
+
+    async function refreshSettings() {
+      settingsState.phase = 'loading'
+      try {
+        const data = await callBridge('settings', {})
+        const pick = data && isPlainObject(data.settings) && isPlainObject(data.settings.defaultModel)
+          ? data.settings.defaultModel
+          : { provider: '', model: '', reasoningEffort: '' }
+        settingsPick = {
+          provider: textOf(pick.provider),
+          model: textOf(pick.model),
+          reasoningEffort: textOf(pick.reasoningEffort),
+        }
+        settingsState.data = data
+        settingsState.error = ''
+        settingsState.phase = 'ready'
+      } catch (error) {
+        settingsState.data = null
+        settingsState.error = error instanceof Error ? error.message : String(error)
+        settingsState.phase = 'error'
+      }
+    }
+
+    async function saveSettingsPick() {
+      try {
+        const data = await callBridge('settings', { defaultModel: settingsPick })
+        if (data && data.saved === true) {
+          announce('已存下 Butler 默认模型：' + (settingsPick.model || '（跟随宿主）'))
+          settingsState.phase = 'ready'
+          settingsState.data = data
+          return
+        }
+        announce('没存下来：' + (data && data.message ? data.message : '端没说原因'))
+      } catch (error) {
+        // 写盘失败必须说出来：用户以为选好了、下次派活才发现，是最糟的失败方式。
+        announce('没存下来：' + (error instanceof Error ? error.message : String(error)))
+      }
+      render()
+    }
+
+    // ── 左下角设置键与面板 ──────────────────────────────────────────────
+    //
+    // 设置为什么自己做一套而不用宿主 settings.section：用户的原话是「设置按钮直接在左下角」，
+    // 而侧边栏现在是常驻隐藏的 —— 走宿主设置页要先打开侧边栏，等于把刚藏起来的壳又调回来。
+    // 所以这里的面板只放管家自己的事，不重复宿主已有的设置项。
+    function buildGear() {
+      const button = node('button', 'dbutler-gear')
+      button.type = 'button'
+      button.title = '管家设置'
+      button.dataset.on = panelOpen ? 'true' : 'false'
+      button.setAttribute('aria-expanded', panelOpen ? 'true' : 'false')
+      button.appendChild(svgIcon('gear', 13))
+      button.appendChild(node('span', '', '设置'))
+      button.addEventListener('click', () => {
+        panelOpen = !panelOpen
+        render()
+      })
+      return button
+    }
+
+    // 设置面板里的下拉：数据源是 `/policy` 的 available.providers（真实渠道，不硬编码），
+    // 选中值写到宿主侧 settings.json（`POST /settings`），由 launcher 建子会话时兑现。
+    function buildPanel() {
+      const panel = node('div', 'dbutler-panel')
+      panel.appendChild(node('div', 'dbutler-panel-title', '管家设置'))
+      panel.appendChild(node('div', 'dbutler-panel-lead',
+        '这里只管管家自己的事。宿主已有的设置（模型、权限、主题）在宿主自己的设置里，这里不重复。'))
+
+      // ① 默认模型 + 思考档位
+      panel.appendChild(node('div', 'dbutler-panel-section', 'Butler 默认模型'))
+      const providers = availableProviders()
+      if (providers.length === 0) {
+        panel.appendChild(node('div', 'dbutler-panel-hint',
+          settingsState.phase === 'error'
+            ? errorText(settingsState)
+            : '读不到渠道清单（/policy 还没回来）。读到了这里会出现下拉。'))
+      } else {
+        const current = settingsPick
+        const providerSelect = node('select', 'dbutler-panel-select')
+        providerSelect.title = 'Butler 派活时优先用哪家渠道'
+        const inherit = document.createElement('option')
+        inherit.value = ''
+        inherit.textContent = '继承宿主（不改）'
+        providerSelect.appendChild(inherit)
+        for (const provider of providers) {
+          const option = document.createElement('option')
+          option.value = provider.id
+          option.textContent = provider.name || provider.id
+          if (current.provider === provider.id) option.selected = true
+          providerSelect.appendChild(option)
+        }
+        providerSelect.addEventListener('change', () => {
+          settingsPick.provider = providerSelect.value
+          // 换渠道就把模型清掉：不同渠道的模型 id 不通用，留着会变成「渠道 A + 渠道 B 的模型」。
+          settingsPick.model = ''
+          settingsPick.reasoningEffort = ''
+          render()
+        })
+        const providerRow = node('div', 'dbutler-panel-row')
+        providerRow.appendChild(node('span', 'dbutler-panel-label', '渠道'))
+        providerRow.appendChild(providerSelect)
+        panel.appendChild(providerRow)
+
+        const chosen = providers.find((provider) => provider.id === current.provider)
+        const models = chosen && Array.isArray(chosen.models) ? chosen.models : []
+        if (current.provider !== '' && models.length > 0) {
+          const modelSelect = node('select', 'dbutler-panel-select')
+          modelSelect.title = 'Butler 派活时用哪个模型'
+          const blank = document.createElement('option')
+          blank.value = ''
+          blank.textContent = '不指定'
+          modelSelect.appendChild(blank)
+          for (const model of models) {
+            const option = document.createElement('option')
+            option.value = model.id
+            option.textContent = model.name || model.id
+            if (current.model === model.id) option.selected = true
+            modelSelect.appendChild(option)
+          }
+          modelSelect.addEventListener('change', () => {
+            settingsPick.model = modelSelect.value
+            settingsPick.reasoningEffort = ''
+            render()
+          })
+          const modelRow = node('div', 'dbutler-panel-row')
+          modelRow.appendChild(node('span', 'dbutler-panel-label', '模型'))
+          modelRow.appendChild(modelSelect)
+          panel.appendChild(modelRow)
+
+          const picked = models.find((model) => model.id === current.model)
+          const efforts = picked && Array.isArray(picked.efforts) ? picked.efforts : []
+          if (current.model !== '' && efforts.length > 0) {
+            const effortSelect = node('select', 'dbutler-panel-select')
+            effortSelect.title = 'Butler 派活时用多大思考强度'
+            const blank = document.createElement('option')
+            blank.value = ''
+            blank.textContent = '用这个模型的默认档'
+            effortSelect.appendChild(blank)
+            for (const effort of efforts) {
+              const option = document.createElement('option')
+              option.value = effort.id
+              option.textContent = effort.name || effort.id
+              if (current.reasoningEffort === effort.id) option.selected = true
+              effortSelect.appendChild(option)
+            }
+            effortSelect.addEventListener('change', () => {
+              settingsPick.reasoningEffort = effortSelect.value
+              saveSettingsPick()
+            })
+            const effortRow = node('div', 'dbutler-panel-row')
+            effortRow.appendChild(node('span', 'dbutler-panel-label', '思考强度'))
+            effortRow.appendChild(effortSelect)
+            panel.appendChild(effortRow)
+          } else if (current.model !== '') {
+            // 模型不支持选档位时如实说，不放一个空下拉让人以为没加载完。
+            panel.appendChild(node('div', 'dbutler-panel-hint',
+              '这个模型没有可选的思考档位（宿主 /policy 里 efforts 是空数组），只能用它的默认档。'))
+          }
+        }
+
+        const saveRow = node('div', 'dbutler-panel-row')
+        saveRow.appendChild(node('span', 'dbutler-panel-hint',
+          settingsPick.provider === ''
+            ? '现在跟随宿主：Butler 建的会话沿用你当前会话的模型。'
+            : (settingsPick.model === ''
+              ? '选了渠道但没选模型，仍按继承处理。'
+              : '通道 ' + settingsPick.provider + ' / 模型 ' + settingsPick.model)))
+        const save = node('button', 'dbutler-btn', '存下来')
+        save.type = 'button'
+        save.dataset.tone = 'accent'
+        save.addEventListener('click', () => { saveSettingsPick() })
+        saveRow.appendChild(save)
+        panel.appendChild(saveRow)
+      }
+
+      // ② 灯柱开关（灯柱不是小组件，它在设置里）
+      panel.appendChild(node('div', 'dbutler-panel-section', '灯柱'))
+      const stripRow = node('div', 'dbutler-panel-row')
+      const stripText = node('div', 'dbutler-panel-k')
+      stripText.appendChild(node('div', 'dbutler-panel-label', '显示灯柱'))
+      stripText.appendChild(node('div', 'dbutler-panel-hint',
+        '一条贴在底部的细条：开语音时是拾音灯，有任务在跑时是 token 速率。'))
+      stripRow.appendChild(stripText)
+      stripRow.appendChild(buildSwitch(state.lampbar === true, (next) => {
+        state.lampbar = next
+        persist()
+        render()
+        if (next) refreshRate()
+      }, 'lampbar'))
+      panel.appendChild(stripRow)
+
+      // ③ 组件开关
+      panel.appendChild(node('div', 'dbutler-panel-section', '小组件'))
+      const opened = new Set(visibleSpecs().map((spec) => typeOfSpec(spec)))
+      for (const type of Object.keys(WIDGET_TYPES)) {
+        const entry = WIDGET_TYPES[type]
+        const row = node('div', 'dbutler-panel-row')
+        row.appendChild(node('span', 'dbutler-panel-label', entry.title))
+        row.appendChild(buildSwitch(opened.has(type), (next) => {
+          if (next) addBuiltin(type)
+          else {
+            const spec = visibleSpecs().find((candidate) => typeOfSpec(candidate) === type)
+            if (spec) removeWidget(spec.key)
+          }
+        }, 'widget-' + type))
+        panel.appendChild(row)
+      }
+
+      // ④ 重置 / 便签
+      panel.appendChild(node('div', 'dbutler-panel-section', '其它'))
+      const actions = node('div', 'dbutler-panel-row')
+      const reset = node('button', 'dbutler-btn', '重置布局')
+      reset.type = 'button'
+      reset.addEventListener('click', () => { resetLayout() })
+      const clear = node('button', 'dbutler-btn', '清空便签')
+      clear.type = 'button'
+      clear.addEventListener('click', () => {
+        saveNotes('')
+        // 便签可能同时出现在「便签组件」和「时钟卡的便签款」上，两处都要重画 ——
+        // 无参调 renderNotesBody() 只会落回 key 'notes'，那张卡被关着时等于什么也没刷。
+        renderAllOfType('notes')
+        renderAllOfType('clock')
+        announce('便签已清空')
+      })
+      actions.appendChild(reset)
+      actions.appendChild(clear)
+      panel.appendChild(actions)
+
+      return panel
+    }
+
+    // 开关控件（DOM 版，与设置页的 React 版同名不同实现：那边是 React 组件，
+    // 这边要能在不跑 React 的路径上用）。样式复用 .dbw-switch。
+    function buildSwitch(on, onChange, key) {
+      const button = node('button', 'dbw-switch')
+      button.type = 'button'
+      button.dataset.on = on ? 'true' : 'false'
+      button.dataset.key = String(key || '')
+      button.setAttribute('aria-pressed', on ? 'true' : 'false')
+      button.appendChild(node('span', 'dbw-switch-knob'))
+      button.addEventListener('click', () => onChange(!on))
+      return button
+    }
+
     function buildAddButton() {
-      const wrap = document.createDocumentFragment()
       const button = node('button', 'dbutler-add')
       button.type = 'button'
       button.title = '加一个小组件'
@@ -2297,10 +2459,10 @@ window.__ModuleLoader__.load({
         galleryOpen = !galleryOpen
         render()
       })
-      wrap.appendChild(button)
+      return button
+    }
 
-      if (!galleryOpen) return wrap
-
+    function buildGallery() {
       const gallery = node('div', 'dbutler-gallery')
       const opened = new Set(visibleSpecs().map((spec) => typeOfSpec(spec)))
       for (const type of Object.keys(WIDGET_TYPES)) {
@@ -2322,8 +2484,7 @@ window.__ModuleLoader__.load({
         gallery.appendChild(item)
       }
       gallery.appendChild(mutedLine('点一下加上或关掉；位置可以自己拖'))
-      wrap.appendChild(gallery)
-      return wrap
+      return gallery
     }
 
     function layoutAll() {
@@ -2360,6 +2521,11 @@ window.__ModuleLoader__.load({
       if (frame) return
       frame = requestAnimationFrame(() => {
         frame = 0
+        // 每次重排顺手补一次宿主壳的隐藏：首屏那一刻 _sidebarCol / _handle /
+        // hero 文字这一组节点可能还没挂上来（宿主是分批渲染的），一次 applyChrome 漏掉的
+        // 元素之后没人再补 —— 真机上就出现过「侧边栏藏了一半、文字还在」。
+        // applyChrome 对已记过的元素是幂等的（framePatches.has 直接 continue）。
+        applyChrome(false)
         layoutAll()
       })
     }
@@ -2409,11 +2575,8 @@ window.__ModuleLoader__.load({
       if (observer) { observer.disconnect(); observer = null }
       document.removeEventListener('visibilitychange', onVisibilityChange)
       window.removeEventListener('resize', scheduleLayout)
-      // 卸载时若还开着占满窗口，必须把宿主骨架还原 —— 否则插件一卸，侧边栏就永远没了。
-      if (framePatches.size > 0) {
-        state.fullscreen = false
-        applyFullscreen()
-      }
+      // 卸载时必须把宿主的骨架与文字还回去 —— 否则插件一卸，侧边栏就永远没了。
+      if (framePatches.size > 0) restoreChrome()
       settingsBump = null
       if (typeof window !== 'undefined' && window && window.__DSH_BUTLER__) {
         try { delete window.__DSH_BUTLER__ } catch (error) { window.__DSH_BUTLER__ = undefined }
@@ -2494,8 +2657,8 @@ window.__ModuleLoader__.load({
         viewBox: '0 0 23 17',
         // 宽高写属性也写一份：本文件的 CSS 由 injectStyle() 注入，万一它没跑起来（别的入口
         // 先挂了挂件），只带 viewBox 的 svg 会撑成 300×150，主页那张图就歪了。
-        width: 52,
-        height: 38,
+        width: 146,
+        height: 108,
         role: 'img',
         'aria-label': '管家鲸鱼',
         focusable: 'false',
@@ -2717,13 +2880,16 @@ window.__ModuleLoader__.load({
               force((value) => value + 1)
             }), 'enabled'),
 
-          row('占满窗口', '藏掉宿主侧边栏与拖拽把手，只留 Butler；关掉时按原值还原',
-            toggle(state.fullscreen, (next) => {
-              state.fullscreen = next
+          // 「占满窗口」这一行删了：侧边栏与 hero 文字现在是常驻隐藏，
+          // 关掉管家界面时才还原 —— 留着这个开关只会让人以为它还能把侧边栏叫回来。
+          row('灯柱', '贴在底部的一条细条：开麦克风时是拾音灯，有任务在跑时是 token 速率',
+            toggle(state.lampbar === true, (next) => {
+              state.lampbar = next
               persist()
-              applyFullscreen()
+              render()
+              if (next) refreshRate()
               force((value) => value + 1)
-            }), 'fullscreen'),
+            }), 'lampbar'),
 
           row('布局', '把四张默认卡与所有小组件的位置尺寸恢复出厂值',
             h('button', {
@@ -2741,8 +2907,8 @@ window.__ModuleLoader__.load({
               className: 'dbw-btn',
               onClick: () => {
                 saveNotes('')
-                renderNotesBody()
-                renderClockBody(new Date())
+                renderAllOfType('notes')
+                renderAllOfType('clock')
                 announce('便签已清空')
                 force((value) => value + 1)
               },
@@ -2945,7 +3111,11 @@ window.__ModuleLoader__.load({
       refreshAudit()
       // 仪表盘与灯柱默认不在界面上；只在用户确实开了这类组件时才拉，免得每次启动多两次无用请求。
       refreshVisible('dashboard')
+      // 灯柱默认关着；开着才拉 /rate，判据在 refreshVisible 里（state.lampbar）。
       refreshVisible('lampbar')
+      // 默认模型是用户在设置面板里选的，而面板里要拿它跟 /policy 的渠道清单对齐：
+      // 两个都拿到才画得出下拉。都不挂定时器，一次拉完就好。
+      refreshSettings().then(() => { if (panelOpen) render() })
       connectEvents()
       document.addEventListener('visibilitychange', onVisibilityChange)
       window.addEventListener('resize', scheduleLayout)

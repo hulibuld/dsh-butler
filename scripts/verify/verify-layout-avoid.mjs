@@ -184,16 +184,16 @@ const GAP = 12 // 与 client.js 的 AVOID_GAP 同值；下面第 1 条用例会�
   )
 }
 
-// —— 用例 9：真机 1280×813 —— 四张默认卡都不相交，模型路由卡满足验收要求的 y ——
+// —— 用例 9：真机 1280×813 —— 三张默认卡都不相交，审计卡满足验收要求的 y ——
 // 输入区顶边实测会在 288 与 308 之间浮动（首屏引导块有无），两档都验一遍：默认布局必须
 // 在「最紧的那一档」也不碰输入区，否则同一份代码在不同用户那里时好时坏。
 {
   // _centerCol 在 x280 y0 w1000 h813；overlay 铺在它上面，故这里用 overlay 内坐标。
   const viewport = { w: 1000, h: 813 }
   // 与 client.js 的 defaults() 同值（改了默认值这里要跟着改，用例 9 就是它的守门人）。
+  // 模型路由卡在 2026-11-13 收进了工单卡底部那一行（不再是一张卡），默认三张。
   const defaults = [
     { key: 'board', anchor: 'tr', ox: 16, oy: 16, w: 360, h: 256 },
-    { key: 'policy', anchor: 'br', ox: 16, oy: 16, w: 360, h: 236 },
     { key: 'audit', anchor: 'bl', ox: 16, oy: 16, w: 320, h: 190 },
     { key: 'clock', anchor: 'tl', ox: 16, oy: 52, w: 240, h: 190 }
   ]
@@ -211,17 +211,19 @@ const GAP = 12 // 与 client.js 的 AVOID_GAP 同值；下面第 1 条用例会�
       if (got.left !== want.left || got.top !== want.top) problems.push(`${tag} 默认位置被避让挪动（旧 ${want.left},${want.top} 新 ${got.left},${got.top}）—— 默认值应自己就不相交`)
     }
   }
-  check('用例⑨1280×813 下四张默认卡都不压输入区、不出视口、且无需避让（输入区顶边 288 与 308 两档）', problems.length === 0, problems.length ? problems.join('；') : `board ${placed.board.left},${placed.board.top} / policy ${placed.policy.left},${placed.policy.top} / audit ${placed.audit.left},${placed.audit.top} / clock ${placed.clock.left},${placed.clock.top}`)
+  check('用例⑨1280×813 下三张默认卡都不压输入区、不出视口、且无需避让（输入区顶边 288 与 308 两档）', problems.length === 0, problems.length ? problems.join('；') : `board ${placed.board.left},${placed.board.top} / audit ${placed.audit.left},${placed.audit.top} / clock ${placed.clock.left},${placed.clock.top}`)
 
-  const policy = placed.policy
-  const h = 236
+  // 「贴在上边缘还是下边缘」这条规矩原先是给模型路由卡立的（它当年被压住过）。
+  // 现在离输入区最近的是审计卡，同一个规矩照样适用，所以挪给它守。
+  const audit = placed.audit
+  const auditH = 190
   const composer = { top: 308, bottom: 546 }
-  const belowOk = policy.top >= composer.bottom + GAP
-  const aboveOk = policy.top <= composer.top - GAP - h
+  const belowOk = audit.top >= composer.bottom + GAP
+  const aboveOk = audit.top <= composer.top - GAP - auditH
   check(
-    '用例⑨模型路由卡 y 满足「y ≥ 546+gap 或 y ≤ 308-gap-h」',
+    '用例⑨审计卡 y 满足「y ≥ 546+gap 或 y ≤ 308-gap-h」',
     belowOk || aboveOk,
-    `y=${policy.top}；下方线 ${composer.bottom + GAP}，上方线 ${composer.top - GAP - h}（取 ${belowOk ? '下方' : aboveOk ? '上方' : '都不满足'}）`
+    `y=${audit.top}；下方线 ${composer.bottom + GAP}，上方线 ${composer.top - GAP - auditH}（取 ${belowOk ? '下方' : aboveOk ? '上方' : '都不满足'}）`
   )
 }
 
@@ -284,7 +286,6 @@ const GAP = 12 // 与 client.js 的 AVOID_GAP 同值；下面第 1 条用例会�
     policy: { taskType: 'team', size: '中' },
     widgets: [
       { key: 'board', anchor: 'tr', ox: 16, oy: 16, w: 360, h: 340 },
-      { key: 'policy', anchor: 'br', ox: 16, oy: 16, w: 360, h: 300 },
       { key: 'audit', anchor: 'bl', ox: 16, oy: 16, w: 320, h: 190 },
       { key: 'clock', anchor: 'tl', ox: 16, oy: 52, w: 240, h: 190, mode: 'notes' }
     ]
@@ -304,9 +305,9 @@ const GAP = 12 // 与 client.js 的 AVOID_GAP 同值；下面第 1 条用例会�
   const byKey = {}
   if (migrated) for (const spec of migrated.widgets) byKey[spec.key] = spec
   check(
-    '用例⑬旧版本存下的几何被迁移：board 回 256、policy 回 236',
-    migrated && byKey.board.h === 256 && byKey.policy.h === 236,
-    migrated ? `board h=${byKey.board.h} policy h=${byKey.policy.h}（旧存 340/300）` : '没拿到迁移后的状态'
+    '用例⑬旧版本存下的几何被迁移：board 回 256',
+    migrated && byKey.board.h === 256,
+    migrated ? `board h=${byKey.board.h}（旧存 340）` : '没拿到迁移后的状态'
   )
   check(
     '用例⑬迁移保留用户偏好（开关、任务类型、尺寸、便签模式）',
@@ -323,7 +324,7 @@ const GAP = 12 // 与 client.js 的 AVOID_GAP 同值；下面第 1 条用例会�
       if (hits(got.left, got.top, spec, composer)) bad.push(`${spec.key} 仍压输入区`)
     }
   }
-  check('用例⑬迁移后四张卡在 1280×813 下都不压输入区', migrated && bad.length === 0, bad.length ? bad.join('；') : '四张卡全部避开')
+  check('用例⑬迁移后三张卡在 1280×813 下都不压输入区', migrated && bad.length === 0, bad.length ? bad.join('；') : '全部避开')
 }
 
 // —— 用例 14：同版本内的用户拖动必须保留（不能为了修 bug 把用户布局也清了） ——
@@ -334,7 +335,6 @@ const GAP = 12 // 与 client.js 的 AVOID_GAP 同值；下面第 1 条用例会�
     policy: { taskType: '', size: '' },
     widgets: [
       { key: 'board', anchor: 'tl', ox: 40, oy: 90, w: 300, h: 200, mode: 'clock' },
-      { key: 'policy', anchor: 'br', ox: 16, oy: 16, w: 360, h: 236, mode: 'clock' },
       { key: 'audit', anchor: 'bl', ox: 16, oy: 16, w: 320, h: 190, mode: 'clock' },
       { key: 'clock', anchor: 'tl', ox: 16, oy: 52, w: 240, h: 190, mode: 'clock' }
     ]

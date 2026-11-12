@@ -195,13 +195,14 @@ await guard('真 Context：pluginTeam 服务真的挂上了', async () => {
   return { ok: Boolean(service), evidence: `ctx.get('pluginTeam') = ${service ? 'object' : 'undefined'}` }
 })
 
-await guard('真 Context：客户端桥六条路由注册成功', async () => {
+await guard('真 Context：客户端桥七条路由注册成功', async () => {
   const expected = [
     'exact:/api/dsh-butler/board',
     'exact:/api/dsh-butler/dashboard',
     'exact:/api/dsh-butler/policy',
     'exact:/api/dsh-butler/audit',
     'exact:/api/dsh-butler/rate',
+    'exact:/api/dsh-butler/settings',
     'exact:/api/dsh-butler/events',
   ]
   const actual = [...stateA.routes.keys()]

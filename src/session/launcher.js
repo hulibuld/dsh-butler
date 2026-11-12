@@ -12,6 +12,7 @@
 import { CODES, fail } from '../lib/errors.js'
 import { resolveService } from '../lib/host-api.js'
 import { recordAudit } from '../core/audit.js'
+import { readSettings, toAgentOptions } from '../core/settings.js'
 
 /** 本模块会返回的失败码。 */
 export const SESSION_ERROR_CODES = Object.freeze([
@@ -118,8 +119,25 @@ export async function createSession(input = {}, deps = {}) {
     })
   }
 
+  // 5.5 默认模型：设置页里选过的 provider/model/档位写在这里，没选过就是继承宿主。
+  //
+  //     只在调用方没有显式传 agentOptions 时才用设置里的值 —— 显式传参是调用方
+  //     对这一次的意图，不该被用户偏好悄悄覆盖。
+  let agentOptions = input.agentOptions
+  let settingsUsed = false
+  if ((agentOptions === undefined || agentOptions === null) && workOrderRoot !== '') {
+    const stored = await readSettings(workOrderRoot)
+    if (stored.ok === true) {
+      const fromSettings = toAgentOptions(stored.settings)
+      if (Object.keys(fromSettings).length > 0) {
+        agentOptions = fromSettings
+        settingsUsed = true
+      }
+    }
+  }
+
   // 6. 创建：最多重试一次（写死在调用点，不是调度器）
-  const options = buildOptions({ ...input, preset, parentAgent })
+  const options = buildOptions({ ...input, preset, parentAgent, ...(agentOptions ? { agentOptions } : {}) })
   let handle
   let firstError
   try {
@@ -155,6 +173,7 @@ export async function createSession(input = {}, deps = {}) {
     preset: preset === '' ? 'inherited' : preset,
     orphan,
     audit: audit.ok === true ? { written: audit.written } : { written: false, code: audit.code },
+    ...(settingsUsed ? { agentOptions: { ...agentOptions } } : {}),
     ...(handle && typeof handle.dispose === 'function' ? { dispose: handle.dispose } : {}),
   }
 }

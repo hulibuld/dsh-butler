@@ -23,18 +23,20 @@ import { auditRoot } from '../core/audit.js'
 import { chooseModel, describePolicy, sizeOf } from '../model/policy.js'
 import { listChannels } from '../model/channels.js'
 import { createRateTracker } from '../host/rate-tracker.js'
+import { readSettings, writeSettings } from '../core/settings.js'
 import { guard, eventsRequestAllowed, readJsonBody, writeJson } from './http.js'
 
 /** 桥的路径前缀。 */
 export const BRIDGE_PREFIX = '/api/dsh-butler'
 
-/** 六个端点路径（`exact`，无尾斜杠）。 */
+/** 七个端点路径（`exact`，无尾斜杠）。 */
 export const BRIDGE_PATHS = Object.freeze({
   board: `${BRIDGE_PREFIX}/board`,
   dashboard: `${BRIDGE_PREFIX}/dashboard`,
   policy: `${BRIDGE_PREFIX}/policy`,
   audit: `${BRIDGE_PREFIX}/audit`,
   rate: `${BRIDGE_PREFIX}/rate`,
+  settings: `${BRIDGE_PREFIX}/settings`,
   events: `${BRIDGE_PREFIX}/events`,
 })
 
@@ -214,6 +216,37 @@ export function policyRoute({ runtime } = {}) {
       ? { providers: channels.providers, warnings: channels.warnings }
       : { providers: [], unavailable: { code: channels.code, message: channels.message } }
     writeJson(res, 200, { ok: true, data: { inputs, decision, rules: describePolicy(), available } })
+  })
+}
+
+/**
+ * `/settings` —— 管家自己的偏好（当前只有「默认模型与思考档位」）。
+ *
+ * 这是桥里**唯一一个会写盘**的端点，所以单独说明边界：
+ *   - 只写 `$DSH_HOME/butler/settings.json`（与 work_orders 同级），不碰宿主任何配置；
+ *   - body 里没有 `defaultModel` 就只读不写（同一个端点兼作读接口，少一条路由少一处守卫）；
+ *   - 写失败如实回 500，不假装成功 —— 用户以为选好了、实际没存下来，下次派活才发现是最糟的。
+ */
+export function settingsRoute({ runtime } = {}) {
+  return guardedDataRoute(async (req, res) => {
+    const read = await readObjectBody(req)
+    if (!read.ok) return writeFailure(res, read)
+
+    const root = runtime?.workOrderRoot
+    const patch = read.body && typeof read.body === 'object' ? read.body.defaultModel : undefined
+    if (patch && typeof patch === 'object') {
+      const written = await writeSettings(root, { defaultModel: patch })
+      if (written.ok !== true) {
+        return writeFailure(res, { ok: false, code: BRIDGE_CODES.failed, message: written.message })
+      }
+      return writeJson(res, 200, { ok: true, data: { ok: true, settings: written.settings, path: written.path, saved: true } })
+    }
+
+    const stored = await readSettings(root)
+    if (stored.ok !== true) {
+      return writeJson(res, 200, { ok: true, data: { ok: false, code: 'settings-unavailable', message: stored.message, path: stored.path } })
+    }
+    return writeJson(res, 200, { ok: true, data: { ok: true, settings: stored.settings, path: stored.path, existed: stored.existed } })
   })
 }
 
@@ -475,6 +508,7 @@ export function createBridgeRoutes({ runtime, channel, rateTracker }) {
     { kind: 'exact', path: BRIDGE_PATHS.policy, handler: policyRoute({ runtime }) },
     { kind: 'exact', path: BRIDGE_PATHS.audit, handler: auditRoute({ runtime }) },
     { kind: 'exact', path: BRIDGE_PATHS.rate, handler: rateRoute({ runtime, tracker: rateTracker }) },
+    { kind: 'exact', path: BRIDGE_PATHS.settings, handler: settingsRoute({ runtime }) },
     { kind: 'exact', path: BRIDGE_PATHS.events, handler: eventsRoute({ channel }) },
   ]
 }

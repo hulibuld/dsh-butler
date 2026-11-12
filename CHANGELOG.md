@@ -2,6 +2,41 @@
 
 版本号与 `package.json` 的 `version` 保持一致。
 
+### 界面 v4：只留鲸鱼、左下角管家面板、三卡、灯柱细条（2026-11-13，未发版）
+
+用户看过 v3 真机截图后的原话：侧边栏直接消失、主页只留鲸鱼、「探索未至之境」「预览版」「默认工作区」「标准模式」都不留、设置按钮挪左下角、能切 Butler 默认模型、闹钟形制切换不了、模型路由与快捷操作两个小组件取消、灯柱不要做成小组件、默认权限就是完全权限。
+
+**新增**
+
+- **左下角齿轮 + 管家设置面板**（`client.js` 的 `buildGear()` / `buildPanel()`）：渠道 → 模型 → 思考强度三级联动（数据源 `POST /policy` 的 `available.providers`）、存盘按钮与当前状态行、灯柱开关、五种小组件逐个开关、重置布局、清空便签。
+- **`POST /api/dsh-butler/settings`**（`src/web/routes.js` 的 `settingsRoute()`）：桥里**唯一会写盘**的端点，只写 `settings.json`；body 不带 `defaultModel` 就只读。
+- **`src/core/settings.js`**：`readSettings` / `writeSettings` / `toAgentOptions`；设置文件与 `work_orders/` 同级，用户配了自定义 `workOrderRoot` 时跟着走。坏 JSON 当空设置读、不抛。
+- **`src/session/launcher.js` 5.5 段**：派活时读设置并翻成宿主 `AgentOptions`（`provider` / `model` / `reasoningEffort`）。**只在调用方没有显式传 `agentOptions` 时才用** —— 显式传参是调用方对这一次的意图，不该被用户偏好悄悄覆盖。
+- **灯柱改常驻细条**（`.dbutler-strip`，34px，贴底）：语音态 32 根柱，任务态柱高按窗口峰值归一，**一个 run 都没有时整条不显示**（空着的灯柱只会让人以为它坏了）。开关在设置面板里。
+- **快捷操作改按钮行**（`.dbutler-tools`，右下四颗）：刷新 / 麦克风·停止拾音 / 重置布局 / 清空便签。
+- **侧边栏与空白会话文案常驻隐藏**（`CHROME_HIDE` 八条）：`_frame` 三栏改两栏、`_sidebarCol`、`_handle`、`_titleGroup`、`_previewBadge`、`_heroWorkspaceRow`、`_headerBlank`、`_modes`（权限切换器）。关掉管家界面时逐条按记下的原始 inline 值还原，不靠删 className。
+- **鲸鱼放大到 146px + 3.6s 呼吸动效**：146 = Japlos 语音球 218px / 窗口 1911px × 本机 1280（11.4%）；只动 `scale` 与 `opacity`，不动位置，所以不会推开旁边的字；`prefers-reduced-motion` 下关掉。
+- `tests/suite-bridge.mjs` 补 9 条 `/settings` 断言；`tests/suite-client-widgets.mjs` 新增款式持久化断言。
+
+**变更**
+
+- 小组件从八种缩到**五种**：`board` / `dashboard` / `audit` / `clock` / `notes`。`policy`（模型路由）不再是卡片，结论并进工单卡底部「谁判断 / 谁执行」与设置面板；`quick` 改按钮行；`lampbar` 改细条。理由一致：三者都不是数据卡，做成可拖方块只占地方、还要跟真的卡片抢位置。
+- 默认实例从四张减到**三张**（工单看板 / 审计流 / 时钟）。`DEFAULT_KEYS = ['board','audit','clock']`。
+- `state.fullscreen` 与相关持久化键整体作废，换成 `state.lampbar`（灯柱开关）。
+
+**修复**
+
+- **`persist()` 漏写 `widgets[].style`** —— 真机上表现为「时钟选了指针，刷新一页又变回数字」。补写 `style`，`loadState()` 用 `stylesOf(spec).includes(item.style)` 校验后恢复（跨 `LAYOUT_REV` 也保留款式）。
+- **时钟款式下拉点不动** —— `attachDrag()` 给整个卡头（含 `<select>`）绑了 `mousedown` 且 `preventDefault()`，点下拉时先被拖拽吃掉、`change` 不触发。新增 `isInteractiveTarget()`（`select,button,input,textarea,a,[contenteditable]`）在 `preventDefault()` 之前放行。
+- **侧边栏只藏了一半、hero 文字还在** —— 宿主首屏的侧边栏与 hero 是分批挂载的，一次 `applyChrome()` 漏掉的元素之后没人补。`scheduleLayout()` 的 rAF 里补一次 `applyChrome(false)`（不重排，避免 rAF 自激）。
+- **`addBuiltin()` 不查重**：同一类型能加出第二张。改成先判「已经在界面上」就播报不再加。
+- **清空便签只刷默认那张**：三处调用点从 `renderNotesBody(); renderClockBody(new Date())` 改成 `renderAllOfType('notes')` / `renderAllOfType('clock')`。
+
+**实测（2026-11-13）**
+
+- 三条总基线：`check:all` **76 个文件**、`smoke` **577/577**（基线 202，+375）、`acceptance` **18/18**；`verify:layout` **22/22**、`verify-real-context` **13/13**、`suite-bridge` **146/146**、`suite-client-widgets` **47/47**、`suite-guide` **31/31**。
+- 真机（临时 profile `rescue`，端口 18491，1280×813）：侧边栏 `display:none`、`_titleGroup`/`_previewBadge`/`_heroWorkspaceRow`/`_headerBlank`/`_modes` 全 `none`、`_frame` 计算值 `1280px 0px`、三卡就位、鲸鱼 `146×108`、灯柱细条 `hidden`、四颗快捷按钮、齿轮面板四段全渲染；`/settings` 写入后 `settings.json` 真落盘。
+
 ### 首次使用说明文件（2026-11-13，未发版）
 
 计划书 §九：装完插件的人不会自己去翻 README，第一次装配成功时在桌面放一份说明，是唯一真被看见的办法。
@@ -23,7 +58,7 @@
 **实测（2026-11-13 00:19）**
 
 - 真主机装配后桌面文件真的出现了：4215 字节，`state.json` 记 `firstRunDone: true` / `guideVersion: 1` / `guideWrittenAt: 2026-11-12T16:19:12.859Z`；文件内容与 `buildGuideText()` 逐字节相同（`identical: true`）。
-- `npm run smoke` → **563/563**（+31 来自 suite-guide）；`npm run check:all` → **75 个文件**；`npm run acceptance` → **18/18**。
+- 当时：`npm run smoke` → 563/563（+31 来自 suite-guide）、`check:all` → 75 个文件、`acceptance` 18/18。（数字随界面 v4 涨到 577 / 76 / 18。）
 
 ### 界面 v3：八种小组件 + 灯柱 + 封板键 + 管家设置页（2026-11-13，未发版）
 
@@ -58,7 +93,7 @@
 - **`nextSlot()` 落点算法四次重写**：v1 四角各试 8 步 → 六对重叠；v2 加网格扫 → 还剩两对；v3 发现判空用了推送前坐标 → 改先落定再判空；v4 改用活 DOM 量占用面积（`cards` 登记表拿到的是上一轮元素引用，没布局时回 0×0 被过滤，于是「看着哪儿都空」），并按 1 / 0.85 / 0.72 / 0.6 / 0.5 逐档缩小再找，**连最小都放不下就 `return null`、如实播报「放不下」，绝不叠着加**。理由：叠着加会盖住底下的卡，被盖住的卡既拖不动也点不到 ×，用户看到的是一块点不动的板。
 - **封板键预览挡住草稿**：预览原开在工具行上方（`bottom:calc(100% + 7px)`），鼠标在输入条一带路过就弹出来，正好压住用户正在写的那行字。改成开在工具行**下方**（`top:calc(100% + 7px)`），并把触发器从整行 `.dbw-seal:hover` 收窄到按钮 `.dbw-seal-btn:hover ~ .dbw-seal-preview`。真机复测：预览 `[541,513,324,74]` 与输入框 `[421,411,708,52]` 不相交（`overlapsEditor: false`）。
 
-**本轮实测（2026-11-13 00:10，本机实跑，全部 exit=0）**
+**本节交付时实测（2026-11-13 00:10，本机实跑，全部 exit=0；数字已随界面 v4 变化，见文首那节）**
 
 - `npm run smoke` → **563/563**（hub 78 + team 157 + t41 26 + wechat 19 + repair2 20 + bridge 137 + client-widgets 42 + guide 31 + 契约接缝 37 + 接线 16；本节交付时为 532，加上首次使用说明套件后为 563）
 - `npm run acceptance` → **18/18**，失败 0

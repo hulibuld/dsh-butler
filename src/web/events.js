@@ -18,7 +18,7 @@
  *
  * @type {ReadonlyArray<string>}
  */
-export const CARDS = Object.freeze(['board', 'dashboard', 'audit', 'policy', 'rate'])
+export const CARDS = Object.freeze(['board', 'dashboard', 'audit', 'policy', 'rate', 'settings'])
 
 /**
  * 序列化一帧 SSE 数据（照 `dsh-client-hmr` 的 `sseData`，24 行）。

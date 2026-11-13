@@ -256,11 +256,13 @@ window.__DSH_BUTLER__.registerWidget({ id, name, size: { w, h }, render(containe
 
 灰阶**只从一个基色派生**（照 Japlos 的实测手法：整份二进制只有 15 个 RGB 字面量、114 处 `.opacity()`，层级差靠叠白/叠黑而不是上百个常量）。`--dsh-ink` 是唯一的基色，`--dsh-bg-card` / `--dsh-bg-sunken` / `--dsh-border` / `--dsh-bg-hover` 四层都用 `color-mix(in srgb, var(--dsh-ink) N%, #fff)` 往上叠；宿主给了 `--dsw-alias-bg-*` 时仍然优先用宿主的。**改主题只改 `--dsh-ink` 一个值**，实测 `var(--dsh-ink)` 5 处消费。
 
+灰阶不是一堆常量，而是**从一个基色派生**（照 Japlos 的做法：整份二进制只有 15 个 RGB 字面量、114 处 `.opacity()`，层级差靠叠白/叠黑）。`--dsh-ink` 是唯一基色，`bg-card` / `bg-sunken` / `border` / `bg-hover` 四层全是 `color-mix(in srgb, var(--dsh-ink) N%, #fff)` 派生；宿主给了 `--dsw-*` 时仍然优先用宿主的。**改主题只改一个值。**
+
 其中**四个 token 声明了但本轮零消费**（`--dsh-bg-base`、`--dsh-radius-sm`、`--dsh-radius-md`、`--dsh-font-15`，`var()` 消费次数实测全 0）。保留是故意的，理由是「宿主有这档、我们先声明对齐」，将来落点真用到时直接 `var()` 即可、不必回头补声明：
 
 - **字号**五档是字面值，不接 `--dsw-font-*`——宿主 font token 是 shorthand，接过去会把行高绑死。实际落点只有 `11 / 12 / 13 / 20`，`15` 未用。
 - **圆角** `--dsh-radius-sm/md` 未消费——实际落点只有 `9px`（外壳）/ `5px`（按钮、chip、状态点）/ `6px`（提示行、列表项），这三个档宿主本来就没有对应值，所以没走 `var()` 是对的；将来真要用 `8px` / `12px` 才必须走 `var(--dsh-radius-*, …)`。
-- **`--dsh-bg-base`** 纯声明位，本轮卡片底色都走 `--dsh-bg-card`（9 处）与 `--dsh-bg-sunken`（4 处），用不到它。
+- **`--dsh-bg-base`** 只作为 `--dsh-ink` 的兜底链节点存在（`--dsh-ink` 已是 `var(--dsw-alias-bg-base,#171717)`），卡片底色走 `--dsh-bg-card`（9 处）与 `--dsh-bg-sunken`（4 处），用不到它。
 
 这四条在契约 §5.2 末尾逐条写明。
 

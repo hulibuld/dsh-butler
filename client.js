@@ -1807,6 +1807,8 @@ window.__ModuleLoader__.load({
 
     // 卡片与输入区之间留的缝（像素）。
     const AVOID_GAP = 12
+    // 底部底板占的竖向空间（齿轮/快捷键/「＋」都是 bottom:16、高 28）＝ 28 + 12 留白。
+    const CHROME_FOOTPRINT = 40
 
     // 纯函数：给定窗口尺寸、输入区矩形、卡片规格，算出卡片左上角坐标。
     // 不读 DOM、不改 spec、不写 style —— 这样才能在 node 里逐值验（见 scripts/verify/）。
@@ -1871,7 +1873,10 @@ window.__ModuleLoader__.load({
 
     function layoutCard(card, spec) {
       if (!overlay) return
-      const viewport = { w: overlay.clientWidth, h: overlay.clientHeight }
+      // 底部那排底板（左下齿轮、右下快捷按钮、「＋ 小组件」）是常驻的，会盖住贴底的卡。
+      // 它的高度由 CHROME_FOOTPRINT 占掉：不是改 placeCard（它是纯函数、有 22 条断言钉着），
+      // 而是把可用高度缩小一档再交给它 —— 贴底的卡自然上移到那排按钮之上。
+      const viewport = { w: overlay.clientWidth, h: Math.max(MIN_H, overlay.clientHeight - CHROME_FOOTPRINT) }
       const placed = placeCard(viewport, measureComposer(overlay.getBoundingClientRect()), spec)
       card.style.left = Math.round(placed.left) + 'px'
       card.style.top = Math.round(placed.top) + 'px'

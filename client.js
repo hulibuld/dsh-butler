@@ -50,7 +50,11 @@ window.__ModuleLoader__.load({
     // 读回来会盖掉新默认值，于是「卡片压住输入区」的 bug 在他们机器上依然在（实测过：
     // 存了 h=340/300 的浏览器，避让两头都放不下只能保持原位，看起来像没修）。
     // 版本不一致时保留开关/选择/便签模式，几何一次性回到默认。
-    const LAYOUT_REV = 3
+    //
+    // 3 → 4（2026-11-13）：侧边栏与 hero 改成常驻隐藏，整个可用区从「三栏中的中栏」变成
+    // 「整窗」。第 3 版存下的 ox/oy 是按中栏（x 从 280 起、宽 920）算的，放到整窗坐标系
+    // 里就漂到屏幕中间、还会压住输入区 —— 必须让那批几何作废。
+    const LAYOUT_REV = 4
 
     // 审计流：向端点要多少条、卡里最多铺多少条。两者都不大 —— 这是一块便签大小的卡，
     // 不是日志查看器；要更多就点刷新，端点自己也会把上限夹在 200。
@@ -70,7 +74,8 @@ window.__ModuleLoader__.load({
 
     function defaults() {
       return {
-        // 默认开着：本插件的全部意义就是把这块界面显示出来；开关在设置页里，状态记在本地。
+        // `enabled` 不再是开关，只是存档里的一个历史字段（见下面「为什么不再有开关」）。
+        // 留着它是因为旧存档里写着 false，读档代码要能认出这个键而不报错。
         enabled: true,
         // 侧边栏与 hero 文字现在常驻隐藏（见 CHROME_HIDE），不再是一个开关。
         // 只有「关掉管家界面」时才整体还原 —— 那是唯一该把宿主壳还回去的时刻。
@@ -246,7 +251,8 @@ window.__ModuleLoader__.load({
           }
         }
         return {
-          enabled: parsed.enabled !== false,
+          // 管家界面没有「关掉」这个状态：插件在，界面就在（见 applyChrome 上方注释）。
+          enabled: true,
           lampbar: parsed.lampbar === true,
           policy: {
             taskType: typeof policy.taskType === 'string' ? policy.taskType : '',
@@ -286,7 +292,8 @@ window.__ModuleLoader__.load({
       try {
         localStorage.setItem(KEY, JSON.stringify({
           layoutRev: LAYOUT_REV,
-          enabled: state.enabled,
+          // 不再写 enabled：界面常驻，没有「关掉」这个状态。旧存档里残留的 false 由
+          // loadState 的 `enabled: true` 覆盖掉，存盘后自然消失。
           lampbar: state.lampbar === true,
           policy: state.policy,
           widgets: state.widgets.map((spec) => ({
@@ -1858,8 +1865,11 @@ window.__ModuleLoader__.load({
     // 类名是 CSS Module 哈希前缀 + 语义后缀，只能按后缀匹配。
     // 必须换算：overlay 铺在 _centerCol 上（左边界不是 0），而 placeCard 算的是 overlay 内坐标。
     function measureComposer(box) {
-      const seat = document.querySelector('[class*="_composerSeat"]')
-      const stack = seat || document.querySelector('[class*="_composerStack"]')
+      // 优先量可见的输入框本体（`_composerStack`）：`_composerSeat` 是它外面那层通栏容器，
+      // 宽度等于整个中栏（实测 1721px），而输入框只有中间 984px。拿 seat 去避让，
+      // 等于把两侧大片空白也当成「禁止压住」——贴边的卡明明挡不着输入框，却被推走。
+      const stack = document.querySelector('[class*="_composerStack"]')
+        || document.querySelector('[class*="_composerSeat"]')
       if (!stack) return null
       const rect = stack.getBoundingClientRect()
       if (!(rect.width > 0 && rect.height > 0)) return null
@@ -2137,16 +2147,27 @@ window.__ModuleLoader__.load({
     function applyChrome(relayout) {
       const frame = document.querySelector('[class*="_frame"]')
       if (!frame) return
-      // 管家界面关着时不改宿主的任何样式，一开就清、一关就还。
-      if (state.enabled !== true) {
-        restoreChrome()
-        return
+      // 以前这里有个 `if (state.enabled !== true) { restoreChrome(); return }`：管家界面关着时
+      // 把宿主壳原样还回去。那个开关已经拆了 —— 用户要的是「侧边栏直接消失」，不是「可以开关」。
+      // 现在只要插件活着就常驻清场，卸载（dispose）时 restoreChrome() 一次性还原。
+      // 换会话时宿主的 React 会把整块 hero 卸了重挂，旧节点成了脱离文档的孤儿：
+      // 它们永远还不了原（也不该还，本来就不在页面上了），留着只是让 Map 越长越大。
+      for (const [element] of framePatches) {
+        if (!element.isConnected) framePatches.delete(element)
       }
       for (const [selector, prop, value] of CHROME_HIDE) {
-        const element = document.querySelector(selector)
-        if (!element || framePatches.has(element)) continue
-        framePatches.set(element, { prop, value: element.style[prop] || '' })
-        element.style[prop] = value
+        // 用 querySelectorAll：新建会话的过渡瞬间，宿主的 DOM 里可能同时存在两套 hero
+        // （旧的还没卸载、新的已经挂上），只取第一个会漏掉新出现的那套。
+        for (const element of document.querySelectorAll(selector)) {
+          if (!framePatches.has(element)) {
+            framePatches.set(element, { prop, value: element.style[prop] || '' })
+          }
+          // 关键：宿主是 React 渲染的，它重渲染这个节点时会把自己的 style 写回去，
+          // 把我们塞进去的 display:none 一起抹掉。所以「已经记过」不等于「已经生效」——
+          // 每次都要核对当前值，被抹掉就重新写一遍。不核这一下，新建会话后
+          // 「探索未至之境 / 预览版」就回来了（用户实测）。
+          if (element.style[prop] !== value) element.style[prop] = value
+        }
       }
       if (relayout !== false) scheduleLayout()
     }
@@ -2184,10 +2205,9 @@ window.__ModuleLoader__.load({
       liveRegion = null
       clockSecond = -1
 
-      if (!state.enabled) {
-        applyChrome()
-        return
-      }
+      // 这里本来有个 `if (!state.enabled) { applyChrome(); return }`：存档里那个开关是 false
+      // 时整层界面都不建。那正是「重启后界面全没了」的根因 —— 关掉界面的开关长在界面里，
+      // 关了就再也点不开。开关已拆，这里无条件往下建界面。
 
       overlay = node('div')
       overlay.style.position = 'absolute'
@@ -2570,7 +2590,6 @@ window.__ModuleLoader__.load({
     // 时钟走 rAF（本地绘制，不触网）：只在显示的秒数变了才改文本。
     // 界面关掉时不再排队下一帧——空闲期不留任何持续运行的循环。
     function tickClock() {
-      if (!state.enabled) { clockFrame = 0; return }
       clockFrame = requestAnimationFrame(tickClock)
       const clocks = visibleSpecs().filter((spec) => typeOfSpec(spec) === 'clock')
       if (clocks.length === 0) return
@@ -2907,18 +2926,11 @@ window.__ModuleLoader__.load({
         return h('div', { className: 'dbw-set' }, [
           h('div', { key: 'title', className: 'dbw-set-title' }, '管家界面'),
           h('div', { key: 'lead', className: 'dbw-set-lead' },
-            '主页会话只做 Butler：派单、建团队、分任务。四张数据卡与小组件都在这里管。'),
+            '主页会话只做 Butler：派单、建团队、分任务。数据卡与小组件都在这里管。'),
 
-          row('打开管家界面', '关掉后整层小组件与数据卡都不渲染，宿主三栏恢复原样',
-            toggle(state.enabled, (next) => {
-              state.enabled = next
-              persist()
-              render()
-              force((value) => value + 1)
-            }), 'enabled'),
-
-          // 「占满窗口」这一行删了：侧边栏与 hero 文字现在是常驻隐藏，
-          // 关掉管家界面时才还原 —— 留着这个开关只会让人以为它还能把侧边栏叫回来。
+          // 「打开管家界面」这一行删了。那个开关长在界面里 —— 一旦关掉，设置面板本身也跟着
+          // 消失，用户再也点不回来（实测存档里留着 enabled:false，重启后整层界面全无）。
+          // 用户要的是「侧边栏直接消失」，不是「可以开关」，所以界面常驻，不留总闸。
           row('灯柱', '贴在底部的一条细条：开麦克风时是拾音灯，有任务在跑时是 token 速率',
             toggle(state.lampbar === true, (next) => {
               state.lampbar = next
@@ -3156,8 +3168,35 @@ window.__ModuleLoader__.load({
       connectEvents()
       document.addEventListener('visibilitychange', onVisibilityChange)
       window.addEventListener('resize', scheduleLayout)
-      observer = new MutationObserver(scheduleLayout)
-      observer.observe(document.body, { childList: true, subtree: true })
+      // 观察节点进出（换会话时 hero 整块重挂）与宿主元素的 style/class 变化
+      // （宿主的 React 重渲染会把我们塞进去的 display:none 一起写回去）。
+      // 只盯 childList 不够 —— 真机上「新建会话后『探索未至之境 / 预览版』又回来了」
+      // 就是重渲染覆盖 style 导致的，节点本身根本没换。
+      //
+      // 但必须滤掉我们自己的改动：拖卡片时会一直写 card.style，若一路重排，
+      // 每帧都会把卡按 placeCard 弹回原位、拖不动。所以只要一条变更落进 #dsh-butler-root
+      // 就整批忽略（我们自己的样式只由自己管，不需要外部触发）。
+      observer = new MutationObserver((mutations) => {
+        let external = false
+        let structural = false
+        for (const mutation of mutations) {
+          // 自己的改动自己管：拖卡片时一直在写 card.style，若一路重排，
+          // 每帧都会把卡按 placeCard 弹回原位，拖不动。
+          if (root && (mutation.target === root || root.contains(mutation.target))) continue
+          external = true
+          if (mutation.type === 'childList') structural = true
+        }
+        if (!external) return
+        // 节点进出才需要重排；只是样式被宿主写回去，就只补一次隐藏（重排要读布局，更贵）。
+        if (structural) { scheduleLayout(); return }
+        applyChrome(false)
+      })
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['style', 'class'],
+      })
       return () => { dispose() }
     }
 

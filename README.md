@@ -179,7 +179,7 @@ node -e "import('dsh-butler').then(m=>console.log(Object.keys(m).sort().join(','
 
 ### 侧边栏与空白会话文案常驻隐藏
 
-`CHROME_HIDE` 八条 CSS 补丁（`applyChrome()`），管家界面开启时生效：
+`CHROME_HIDE` 八条 CSS 补丁（`applyChrome()`），插件活着就生效（没有开关）：
 
 | 选择器 | 藏掉的东西 |
 |---|---|
@@ -192,7 +192,9 @@ node -e "import('dsh-butler').then(m=>console.log(Object.keys(m).sort().join(','
 | `_headerBlank` | 空白会话顶部那条标题行 |
 | `_modes` | 输入框左下的权限切换器（默认已是完全权限） |
 
-关掉管家界面时逐条按记下的 inline 原值还原，不靠删 className。宿主首屏的侧边栏与 hero 文字是分批挂载的，所以 `scheduleLayout()` 的 rAF 里还会再补一次 `applyChrome(false)`（不重排，避免 rAF 自激）。
+关掉插件（`dispose()`）时逐条按记下的 inline 原值还原，不靠删 className。宿主首屏的侧边栏与 hero 文字是分批挂载的，所以 `scheduleLayout()` 的 rAF 里还会再补一次 `applyChrome(false)`（不重排，避免 rAF 自激）。
+
+**没有「打开管家界面」这个开关**（2026-11-13 删掉）。它原本长在设置面板里 —— 而设置面板本身就长在管家界面里，一旦关掉，面板跟着消失，用户再也点不回来。真机上真的踩到了：存档里留着 `"enabled":false`，重启后整层界面（卡片、齿轮、灯柱、鲸鱼之外的挂件）全部不渲染，看起来像「插件根本没加载」。现在界面常驻，旧存档里的 `false` 由 `loadState()` 直接忽略。
 
 ### 封板键与预设
 
@@ -287,7 +289,7 @@ npm run verify:layout  # 只跑布局避让纯函数（22 条），改 client.js
 npm run example     # 不装宿主的最小示例
 ```
 
-2026-11-13 实测（全绿）：`check:all` **76 个文件**、`smoke` **584/584**（基线 202，+382）、`acceptance` **18/18**、`verify:layout` **22/22**、`suite-client-widgets` **50/50**、`suite-bridge` **146/146**、`suite-guide` **31/31**。
+2026-11-13 实测（全绿）：`check:all` **76 个文件**、`smoke` **588/588**（基线 202，+386）、`acceptance` **18/18**、`verify:layout` **22/22**、`suite-client-widgets` **54/54**、`suite-bridge` **146/146**、`suite-guide` **31/31**。
 
 套件条数会随改动变化，**每次增减都要同步**：本节、`scripts/verify/run-acceptance.mjs` 的 `SMOKE_BASELINE`、以及 `tests/smoke.mjs` 的 `BASELINE`（后者目前是 202，只作「不许倒退」的下限保护；要让冒烟失败得更早，应把它提到与实测一致）。
 

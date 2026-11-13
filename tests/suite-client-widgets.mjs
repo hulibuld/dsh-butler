@@ -89,9 +89,49 @@ check('旧档（无 layoutRev）几何回默认、偏好保留',
   && legacy.policy.taskType === 'team' && legacy.widgets[2].mode === 'notes' && legacy.lampbar === true,
   `board ${legacy.widgets[0].anchor}/${legacy.widgets[0].ox}/${legacy.widgets[0].w}、taskType=${legacy.policy.taskType}、clock.mode=${legacy.widgets[2].mode}、lampbar=${legacy.lampbar}`)
 
-const withExtra = load({
+// 侧边栏改成常驻隐藏后，可用区从「三栏中的中栏」变成「整窗」，第 3 版的 ox/oy 是按中栏算的。
+// 真机复现：把用户机器上那份 layoutRev:3 存档灌回去，看板被推到 [540,332] 并压住输入区。
+// 所以 3 → 4 必须让几何作废，偏好（款式/便签模式）照旧保留。
+const fromRev3 = load({
   [KEY]: JSON.stringify({
     layoutRev: 3,
+    policy: { taskType: '', size: '' },
+    widgets: [
+      { key: 'board', anchor: 'tr', ox: 828, oy: 332, w: 360, h: 256, mode: 'clock' },
+      { key: 'policy', anchor: 'br', ox: 772, oy: 511, w: 360, h: 236, mode: 'clock' },
+      { key: 'audit', anchor: 'bl', ox: 476, oy: 559, w: 320, h: 190, mode: 'clock' },
+      { key: 'clock', anchor: 'tl', ox: 0, oy: 98, w: 240, h: 190, mode: 'clock', style: 'analog' }
+    ]
+  }),
+}).plugin.loadState()
+const rev3Board = fromRev3.widgets.find((spec) => spec.key === 'board')
+const rev3Clock = fromRev3.widgets.find((spec) => spec.key === 'clock')
+check('第 3 版存档的中栏坐标不再生效（否则卡片漂到屏幕中间）',
+  rev3Board.anchor === 'tr' && rev3Board.ox === 16 && rev3Board.oy === 16 && rev3Board.w === 360 && rev3Board.h === 256,
+  `board ${rev3Board.anchor} ${rev3Board.ox},${rev3Board.oy} ${rev3Board.w}×${rev3Board.h}`)
+check('第 3 版升级到第 4 版时款式偏好仍保留',
+  rev3Clock.style === 'analog',
+  `clock.style=${rev3Clock.style || '-'}`)
+
+// 真机上出现过「重启后整层界面消失」：存档里留着 `enabled:false`，而设置面板长在界面里，
+// 一关就再也点不回来。总闸已拆，任何旧档的 false 都必须被忽略，界面常驻。
+const trappedOff = load({
+  [KEY]: JSON.stringify({ layoutRev: 3, enabled: false, widgets: [{ key: 'board', anchor: 'tl', ox: 40, oy: 90, w: 300, h: 200 }] }),
+}).plugin.loadState()
+check('旧存档里的 enabled:false 不再关掉界面',
+  trappedOff.enabled === true,
+  `enabled=${trappedOff.enabled}`)
+// 注释里会引用旧代码的样子，所以先把注释行剔掉再查。
+const CODE_ONLY = SOURCE.split('\n').filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line)).join('\n')
+check('总闸拆干净了：代码里没有按 enabled 提前返回的分支',
+  !/if \(!state\.enabled\)/.test(CODE_ONLY) && !/state\.enabled !== true/.test(CODE_ONLY)
+  && !/enabled: state\.enabled/.test(CODE_ONLY) && !/parsed\.enabled !== false/.test(CODE_ONLY)
+  && !/toggle\(state\.enabled/.test(CODE_ONLY),
+  '仍残留按 enabled 提前返回的判据')
+
+const withExtra = load({
+  [KEY]: JSON.stringify({
+    layoutRev: 4,
     extra: [
       { key: 'dashboard-1', type: 'dashboard', anchor: 'tl', ox: 20, oy: 20, w: 320, h: 220, style: 'compact' },
       { key: 'bogus', type: 'nope' },
@@ -107,7 +147,7 @@ check('hidden 只收非空字符串', withExtra.hidden.join(',') === 'audit', JS
 
 const withExternal = load({
   [KEY]: JSON.stringify({
-    layoutRev: 3,
+    layoutRev: 4,
     extra: [{ key: 'ext-myhello', type: 'external', anchor: 'br', ox: 24, oy: 24, w: 280, h: 180 }],
   }),
 }).plugin.loadState()
@@ -130,7 +170,7 @@ check('模型路由 / 快捷操作 / 灯柱都不再是小组件',
 // persist() 只写 mode 没写 style，loadState() 也就没得恢复。
 const styled = load({
   [KEY]: JSON.stringify({
-    layoutRev: 3,
+    layoutRev: 4,
     enabled: true,
     widgets: [{ key: 'clock', anchor: 'tl', ox: 16, oy: 52, w: 240, h: 190, mode: 'clock', style: 'analog' }],
   }),

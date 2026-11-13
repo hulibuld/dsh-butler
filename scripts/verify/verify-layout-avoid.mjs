@@ -328,10 +328,10 @@ const GAP = 12 // 与 client.js 的 AVOID_GAP 同值；下面第 1 条用例会�
 }
 
 // —— 用例 14：同版本内的用户拖动必须保留（不能为了修 bug 把用户布局也清了） ——
+// 旧存档里的 `enabled:false` 不再生效：那个总闸已经拆了，界面常驻。
 {
   const saved = JSON.stringify({
-    layoutRev: 3,
-    enabled: false,
+    layoutRev: 4,
     policy: { taskType: '', size: '' },
     widgets: [
       { key: 'board', anchor: 'tl', ox: 40, oy: 90, w: 300, h: 200, mode: 'clock' },
@@ -347,8 +347,8 @@ const GAP = 12 // 与 client.js 的 AVOID_GAP 同值；下面第 1 条用例会�
   const kept = plugin3 && typeof plugin3.loadState === 'function' ? plugin3.loadState() : null
   const board = kept ? kept.widgets.find((w) => w.key === 'board') : null
   check(
-    '用例⑭同一布局版本内用户的拖动与开关都保留',
-    board && board.anchor === 'tl' && board.ox === 40 && board.oy === 90 && board.w === 300 && board.h === 200 && kept.enabled === false,
+    '用例⑭同一布局版本内用户的拖动保留，且界面不再有总闸',
+    board && board.anchor === 'tl' && board.ox === 40 && board.oy === 90 && board.w === 300 && board.h === 200 && kept.enabled === true,
     board ? `board ${board.anchor} ${board.ox},${board.oy} ${board.w}×${board.h}，enabled=${kept.enabled}` : '没有状态'
   )
 }

@@ -2,6 +2,24 @@
 
 版本号与 `package.json` 的 `version` 保持一致。
 
+### 拆掉「管家界面」总闸 + 布局版本 3 → 4（2026-11-13，未发版）
+
+**症状**：桌面端重启后界面完全没有 butler 痕迹（无卡片、无齿轮、无鲸鱼），而临时 profile 里一切正常。
+
+**排查过程（绕了很多路，记下来防重蹈）**：先怀疑服务端 compose 出的是旧 bundle → 用 `framedHash("plugin-artifact", [mtimeMs, ctimeMs, size])` 复算 rev、直接 `curl` 单包与 64-id 全量 combo，**都是最新代码**（157549 字节 / 24.4MB，`dbutler-gear` 各 4 次）；再怀疑 `dsh.client.immediately`（对照插件都有）→ 读 `dsh-client-modules/lib/client.js` 的 `ClientEntries.start()`，发现 `desired.plugins.map(({id}) => this.create(loader, id))` 是**全量 create**，`immediately` 不决定挂载；再怀疑 Electron Code Cache → 里面确实只有 07:16 的旧 bundle，但那是结果不是原因。
+
+**真根因**：桌面端 `Local Storage/leveldb` 里 `dsh.butler.client.v1` 的存档是 `{"layoutRev":3,"enabled":false,…}`。`render()` 第一行的 `if (!state.enabled) return` 与 `applyChrome()` 里的 `if (state.enabled !== true) restoreChrome()` 把整层界面关掉了。**而这个开关就长在界面里 —— 关掉之后设置面板也没了，用户永远开不回来。** 死锁。
+
+**改动**
+- `loadState()` 恒返回 `enabled: true`：旧存档里的 `false` 一律忽略。
+- `persist()` 不再写 `enabled`（存盘后旧键自然消失）。
+- 删掉三处 `if (!state.enabled)` 早退：`applyChrome()`、`render()`、`tickClock()`。
+- 设置页删掉「打开管家界面」那一行。界面现在常驻，只在 `dispose()` 时 `restoreChrome()` 把宿主壳还回去。
+- `LAYOUT_REV` **3 → 4**：侧边栏与 hero 改成常驻隐藏后，可用区从「三栏中的中栏」变成「整窗」，第 3 版存下的 `ox/oy` 是按中栏（x 从 280 起、宽 920）算的。真机复现用户那份存档时，看板被推到 `[540,332]` 并压住输入区。升版让几何一次性回默认，款式与便签模式仍保留。
+- `measureComposer()` 改为优先量 `_composerStack`（可见输入框，实测 984px），`_composerSeat` 作退路 —— 后者是通栏容器（1721px），拿它避让会把输入框两侧大片空白也算成「禁止压住」。**`placeCard` 纯函数一行未动**（22 条断言仍全绿）。
+
+**测试**：`suite-client-widgets` 50 → **54**（新增 4 条：旧档 `enabled:false` 不再关界面、代码里没有按 `enabled` 早退的分支、第 3 版中栏坐标作废、跨版款式保留）；`verify-layout-avoid` **22/22**；`smoke` **588/588**；`acceptance` **18/18**；`check:all` **76 文件**。
+
 ### Japlos 解包对照的落地取舍（2026-11-13，未发版）
 
 解包 Japlos v1.1.70 本体（`docs/Japlos-解包对照-2026-11-13.md`，404 行）后，8 条可抄项只采纳 3 条：
@@ -58,7 +76,7 @@
 
 **实测（2026-11-13）**
 
-- 三条总基线：`check:all` **76 个文件**、`smoke` **584/584**（基线 202，+382）、`acceptance` **18/18**；`verify:layout` **22/22**、`verify-real-context` **13/13**、`suite-bridge` **146/146**、`suite-client-widgets` **50/50**、`suite-guide` **31/31**。
+- 三条总基线：`check:all` **76 个文件**、`smoke` **588/588**（基线 202，+386）、`acceptance` **18/18**；`verify:layout` **22/22**、`verify-real-context` **13/13**、`suite-bridge` **146/146**、`suite-client-widgets` **54/54**、`suite-guide` **31/31**。
 - 真机（临时 profile `rescue`，端口 18491，1280×813）：侧边栏 `display:none`、`_titleGroup`/`_previewBadge`/`_heroWorkspaceRow`/`_headerBlank`/`_modes` 全 `none`、`_frame` 计算值 `1280px 0px`、三卡就位、鲸鱼 `146×108`、灯柱细条 `hidden`、四颗快捷按钮、齿轮面板四段全渲染；`/settings` 写入后 `settings.json` 真落盘。
 
 ### 首次使用说明文件（2026-11-13，未发版）

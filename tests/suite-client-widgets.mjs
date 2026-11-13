@@ -183,13 +183,50 @@ check('persist() 会写出 widgets[].style',
 
 check('时钟声明了三款式 digital/analog/electronic',
   /clock: \{[^}]*styles: \['digital', 'analog', 'electronic'\]/.test(SOURCE))
-check('时钟三款式各有渲染落点',
-  SOURCE.includes("style === 'analog'") && SOURCE.includes("style === 'electronic'")
-  && SOURCE.includes('sevenDigit') && SOURCE.includes('analogClock'))
+check('时钟四款各有渲染落点（digital/analog/electronic/notes）',
+  SOURCE.includes("if (style === 'notes') return noteFace()")
+  && SOURCE.includes("if (style === 'analog') return analogFace()")
+  && SOURCE.includes("if (style === 'electronic') return electronicFace()")
+  && SOURCE.includes('return digitalFace()'))
 check('指针款真画三根针（不是转图片）',
-  SOURCE.includes("hand('h-hand'") && SOURCE.includes("hand('m-hand'") && SOURCE.includes("hand('s-hand'"))
-check('电子款是点阵（SEGMENTS 十个数码）',
-  ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'].every((digit) => SOURCE.includes(`'${digit}': [`)))
+  SOURCE.includes("handLine('dbw-hand-hour'")
+  && SOURCE.includes("handLine('dbw-hand-min'")
+  && SOURCE.includes("handLine('dbw-hand-sec'")
+  && !SOURCE.includes('<img'))
+check('指针款表盘是超椭圆逐点采样，不是 border-radius',
+  /function squirclePath\(w, h, r, n, steps\)/.test(SOURCE)
+  && SOURCE.includes('Math.pow(Math.abs(cos), power)')
+  && SOURCE.includes('const SQUIRCLE_N = 2.7')
+  && SOURCE.includes('squirclePath(DIAL_SIZE, DIAL_SIZE, DIAL_RADIUS, SQUIRCLE_N, SQUIRCLE_STEPS)'))
+check('指针款刻度是 60 个位置（12 根整点更长更亮）',
+  /for \(let tick = 0; tick < 60; tick \+= 1\)/.test(SOURCE)
+  && SOURCE.includes('const major = tick % 5 === 0')
+  && SOURCE.includes("major ? 'dbw-tick-major' : 'dbw-tick-minor'")
+  && SOURCE.includes('major ? 47.2 : 47.9') && SOURCE.includes('major ? 43.8 : 46.4'))
+check('指针款秒针连续扫（getMilliseconds 补亚秒）',
+  SOURCE.includes('now.getSeconds() + now.getMilliseconds() / 1000')
+  && SOURCE.includes('updateClockHands(now)'))
+check('电子款是七段真多边形（不再用点阵）',
+  /const SEG_KEYS = \['A', 'B', 'C', 'D', 'E', 'F', 'G'\]/.test(SOURCE)
+  && ['ABCDEF', 'ABGED', 'ABCDEFG', 'ABCDFG'].every((glyph) => SOURCE.includes(`'${glyph}'`))
+  && SOURCE.includes('segPolyH(') && SOURCE.includes('segPolyV(')
+  && SOURCE.includes("createElementNS") && SOURCE.includes("'polygon'")
+  && !SOURCE.includes('const SEGMENTS = {'))
+check('电子款七个段多边形几何：端头斜切 + 端缩 0.15 + 笔画 0.152',
+  SOURCE.includes('const SEG_THICK = 0.152') && SOURCE.includes('const SEG_INSET = 0.15')
+  && SOURCE.includes('const SEG_ASPECT = 1.72') && SOURCE.includes('const SEG_SMALL = 0.55')
+  && /const inset = thick \* SEG_INSET/.test(SOURCE))
+check('电子款熄灭段留 .075 的底',
+  SOURCE.includes('.dbw-seg-off{fill:var(--dsh-text-muted);opacity:.075;}'))
+check('四款都吃容器尺寸（cqmin/cqw + container-type:size）',
+  SOURCE.includes('container-type:size')
+  && SOURCE.includes('font-size:33.5cqmin') && SOURCE.includes('font-size:11.6cqmin')
+  && SOURCE.includes('--dbw-dial:min(calc(100cqw - 2*var(--dbw-pad))'))
+check('便签是铺满的 textarea + 字数提示（聚焦 1px 内描边，不用外框）',
+  SOURCE.includes("node('textarea', 'dbutler-notes')")
+  && SOURCE.includes('.dbw-note:focus-within::after{border-color:var(--dsh-focus);}')
+  && SOURCE.includes('class="dbw-count"') === false
+  && SOURCE.includes("node('span', 'dbw-count')"))
 
 // ── 5. 第三方接入接口 ───────────────────────────────────────────────────
 
@@ -283,10 +320,30 @@ check('骨架轨道不写死条数（按宿主计算值数出来）',
     && !/'minmax\(0,1fr\) minmax\(0,0px\)'/.test(CODE_ONLY),
   '写死两轨会让三轨宿主的第 3 列掉进隐式第二行，中栏塌成 0 高')
 check('卡片互压有解冲突（placeCard 只避让输入区，两张卡贴底会互相压）',
-  /function resolveCardCollisions\(rects, viewport\)/.test(CODE_ONLY)
+  /function resolveCardCollisions\(rects, viewport, composer\)/.test(CODE_ONLY)
     && /function intersects\(a, b\)/.test(CODE_ONLY)
-    && /resolveCardCollisions\(rects, viewport\)/.test(CODE_ONLY),
+    && /resolveCardCollisions\(rects, viewport, composer\)/.test(CODE_ONLY),
   '真机上审计卡与时钟卡曾重叠 47px：单张算的时候看不见别人，必须算完全部再统一解')
+check('解互压时每个候选落点都要重新避开输入区（否则会把 placeCard 的避让抵消掉）',
+  /const hitsComposer = \(rect\) => Boolean\(zone\) && intersects\(rect, zone\)/.test(CODE_ONLY)
+    && /if \(hitsComposer\(probe\)\) return true/.test(CODE_ONLY),
+  '真机踩过：时钟被 placeCard 推到输入区下方，解互压时为躲审计卡又上移回输入区，避让白做')
+check('设置面板高度按可用区算，不用 vh（vh 在矮窗口里会把标题顶出屏幕）',
+  /max-height:calc\(100% - 80px\)/.test(CODE_ONLY)
+    && !/max-height:min\(94vh/.test(CODE_ONLY),
+  '763 高窗口里 min(94vh,780px) 算出 717px，加 bottom:64px 顶到 -18px，面板标题被切掉')
+
+check('输入区量的是输入框本体，不是包住它的容器',
+  /function composerRect\(\)/.test(CODE_ONLY)
+    && /document\.querySelector\('\[contenteditable="true"\]\[role="textbox"\]'\)/.test(CODE_ONLY)
+    && /candidate\.height <= base\.height \* 3/.test(CODE_ONLY),
+  'hero 态的 _composerStack 把上方标题行也包进去，看板在右上角挡不着却被判成压住、整块被推走')
+
+check('输入区矩形要先换成同口径再相交（composer 是 top/bottom/left/right，intersects 要 w/h）',
+  /const zone = composer/.test(CODE_ONLY)
+    && /w: composer\.right - composer\.left/.test(CODE_ONLY)
+    && /h: composer\.bottom - composer\.top/.test(CODE_ONLY),
+  '形状不一致时 b.w/b.h 是 undefined，NaN 比较一律返回相交，所有候选落点都被判成压住输入区')
 
 check('桥请求带超时（没有它一次卡住的请求会把 loading 锁永久占住）',
   /const BRIDGE_TIMEOUT_MS = \d+/.test(CODE_ONLY)
@@ -335,11 +392,14 @@ check('dispose 会删掉 window.__DSH_BUTLER__', /function dispose\(\)[\s\S]{0,1
 // 一处是桥请求的 8 秒中止器（单次、在 finally 里 clearTimeout）。**都不是轮询**：
 // 定时轮询指的是「按固定周期反复触发」，这里三处都是「用户动作触发的单次延时」。
 const delays = [...SOURCE.matchAll(/setTimeout\(/g)]
-check('零定时轮询：setInterval 为 0，setTimeout 只有两处便签 debounce + 一处请求中止器',
-  !SOURCE.includes('setInterval') && delays.length === 3
-  && (SOURCE.match(/\}, 300\)/g) || []).length === 2
+// 便签 debounce 从两处并成一处：时钟卡的便签模式与便签卡现在共用同一个 noteFace()，
+// 同一份 300ms 落盘只该有一处代码。断言数量随之从 3 收到 2，但纪律没放松 ——
+// 仍然是「唯一一处 debounce 必须是 300ms、唯一一处定时器必须是 8s 请求中止器」。
+check('零定时轮询：setInterval 为 0，setTimeout 只有一处便签 debounce + 一处请求中止器',
+  !SOURCE.includes('setInterval') && delays.length === 2
+  && (SOURCE.match(/\}, 300\)/g) || []).length === 1
   && /setTimeout\(\(\) => \{ controller\.abort\(\) \}, BRIDGE_TIMEOUT_MS\)/.test(SOURCE),
-  `setTimeout=${delays.length} 处：两处 300ms debounce + 一处 8s 请求中止器`)
+  `setTimeout=${delays.length} 处：一处 300ms 便签 debounce（两种便签共用）+ 一处 8s 请求中止器`)
 
 // ── 8.5 灯柱语音态：跟随官方语音插件，不再自己申请麦克风 ─────────────────
 //
@@ -395,6 +455,134 @@ for (const slot of ['shell.overlay', 'conversation.hero.brand.mark', 'conversati
   check(`挂了 ${slot}`, SOURCE.includes(`name: '${slot}'`))
 }
 check('挂槽失败只 warn 不抛（一个挂件失败不连累插件）', SOURCE.includes("console.warn('[dsh-butler] '"))
+
+// ── 10. 小组件画廊（gallery.html 移植）──────────────────────────────────
+//
+// 这一组钉的是「结构还在、状态是画出来的」：搜索、胶囊、已添加/移除的互换、
+// 空态、全加时的说明、底部渐隐、Esc 与点外关闭。真机观感（间距视觉、渐隐颜色）
+// 仍必须在浏览器里看，这里只保证形态不会在下次改动里悄悄消失。
+
+/** 从源码里切出一个顶层函数的花括号区间：取第一层的深度归零处，不做贪心匹配。 */
+function bodyOf(name) {
+  const head = SOURCE.indexOf('function ' + name + '(')
+  if (head < 0) return ''
+  const open = SOURCE.indexOf('{', head)
+  let depth = 0
+  for (let index = open; index < SOURCE.length; index += 1) {
+    if (SOURCE[index] === '{') depth += 1
+    else if (SOURCE[index] === '}') {
+      depth -= 1
+      if (depth === 0) return SOURCE.slice(open, index + 1)
+    }
+  }
+  return ''
+}
+
+const GALLERY = bodyOf('buildGallery')
+
+check('画廊：搜索框输入即过滤，词存在状态里而不是 DOM 里',
+  /addEventListener\('input'/.test(GALLERY) && /galleryQuery = input\.value/.test(GALLERY)
+    && /galleryMatches\(/.test(GALLERY) && /let galleryQuery = ''/.test(SOURCE),
+  'render() 整层重建，词放 DOM 里会跟着一起没')
+check('画廊：清空 × 只在有词时出现',
+  /if \(galleryQuery !== ''\)[\s\S]{0,400}dbutler-gal-clear/.test(GALLERY),
+  '空着的时候多一个没东西可清的键')
+check('画廊：每行有图标 + 名称 + 说明',
+  GALLERY.includes('dbutler-row-ico') && GALLERY.includes('dbutler-row-name')
+    && GALLERY.includes('dbutler-row-desc') && SOURCE.includes('const WIDGET_DESC'),
+  '说明文案与搜索匹配共用同一份 WIDGET_DESC')
+check('画廊：款式胶囊用 STYLE_LABELS，点一下轮换',
+  GALLERY.includes('dbutler-stylechip') && /STYLE_LABELS\[selected\]/.test(GALLERY)
+    && /rotateStyle\(type\)/.test(GALLERY) && /function rotateStyle\(type\)/.test(SOURCE),
+  '胶囊文案不许另写一套中文')
+check('画廊：已添加是灰态「已添加」，移除键平时藏着',
+  GALLERY.includes('已添加') && GALLERY.includes('dbutler-added')
+    && GALLERY.includes('dbutler-remove')
+    && /\.dbutler-added[\s\S]{0,400}opacity:0/.test(SOURCE)
+    && /\.dbutler-row:hover \.dbutler-remove/.test(SOURCE),
+  '悬停或键盘聚焦才淡出露出「移除」，所以 focus-within 也要在内')
+check('画廊：五种全在画布上时列表底部有一句说明',
+  GALLERY.includes('dbutler-alladded') && /added >= total/.test(GALLERY),
+  '不然用户会以为是加载失败')
+check('画廊：搜索无结果走专门空态，不留空列表',
+  GALLERY.includes('dbutler-empty') && /visible\.length === 0/.test(GALLERY)
+    && GALLERY.includes('没有匹配的小组件'))
+check('画廊：底部 20px 渐隐，滚到底消失',
+  /fadeRefresh\(list\)|fadeAll\(\)/.test(GALLERY === '' ? SOURCE : GALLERY + SOURCE)
+    && /function fadeRefresh\(/.test(SOURCE) && /data-fade/.test(SOURCE)
+    && /dbutler-gal-list\[data-fade="1"\]::after\{opacity:1/.test(SOURCE),
+  '只在「下面还有内容」时显形')
+
+// ── 11. 管家设置面板（settings.html 移植）───────────────────────────────
+
+const PANEL = bodyOf('buildPanel')
+
+check('面板：三段齐全（默认模型 / 灯柱 / 小组件）',
+  PANEL.includes("'默认模型'") && PANEL.includes("'灯柱'") && PANEL.includes("'小组件'")
+    && PANEL.includes('dbutler-panel-sectiontitle'),
+  '标题用 sectiontitle，不再拿 section 当标题条')
+check('面板：三连下拉仍是原生 select（键盘/输入法交给系统）',
+  /function panelSelect\(/.test(SOURCE) && PANEL.includes('panelSelect(')
+    && PANEL.includes("panelSelect('渠道'") && PANEL.includes("panelSelect('模型'")
+    && PANEL.includes("panelSelect('思考强度'"),
+  '自造下拉要自己实现方向键、长列表滚动、输入法，不值得')
+check('面板：改过才可点「存下来」，状态行标「未保存」',
+  /const dirty = !picksEqual\(settingsPick, savedPick\)/.test(PANEL)
+    && /if \(!dirty \|\| blocked\) save\.disabled = true/.test(PANEL)
+    && PANEL.includes('未保存：') && PANEL.includes('当前：'),
+  '草稿与已存逐字段比对，没有 dirty 标志位就先命中')
+check('面板：存盘成功后把草稿记成「已存」的那份',
+  /savedPick = \{[\s\S]{0,200}reasoningEffort: settingsPick\.reasoningEffort/.test(SOURCE),
+  '不记的话存完还显示未保存')
+check('面板：四种异常态各有专门画法',
+  PANEL.includes('没有可用的渠道') && PANEL.includes('这家渠道没有返回任何模型')
+    && /channelWarning\(/.test(PANEL) && PANEL.includes('这个模型没有可选的思考档位')
+    && PANEL.includes('读不到渠道清单'),
+  '无渠道 / 渠道零模型 / 模型列表加载失败 / 无思考档位')
+check('面板：加载失败那条带「重新加载」，零模型与无档位不带假动作',
+  /hintLine\([\s\S]{0,200}'重新加载', retryPolicyFromPanel/.test(PANEL),
+  '只在真能重试的异常上给键')
+check('面板：两个危险动作都走内联二次确认，不弹原生 confirm',
+  /askConfirm\('reset'\)/.test(PANEL) && /askConfirm\('clear'\)/.test(PANEL)
+    && PANEL.includes('dbutler-confirm') && PANEL.includes('dbutler-btn-danger')
+    && !/window\.confirm/.test(SOURCE) && !/\bconfirm\(['"`]/.test(SOURCE),
+  '原生弹窗打断键盘流，也跟不上宿主主题')
+check('面板：Escape 撤确认、把焦点还给触发它的键',
+  /function onFloatingKeyDown\(/.test(SOURCE)
+    && /if \(panelConfirm\)[\s\S]{0,300}pendingFocus = back/.test(SOURCE)
+    && /function closeConfirm\(/.test(SOURCE),
+  '撤了确认却把焦点丢到 body 上，键盘用户就不知道自己在哪')
+check('面板：改档位只改草稿，不偷偷写盘',
+  /settingsPick\.reasoningEffort = value[\s\S]{0,80}render\(\)/.test(PANEL)
+    && !/reasoningEffort = value[\s\S]{0,40}saveSettingsPick\(\)/.test(PANEL),
+  '旧实现选完档位直接存，和面板其它控件的行为不一致')
+
+// ── 12. 两块浮层的公共纪律 ──────────────────────────────────────────────
+
+check('Esc 与点外面关掉都挂了 document 级监听，dispose 里成对摘掉',
+  /document\.addEventListener\('keydown', onFloatingKeyDown\)/.test(SOURCE)
+    && /document\.addEventListener\('pointerdown', onFloatingPointerDown, true\)/.test(SOURCE)
+    && /document\.removeEventListener\('keydown', onFloatingKeyDown\)/.test(SOURCE)
+    && /document\.removeEventListener\('pointerdown', onFloatingPointerDown, true\)/.test(SOURCE),
+  '挂上不摘，卸载后每次按键都还在跑旧闭包')
+check('关闭后焦点回到触发它的键（两块浮层各自回落到自己的键）',
+  /function closePanel\(\)[\s\S]{0,200}focusTarget\('panel-gear'\)/.test(SOURCE)
+    && /function closeGallery\(\)[\s\S]{0,200}focusTarget\('gallery-add'\)/.test(SOURCE),
+  '不还回去，Tab 就从页面顶部重新开始')
+check('焦点环统一 2px 描边 + offset 2px，没有残留 3px/4px',
+  (SOURCE.match(/outline:2px solid var\(--dsh-focus\);outline-offset:2px;/g) || []).length >= 2
+    && !/outline:3px/.test(SOURCE) && !/outline-offset:4px/.test(SOURCE),
+  '两处：全局 :focus-visible 与宿主 slot 里的 .dbw-switch')
+check('间距档只有 --dsh-sp-1..4，字号档只有 11/12/13/15/17/20',
+  [...SOURCE.matchAll(/--dsh-sp-([0-9]):/g)].every((m) => Number(m[1]) >= 1 && Number(m[1]) <= 4)
+    && /--dsh-sp-1:8px;--dsh-sp-2:12px;--dsh-sp-3:16px;--dsh-sp-4:20px;/.test(SOURCE)
+    && [...SOURCE.matchAll(/--dsh-font-([0-9]+):/g)]
+      .every((m) => [11, 12, 13, 15, 17, 20].includes(Number(m[1]))),
+  '间距 8/12/16/20，字号 11/12/13/15/17/20（17 只给两块浮层的大标题）')
+check('画廊与面板共用同一套头部与渐隐类名，不各写一份',
+  /\.dbutler-gal-head,\.dbutler-panel-head\{/.test(SOURCE)
+    && /\.dbutler-gal-list::after[\s\S]{0,200}\.dbutler-panel-body::after|\.dbutler-panel-body::after/.test(SOURCE),
+  '两处各写一份，改一处就漏一处')
 
 console.log('')
 // 末行必须是 `N/N 通过`：tests/smoke.mjs 靠这个正则汇总各套件的通过数。

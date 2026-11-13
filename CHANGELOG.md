@@ -2,6 +2,23 @@
 
 版本号与 `package.json` 的 `version` 保持一致。
 
+### 四款时钟重做 + 画廊与设置面板按原型落地 + 三处真机布局缺陷（2026-11-14，未发版）
+
+**一、四款时钟全部重做**（按 `/tmp/clock-proto/` 里先跑通的 HTML 原型移植）。指针款改成真表盘：超椭圆盘面（45 点采样 `squirclePath`）、60 根刻度（整点 47.2→43.8 宽 1.4，分钟 47.9→46.4 宽 .62）、三针（时针 2.6 / 分针 1.55 / 秒针 .72 走强调色），秒针用 `getMilliseconds()` 连续扫动。数字款 `HH:MM` 用 `33.5cqmin / 650 / -.04em`，冒号压到 `.42`，小秒跟在基线右侧。电子款是真七段多边形（`segGeom` 现算，笔画 .152、端缩 .15、宽高比 1.72），每格另叠一套 `opacity:.075` 的熄灭段。便签款铺满 textarea、顶部留 15cqmin 让开款式切换钮。四款共用 `.dbw-face` 骨架、只用 `cqmin/cqw`，240×190 与 360×256 同一套数。
+
+**二、画廊与设置面板按原型落地**。画廊：360 宽、搜索框（值存 `galleryQuery` 不写 DOM）、每行 36px 图标 + 款式胶囊 + 一句说明、已添加行灰态「✓ 已添加」（悬停淡出露「移除」）、页脚「随工作区保存」+「完成」、`::after` 20px 渐隐、`[hidden]{display:none!important}`（否则 `.footgrid{display:grid}` 会顶掉 `hidden` 属性）。设置面板：三段（默认模型三连 select / 灯柱开关 / 五个组件开关 + 重置·清空），保存条只在真改过时变亮（`dirty = !picksEqual(settingsPick, savedPick)`，不记 flag），确认用内联 `.dbutler-confirm` 而不是 `window.confirm`。token 层补齐 `--dsh-sp-1..4`（8/12/16/20）、`--dsh-fill-1..4`、`--dsh-line-strong`、`--dsh-rim`、焦点环 `2px + offset 2px`。
+
+**三、三处真机才暴露的布局缺陷**
+1. **解互压把输入区避让抵消掉**。`placeCard` 先把时钟推到输入区下方（531），`resolveCardCollisions` 为躲开审计卡又上移回 329 —— 正好落回输入区。修法：`resolveCardCollisions(rects, viewport, composer)` 收第三个参数，每个候选落点先用 `hitsComposer()` 与已固定的卡一起判 `blocked()`，压住就换下一个方向，四个方向都不行保持原位。
+2. **输入区矩形的形状不一致**。`measureComposer` 给的是 `{top, bottom, left, right}`，`intersects` 要 `{left, top, w, h}` —— 不换算时 `b.w/b.h` 是 `undefined`，NaN 比较一律返回「相交」，所有候选落点都被判成压住，解互压整段失效。修法：先换成 `zone` 同口径再比。
+3. **输入区量错了容器**。`_composerStack` 在 hero 态把上方「探索未至之境」那行也包进来（实测 y245–519，而输入框卡只有 y373–487），右上角看板明明挡不着输入框却被推走。修法：新增 `composerRect()`，从 `[contenteditable="true"][role="textbox"]` 本体往上找「高度不超过输入框 3 倍」的那层，拿不到才退回旧容器。
+
+**四、设置面板高度用 vh 会顶出屏幕**。`max-height:min(94vh,780px)` 在 763 高窗口里算出 717px，加 `bottom:64px` 顶到 -18px，面板标题被切掉一半。改成 `max-height:calc(100% - 80px)`（overlay 就是可用区）。
+
+**测试**：`suite-client-widgets` **110/110**（+33：时钟四款的结构断言、画廊与面板的行为断言、三处布局缺陷各一条防回退）。`smoke` **650/650**；`acceptance` 18/18；`verify-layout-avoid` 22/22；`check:all` 76 文件。
+
+**真机复验（1200×763）**：三卡 `board[824,16]` / `audit[16,517]` / `clock[216,172]`、`overlaps: []`、`hitComposer: []`；四款时钟逐款截图确认（指针款日期移到盘下方、电子款七段齐全且有红秒、数字款大字 + 小秒、便签款占位「写点什么（只存本机，不上报）」）；设置面板完整露出「管家设置」标题与全部四段；画廊显示「3 个已添加 2 个可添加」、搜索框、五行组件（三行灰态「✓ 已添加」两行「添加」）。
+
 ### 桥请求超时 + 第八端点 /presets + 卡片互压解冲突（2026-11-14，未发版）
 
 三个真机才暴露的缺陷，都是从用户截图上「工单看板一直读取中」「时钟压在审计卡上」追出来的。

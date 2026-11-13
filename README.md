@@ -295,7 +295,7 @@ npm run verify:layout  # 只跑布局避让纯函数（22 条），改 client.js
 npm run example     # 不装宿主的最小示例
 ```
 
-2026-11-13 实测（全绿）：`check:all` **76 个文件**、`smoke` **588/588**（基线 202，+386）、`acceptance` **18/18**、`verify:layout` **22/22**、`suite-client-widgets` **54/54**、`suite-bridge` **146/146**、`suite-guide` **31/31**。
+2026-11-14 实测（全绿）：`check:all` **76 个文件**、`smoke` **650/650**（基线 202，+448）、`acceptance` **18/18**、`verify:layout` **22/22**、`suite-client-widgets` **110/110**、`suite-bridge` **152/152**、`suite-guide` **31/31**、`verify-real-context` **13/13**。
 
 套件条数会随改动变化，**每次增减都要同步**：本节、`scripts/verify/run-acceptance.mjs` 的 `SMOKE_BASELINE`、以及 `tests/smoke.mjs` 的 `BASELINE`（后者目前是 202，只作「不许倒退」的下限保护；要让冒烟失败得更早，应把它提到与实测一致）。
 

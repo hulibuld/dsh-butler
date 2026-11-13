@@ -165,7 +165,7 @@ export const COMMANDS = [
     name: 'butler',
     usage: '/butler [<一句话> | dashboard | show <id> | pin <id> | unpin <id> | cleanup | doctor]',
     summary:
-      '管家一屏入口：不带参数看全部工单（状态翻成人话、按需要你动手与钉住优先排序）；带一句话直接开工（不传 --action 时按状态自动判定）；show / pin / unpin / cleanup 是四个高频动作的短写；doctor 自检桌面使用说明文件在不在、加 --rewrite-guide 重写一份。不建远端、不 git push、不发 npm。',
+      '管家一屏入口：不带参数看全部工单（状态翻成人话、按需要你动手与钉住优先排序）；带一句话直接开工（不传 --action 时按状态自动判定）；show / pin / unpin / cleanup 是四个高频动作的短写；doctor 自检桌面使用说明文件在不在、加 --rewrite-guide 重写一份。界面上的「默认模型 + 思考档位」由客户端存进 `/api/dsh-butler/settings`（与 work_orders 同级的 settings.json），建子会话时读它填 agentOptions。不建远端、不 git push、不发 npm。',
     args: [{ name: 'text', type: 'string', required: false, description: '一句话目标，或 show / pin / unpin / cleanup <id> / doctor [--rewrite-guide]' }],
     options: [],
     subcommands: ['dashboard', 'show', 'pin', 'unpin', 'cleanup', 'doctor'],

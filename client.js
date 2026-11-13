@@ -1439,9 +1439,79 @@ window.__ModuleLoader__.load({
       renderLampStrip()
     }
 
-    // 语音拾音：**只有用户点了麦克风键**才申请权限。拒权就静默回落到任务态，
-    // 不弹窗、不重试、不假装拿到了数据。
-    const voice = { active: false, level: 0, stream: null, context: null, analyser: null, frame: 0 }
+    // ── 语音拾音：读宿主官方语音输入插件的拾音结果 ───────────────────────
+    //
+    // 上一版这里自己 getUserMedia + AudioContext + AnalyserNode，而宿主自带的官方语音输入
+    // 插件（@deepseek-ai/dsh-experimental-client-ui-voice-input，默认启用）本来就在做同一件事。
+    // 两处同时申请麦克风要争设备，且系统只弹一次权限框 —— 第二个请求可能拿到一条静音流，
+    // 于是灯柱亮着、柱子却对说话没反应（那是一盏假灯）。现在只读官方插件的 DOM：
+    // 它画波形，我们从它的线条几何反推 level，不再申请任何设备。
+    const OFFICIAL_VOICE_SELECTOR = '[data-voice-activity]'
+    // 只有 recording 算「在拾音」。requesting 还没拿到流、transcribing 已在等识别结果，
+    // 这两段的波形是停的，算进来会让灯柱在「其实没在听」的时候亮着。
+    const OFFICIAL_RECORDING_PHASES = ['recording']
+    // 观察模式的收工上限：1200 帧（rAF 跑满时约 20 秒）还见不到官方节点就收手。
+    // 用户可能点完麦克风就去忙别的了，不能留一条 rAF 无限空转。
+    const OFFICIAL_WAIT_FRAMES = 1200
+
+    // 官方容器只在录音时渲染，idle 时节点根本不存在 —— 所以「找不到」是常态而不是错误，
+    // 更不能因此结束观察（否则用户每次都得先按官方麦克风、再点灯柱，顺序反过来就失效）。
+    function officialVoiceNode() {
+      return typeof document === 'undefined' ? null : document.querySelector(OFFICIAL_VOICE_SELECTOR)
+    }
+
+    /**
+     * 从官方波形反推拾音电平。
+     *
+     * 它自己算 RMS（getFloatTimeDomainData + sqrt(mean(x²))），再把 level 映射成每根线的
+     * 半高：`height = 1 + Math.min(1, level * 5) * 17`，随后 `y1 = 20 - height`。
+     * 80 根线共用同一个 level，所以任取一根都能反解；这里对全部线条求均值，顺便把个别
+     * 还没被这一帧写过的线条摊薄掉。静音时 height = 1（y1 = 19、y2 = 21）→ level 0。
+     */
+    function officialVoiceLevel(node) {
+      if (!node || typeof node.querySelectorAll !== 'function') return 0
+      const lines = node.querySelectorAll('svg line')
+      if (!lines || lines.length === 0) return 0
+      let sum = 0
+      let counted = 0
+      for (let index = 0; index < lines.length; index += 1) {
+        const y1 = Number(lines[index].getAttribute('y1'))
+        if (!Number.isFinite(y1)) continue
+        const height = 20 - y1
+        sum += Math.min(1, Math.max(0, (height - 1) / 17 / 5))
+        counted += 1
+      }
+      return counted === 0 ? 0 : sum / counted
+    }
+
+    // 观察模式只读官方 DOM，不持有任何媒体资源；stream/context/analyser 三个字段留给
+    // startVoiceOwn() 那条兜底路径（现在没有调用点，见下文）。
+    const voice = {
+      active: false,
+      level: 0,
+      stream: null,
+      context: null,
+      analyser: null,
+      frame: 0,
+      observer: false,
+      observedFrames: 0
+    }
+
+    // 上一帧画到哪儿了：level 量化成 1/32 台阶再比，避免每帧重建 32 个柱节点。
+    // 放在 voice 外面是因为它只是绘制簿记，不属于「拾音状态」。
+    let voicePaintedStep = -1
+    let voicePaintedActive = null
+
+    // 台阶或语音态真的变了才重画；细条每次都要，按钮只在语音态翻面时重画
+    // （按钮文案跟着 active 走，柱子高度不跟它走）。
+    function paintVoice(step) {
+      const activeChanged = voice.active !== voicePaintedActive
+      if (step === voicePaintedStep && !activeChanged) return
+      voicePaintedStep = step
+      voicePaintedActive = voice.active
+      renderLampStrip()
+      if (activeChanged) renderToolRow()
+    }
 
     function stopVoice() {
       if (voice.frame) { cancelAnimationFrame(voice.frame); voice.frame = 0 }
@@ -1454,34 +1524,47 @@ window.__ModuleLoader__.load({
         voice.context = null
       }
       voice.analyser = null
+      voice.observer = false
+      voice.observedFrames = 0
+      voicePaintedStep = -1
+      voicePaintedActive = null
       voice.level = 0
       voice.active = false
       renderLampStrip()
+      renderToolRow()
     }
 
-    function pumpVoice() {
-      if (!voice.active || !voice.analyser) return
-      voice.frame = requestAnimationFrame(pumpVoice)
-      const buffer = new Uint8Array(voice.analyser.frequencyBinCount)
-      voice.analyser.getByteTimeDomainData(buffer)
-      let peak = 0
-      for (let index = 0; index < buffer.length; index += 1) {
-        const value = Math.abs(buffer[index] - 128) / 128
-        if (value > peak) peak = value
-      }
-      // 轻微平滑，避免柱子在帧与帧之间抖成噪点。
-      voice.level = voice.level * 0.6 + peak * 0.4
-      renderLampStrip()
-    }
-
-    async function startVoice() {
-      // 灯柱不是小组件，开关在设置里（state.lampbar）。没开就没有地方显示拾音，
-      // 硬开只会白申请一次麦克风权限。
-      if (state.lampbar !== true) {
-        announce('先在设置里打开灯柱，再开麦克风')
+    // 观察模式：每帧去看官方插件在不在、在什么阶段、波形多高。
+    function pumpVoiceObserved() {
+      if (!voice.observer) return
+      voice.frame = requestAnimationFrame(pumpVoiceObserved)
+      const official = officialVoiceNode()
+      if (!official) {
+        // 官方节点还没出现（用户尚未按官方麦克风）。这里必须继续循环，
+        // 只在「状态真的变了」时重画，免得空转期间也每帧重建 DOM。
+        voice.observedFrames += 1
+        if (voice.observedFrames >= OFFICIAL_WAIT_FRAMES) {
+          stopVoice()
+          announce('没等到官方语音输入的录音状态，灯柱留在任务态')
+          return
+        }
+        voice.active = false
+        voice.level = 0
+        paintVoice(0)
         return
       }
-      if (voice.active) { stopVoice(); announce('已停止拾音'); return }
+      // 见到节点就把等待计数清零：节点消失再出现（连续说两段）不该累积到收工。
+      voice.observedFrames = 0
+      const phase = textOf(official.getAttribute ? official.getAttribute('data-voice-activity') : '')
+      voice.active = OFFICIAL_RECORDING_PHASES.includes(phase)
+      voice.level = voice.level * 0.6 + officialVoiceLevel(official) * 0.4
+      paintVoice(Math.round(voice.level * 32))
+    }
+
+    // 单机兜底：宿主没有官方语音插件（或它被卸掉）时才用这条路 —— 自己申请麦克风、
+    // 自己建 AnalyserNode。**当前没有任何调用点**，保留是因为删掉之后真机没有插件可用时
+    // 要重新写一遍权限、AudioContext、RMS 三件事；将来接一个「检测不到官方插件」的开关即可复用。
+    async function startVoiceOwn() {
       const devices = typeof navigator !== 'undefined' ? navigator.mediaDevices : null
       if (!devices || typeof devices.getUserMedia !== 'function') {
         announce('这台机器拿不到麦克风（navigator.mediaDevices 缺失），灯柱留在任务态')
@@ -1518,6 +1601,50 @@ window.__ModuleLoader__.load({
       }
     }
 
+    // startVoiceOwn() 的采样循环（同上，只在兜底路径里跑）。
+    function pumpVoice() {
+      if (!voice.active || !voice.analyser) return
+      voice.frame = requestAnimationFrame(pumpVoice)
+      const buffer = new Uint8Array(voice.analyser.frequencyBinCount)
+      voice.analyser.getByteTimeDomainData(buffer)
+      let peak = 0
+      for (let index = 0; index < buffer.length; index += 1) {
+        const value = Math.abs(buffer[index] - 128) / 128
+        if (value > peak) peak = value
+      }
+      // 轻微平滑，避免柱子在帧与帧之间抖成噪点。
+      voice.level = voice.level * 0.6 + peak * 0.4
+      renderLampStrip()
+    }
+
+    async function startVoice() {
+      // 灯柱不是小组件，开关在设置里（state.lampbar）。没开就没有地方显示拾音，
+      // 硬开只会白申请一次麦克风权限。
+      if (state.lampbar !== true) {
+        announce('先在设置里打开灯柱，再开麦克风')
+        return
+      }
+      // 观察中也要能停：官方节点在 requesting/idle 之间会闪一下，那时 voice.active 是 false，
+      // 只看 active 会让第二次点击变成「重新开始观察」而不是「停止」。
+      if (voice.observer || voice.active) {
+        stopVoice()
+        announce('已停止跟随拾音')
+        return
+      }
+      // 优先走观察模式：不申请设备，只跟随官方语音插件的拾音结果。
+      voice.observer = true
+      voice.observedFrames = 0
+      // 先把细条切到语音态：用户点完立刻要有反馈，而不是等到官方真的开始录音。
+      voice.active = true
+      voice.level = 0
+      voicePaintedStep = -1
+      voicePaintedActive = null
+      announce('灯柱跟随官方语音输入（在输入框旁按下麦克风键开始说话）')
+      renderLampStrip()
+      renderToolRow()
+      pumpVoiceObserved()
+    }
+
     // ── 快捷操作：一排小按钮，不是看板 ──────────────────────────────────
     //
     // 用户要的是「按一下就能做」，不是「打开一个卡片看有哪些能做」。所以这四个动作
@@ -1540,7 +1667,9 @@ window.__ModuleLoader__.load({
         refreshDashboard()
         refreshRate()
       })
-      add(voice.active ? '停止拾音' : '麦克风', '灯柱切到语音拾音；只在点这一下时才申请权限', () => { startVoice() })
+      // 观察模式下 `active` 的含义已经不是「我在录音」，而是「我正跟着官方的录音」，
+      // 所以文案按「跟随中」说；它还没接过手时退回「麦克风」，用户一看就知道没在跟。
+      add(voice.observer && voice.active ? '跟随中' : '麦克风', '灯柱跟随官方语音输入的拾音电平', () => { startVoice() })
       add('重置布局', '把常驻卡与所有小组件的位置尺寸恢复出厂值', () => { resetLayout() })
       add('清空便签', '只清本机存的那段文字，不动任何工单', () => {
         saveNotes('')

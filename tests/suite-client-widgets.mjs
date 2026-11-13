@@ -302,6 +302,54 @@ check('零定时轮询：setInterval 为 0，setTimeout 只有便签 300ms debou
   && (SOURCE.match(/\}, 300\)/g) || []).length === 2,
   `setTimeout=${delays.length} 处，均为 300ms debounce`)
 
+// ── 8.5 灯柱语音态：跟随官方语音插件，不再自己申请麦克风 ─────────────────
+//
+// 上一版灯柱自己 getUserMedia + AudioContext，和宿主官方语音输入插件抢同一个麦克风；
+// 系统只弹一次权限框，第二个请求可能拿到静音流 → 灯亮着但柱子对说话没反应。
+// 这组断言钉住「不许回退成自备麦克风」以及反推公式本身。
+check('灯柱只读官方容器的阶段，不自建 AnalyserNode',
+  CODE_ONLY.includes("const OFFICIAL_VOICE_SELECTOR = '[data-voice-activity]'")
+  && CODE_ONLY.includes("const OFFICIAL_RECORDING_PHASES = ['recording']")
+  && /function officialVoiceNode\(\)[\s\S]{0,160}querySelector\(OFFICIAL_VOICE_SELECTOR\)/.test(CODE_ONLY),
+  'README 里写过：两处同时申请，第二次可能拿到静音流')
+check('自己申请麦克风那条路只留在 startVoiceOwn，且没有调用点',
+  /function startVoiceOwn\(/.test(CODE_ONLY)
+  && (CODE_ONLY.match(/getUserMedia\(\{ audio: true \}\)/g) || []).length === 1
+  && !/startVoiceOwn\(\)/.test(CODE_ONLY.replace(/function startVoiceOwn\(\)/, ''))
+  && /宿主没有官方语音插件/.test(SOURCE),
+  '删了不好恢复，但当前一个调用点都不许有')
+check('startVoice 走观察模式，不直接 getUserMedia',
+  /async function startVoice\(\)[\s\S]{0,900}voice\.observer = true/.test(CODE_ONLY)
+  && !/async function startVoice\(\)[\s\S]{0,900}getUserMedia/.test(CODE_ONLY))
+// 官方把 level 映射成 lines 的半高（height = 1 + min(1, level*5)*17，y1 = 20 - height），
+// 我们反着解。断言这条几何映射的三个端点值，防手滑改系数。
+const voiceLevel = (() => {
+  const match = SOURCE.match(/function officialVoiceLevel\(node\)[\s\S]*?\n    \}/)
+  if (!match) return null
+  try {
+    // 原样把函数声明搬进沙箱，再显式 return 调用的结果（直接 return 函数表达式会拿到函数本身）
+    return new Function('node', `${match[0]}\nreturn officialVoiceLevel(node)`)
+  } catch (error) { return null }
+})()
+const fakeWave = (y1s) => ({ querySelectorAll: () => y1s.map((y1) => ({ getAttribute: (name) => (name === 'y1' ? String(y1) : null) })) })
+check('从官方 y1 反推 level：静音 0、中点 0.1、顶点 0.2',
+  typeof voiceLevel === 'function'
+  && voiceLevel(fakeWave([19])) === 0
+  && Math.abs(voiceLevel(fakeWave([10.5])) - 0.1) < 1e-9
+  && Math.abs(voiceLevel(fakeWave([2])) - 0.2) < 1e-9
+  && voiceLevel(fakeWave([])) === 0,
+  'height = 20 - y1，level = (height - 1) / 17 / 5')
+check('观察循环有 1200 帧收工上限，不无限空转',
+  /voice\.observedFrames >= OFFICIAL_WAIT_FRAMES/.test(CODE_ONLY)
+  && /没等到官方语音输入的录音状态，灯柱留在任务态/.test(SOURCE)
+  && /const OFFICIAL_WAIT_FRAMES = 1200/.test(CODE_ONLY))
+check('只有量化台阶或语音态变了才重画（不每帧重建 32 个节点）',
+  /Math\.round\(voice\.level \* 32\)/.test(CODE_ONLY)
+  && /if \(step === voicePaintedStep && !activeChanged\) return/.test(CODE_ONLY))
+check('停止跟随会清掉 observer 与等待计数',
+  /voice\.observer = false/.test(CODE_ONLY) && /voice\.observedFrames = 0/.test(CODE_ONLY))
+
+
 // ── 9. 挂槽：四条都要有，且都包了 guard ─────────────────────────────────
 
 for (const slot of ['shell.overlay', 'conversation.hero.brand.mark', 'conversation.input.right', 'settings.section']) {

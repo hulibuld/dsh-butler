@@ -190,6 +190,33 @@ const bareHex = [...SOURCE.matchAll(/(?:color|background|border-color|stroke|fil
 check('颜色不裸写十六进制（全部走 var(--dsw-*/--dsh-* 兜底）', bareHex.length === 0,
   bareHex.length ? bareHex.slice(0, 3).map((match) => match[0]).join('; ') : '0 处')
 
+// 灰阶从单一基色派生（照 Japlos：整份二进制只有 15 个 RGB 字面量、靠叠白/叠黑分层）。
+// 这条钉住「改主题只改一个值」：四个层面必须是 --dsh-ink 的 color-mix，不能再各自写死 hex 兜底。
+check('灰阶从 --dsh-ink 派生，不再各自写死颜色',
+  SOURCE.includes("'--dsh-ink:var(--dsw-alias-bg-base,")
+  && /--dsh-bg-card:\s*var\(--dsw-alias-bg-layer-1,color-mix\(in srgb,var\(--dsh-ink\)/.test(SOURCE)
+  && /--dsh-bg-sunken:\s*var\(--dsw-alias-bg-layer-2,color-mix\(in srgb,var\(--dsh-ink\)/.test(SOURCE)
+  && /--dsh-bg-hover:\s*var\(--dsw-alias-interactive-bg-hover,color-mix\(in srgb,var\(--dsh-ink\)/.test(SOURCE))
+
+// 状态分层：11 个状态只归三档语义，不各配一色（Japlos 第 17 章的判例）。
+check('工单状态归三档语义（等你 / 在跑 / 结束）', (() => {
+  const tone = load({}).plugin?.statusTone
+  if (typeof tone !== 'function') return false
+  return tone('draft') === 'waiting'
+    && tone('reported') === 'waiting'
+    && tone('running') === 'active'
+    && tone('confirmed') === 'active'
+    && tone('dispatched') === 'active'
+    && tone('closed') === 'ended'
+    && tone('failed') === 'ended'
+    && tone('interrupted') === 'ended'
+    && tone('') === ''
+    && tone(undefined) === ''
+})())
+check('三档语义都有落点样式', /dbutler-dot\[data-tone="waiting"\]/.test(SOURCE)
+  && /dbutler-dot\[data-tone="active"\]/.test(SOURCE)
+  && /dbutler-dot\[data-tone="ended"\]/.test(SOURCE))
+
 // ── 7. 数据口径：不填 0、不编工单号 ─────────────────────────────────────
 
 check('拿不到数据写「数据源未接入」', SOURCE.includes("'数据源未接入：'"))

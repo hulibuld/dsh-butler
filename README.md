@@ -254,11 +254,13 @@ window.__DSH_BUTLER__.registerWidget({ id, name, size: { w, h }, render(containe
 
 颜色全部写成 `var(--dsh-*, <兜底值>)`。这里有个坑：**宿主从不定义 `--dsh-*`**，只写 `var()` 会恒取兜底、根本不跟主题。所以 `.dbutler-root` 里补了一层映射声明，把 `--dsh-*` 接到宿主真实的 `--dsw-alias-*` / `--dsw-radius-*`。九色里七色跟随宿主；不跟的两档各有理由：按钮底 `#406e75`（宿主没有「深强调填充底」这个语义 token，硬映射会让按钮在深色主题下变亮蓝、与青色前景打架）、focus 环 `#ad7200`（宿主 `--dsw-focus-ring-color` 实测是 `transparent`，映射过去等于没有焦点环）。四条取舍在契约 §5.3 逐条写明。
 
-其中**四个 token 声明了但本轮零消费**（`client.js:339/348/349/353`：`--dsh-bg-base`、`--dsh-radius-sm`、`--dsh-radius-md`、`--dsh-font-15`，`var()` 消费次数实测全 0）。保留是故意的，理由是「宿主有这档、我们先声明对齐」，将来落点真用到时直接 `var()` 即可、不必回头补声明：
+灰阶**只从一个基色派生**（照 Japlos 的实测手法：整份二进制只有 15 个 RGB 字面量、114 处 `.opacity()`，层级差靠叠白/叠黑而不是上百个常量）。`--dsh-ink` 是唯一的基色，`--dsh-bg-card` / `--dsh-bg-sunken` / `--dsh-border` / `--dsh-bg-hover` 四层都用 `color-mix(in srgb, var(--dsh-ink) N%, #fff)` 往上叠；宿主给了 `--dsw-alias-bg-*` 时仍然优先用宿主的。**改主题只改 `--dsh-ink` 一个值**，实测 `var(--dsh-ink)` 5 处消费。
+
+其中**四个 token 声明了但本轮零消费**（`--dsh-bg-base`、`--dsh-radius-sm`、`--dsh-radius-md`、`--dsh-font-15`，`var()` 消费次数实测全 0）。保留是故意的，理由是「宿主有这档、我们先声明对齐」，将来落点真用到时直接 `var()` 即可、不必回头补声明：
 
 - **字号**五档是字面值，不接 `--dsw-font-*`——宿主 font token 是 shorthand，接过去会把行高绑死。实际落点只有 `11 / 12 / 13 / 20`，`15` 未用。
 - **圆角** `--dsh-radius-sm/md` 未消费——实际落点只有 `9px`（外壳）/ `5px`（按钮、chip、状态点）/ `6px`（提示行、列表项），这三个档宿主本来就没有对应值，所以没走 `var()` 是对的；将来真要用 `8px` / `12px` 才必须走 `var(--dsh-radius-*, …)`。
-- **`--dsh-bg-base`** 纯声明位，本轮所有底色都走 `--dsh-bg` / `--dsh-elev`，用不到它。
+- **`--dsh-bg-base`** 纯声明位，本轮卡片底色都走 `--dsh-bg-card`（9 处）与 `--dsh-bg-sunken`（4 处），用不到它。
 
 这四条在契约 §5.2 末尾逐条写明。
 
@@ -277,13 +279,13 @@ pnpm remove dsh-butler
 ```bash
 npm run check:all   # 语法检查：index.js + src / examples / tests / scripts 下每个 .js/.mjs（当前 76 个文件；不含根 client.js，它由 verify:layout 与 npm run check 覆盖）
 npm run check       # 只查两个入口（index.js、src/index.js），装完快速自检用
-npm run smoke       # 合并冒烟：hub / team / t41 / wechat / repair2 / bridge / client-widgets / guide 八套 + 契约接缝自检 + 接线自检，条数以当次输出为准（当前 581）
+npm run smoke       # 合并冒烟：hub / team / t41 / wechat / repair2 / bridge / client-widgets / guide 八套 + 契约接缝自检 + 接线自检，条数以当次输出为准（当前 584）
 npm run acceptance  # 四层验收脚本（交付层 / 结构层 / 可复算层 / 行为层，共 18 项）
 npm run verify:layout  # 只跑布局避让纯函数（22 条），改 client.js 布局后可单独快跑
 npm run example     # 不装宿主的最小示例
 ```
 
-2026-11-13 实测（全绿）：`check:all` **76 个文件**、`smoke` **581/581**（基线 202，+379）、`acceptance` **18/18**、`verify:layout` **22/22**、`suite-client-widgets` **47/47**、`suite-bridge` **146/146**、`suite-guide` **31/31**。
+2026-11-13 实测（全绿）：`check:all` **76 个文件**、`smoke` **584/584**（基线 202，+382）、`acceptance` **18/18**、`verify:layout` **22/22**、`suite-client-widgets` **50/50**、`suite-bridge` **146/146**、`suite-guide` **31/31**。
 
 套件条数会随改动变化，**每次增减都要同步**：本节、`scripts/verify/run-acceptance.mjs` 的 `SMOKE_BASELINE`、以及 `tests/smoke.mjs` 的 `BASELINE`（后者目前是 202，只作「不许倒退」的下限保护；要让冒烟失败得更早，应把它提到与实测一致）。
 

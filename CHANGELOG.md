@@ -2,6 +2,28 @@
 
 版本号与 `package.json` 的 `version` 保持一致。
 
+### Japlos 解包对照的落地取舍（2026-11-13，未发版）
+
+解包 Japlos v1.1.70 本体（`docs/Japlos-解包对照-2026-11-13.md`，404 行）后，8 条可抄项只采纳 3 条：
+
+**采纳**
+- **灰阶从单一基色派生**：新增 `--dsh-ink`，`--dsh-bg-card` / `--dsh-bg-sunken` / `--dsh-border` / `--dsh-bg-hover` 四层改用 `color-mix(in srgb, var(--dsh-ink) N%, #fff)` 叠出来，宿主 `--dsw-*` 仍优先。改主题只改一个值。
+- **状态语义分层**：新增 `statusTone(status)`（`draft`/`reported` → `waiting`，`confirmed`/`dispatched`/`running` → `active`，其余 → `ended`），看板圆点加 `data-tone` 三档样式。**11 个状态不各配一色**。已从 `factory` 导出供 node 侧断言。
+- **能力发现纪律**：`src/core/guide.js` 正文重申「拿不到就说拿不到，不编工具名」。
+
+**未采纳（附理由）**
+- 列宽公式：DSH 骨架是 `_frame` 固定 grid，不是 Japlos 那条 `width − 56 − 2m` 公式，抄了会与 `placeCard` 的避让语义打架。
+- 字阶收敛 15/13/11/10 + 28：现有字号与几何断言都钉着 11/12/13/20，要动得连断言一起改并重新真机量四张卡，留作下一轮。
+- 三档动画 0.25/0.75/1.0s：断言钉死「transition 只有 .15s 与 .2s」，且 1.0s 对浮层偏重。
+- 场景路由表 `scenes.json`：Butler 按六链路由，不按关键词正则，加一层会与 `dev_hub_route` 重复。
+- 34 参数音色 schema：本版没有语音输出，写 schema 是空转。
+
+**两条硬结论（不要当已实现）**
+- 我们在用的灰青 `#171717`/`#1f1f1f`/`#76e1f2` 在 Japlos 二进制里 **0 命中**；它的 `V2Theme.accent` 是橙色 `#f5a664`，三套 Theme 是死代码。我们那套**来自截图取色**，文档里必须这么写。
+- `Assets.car` 27 个资产全是 app 图标（`SunnyEgg` 彩蛋 1024²、`V2Badge` 矢量徽标），**没有任何界面图标**；`AlarmClock.usdz` 解开只有 **1 款**台钟（60 个 `Tick_*` + 12 个 `Numeral_*` + 7 组 PBR 材质），没有款式集 —— 所以「时钟三款式」是本插件自己的设计，不是抄来的。
+
+**断言**：`tests/suite-client-widgets.mjs` 47 → **50**（灰阶派生四条正则、三档语义 10 组输入、三档样式落点）；基线 `smoke` 581 → **584**。
+
 ### 界面 v4：只留鲸鱼、左下角管家面板、三卡、灯柱细条（2026-11-13，未发版）
 
 用户看过 v3 真机截图后的原话：侧边栏直接消失、主页只留鲸鱼、「探索未至之境」「预览版」「默认工作区」「标准模式」都不留、设置按钮挪左下角、能切 Butler 默认模型、闹钟形制切换不了、模型路由与快捷操作两个小组件取消、灯柱不要做成小组件、默认权限就是完全权限。
@@ -34,7 +56,7 @@
 
 **实测（2026-11-13）**
 
-- 三条总基线：`check:all` **76 个文件**、`smoke` **581/581**（基线 202，+379）、`acceptance` **18/18**；`verify:layout` **22/22**、`verify-real-context` **13/13**、`suite-bridge` **146/146**、`suite-client-widgets` **47/47**、`suite-guide` **31/31**。
+- 三条总基线：`check:all` **76 个文件**、`smoke` **584/584**（基线 202，+382）、`acceptance` **18/18**；`verify:layout` **22/22**、`verify-real-context` **13/13**、`suite-bridge` **146/146**、`suite-client-widgets` **50/50**、`suite-guide` **31/31**。
 - 真机（临时 profile `rescue`，端口 18491，1280×813）：侧边栏 `display:none`、`_titleGroup`/`_previewBadge`/`_heroWorkspaceRow`/`_headerBlank`/`_modes` 全 `none`、`_frame` 计算值 `1280px 0px`、三卡就位、鲸鱼 `146×108`、灯柱细条 `hidden`、四颗快捷按钮、齿轮面板四段全渲染；`/settings` 写入后 `settings.json` 真落盘。
 
 ### 首次使用说明文件（2026-11-13，未发版）
@@ -58,7 +80,7 @@
 **实测（2026-11-13 00:19）**
 
 - 真主机装配后桌面文件真的出现了：4215 字节，`state.json` 记 `firstRunDone: true` / `guideVersion: 1` / `guideWrittenAt: 2026-11-12T16:19:12.859Z`；文件内容与 `buildGuideText()` 逐字节相同（`identical: true`）。
-- 当时：`npm run smoke` → 563/563（+31 来自 suite-guide）、`check:all` → 75 个文件、`acceptance` 18/18。（数字随界面 v4 涨到 581 / 76 / 18。）
+- 当时：`npm run smoke` → 563/563（+31 来自 suite-guide）、`check:all` → 75 个文件、`acceptance` 18/18。（数字随界面 v4 涨到 584 / 76 / 18。）
 
 ### 界面 v3：八种小组件 + 灯柱 + 封板键 + 管家设置页（2026-11-13，未发版）
 

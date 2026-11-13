@@ -149,6 +149,24 @@ window.__ModuleLoader__.load({
       return WIDGET_TYPES[type] ? WIDGET_TYPES[type].title : TITLES[spec.key] || spec.key
     }
 
+    /**
+     * 工单状态 → 色块语义（照 Japlos 第 17 章「四种能力，四个用途」的判例）：
+     * 用户真正要分的只有三件事 —— 等你了、在跑、结束了。11 个状态各配一个颜色
+     * 只会让人在色卡前多花一秒，所以这里只回三档 + 一个「结束」。
+     *
+     * 映射不写死状态名，而是按前缀归类，新增状态时不用改这里：
+     *   draft / reported            → 'waiting'（等你动手）
+     *   confirmed / dispatched / running → 'active'（在跑）
+     *   其余（closed / failed / cancelled / expired / abandoned / interrupted）→ 'ended'
+     */
+    function statusTone(status) {
+      const value = textOf(status).toLowerCase()
+      if (value === '') return ''
+      if (value === 'draft' || value === 'reported') return 'waiting'
+      if (value === 'confirmed' || value === 'dispatched' || value === 'running') return 'active'
+      return 'ended'
+    }
+
     // 把一个存下来的额外小组件复原成 spec。类型必须已注册，几何夹到下限，
     // 款式只在注册表声明的范围内接受 —— 不认识的类型直接丢掉，不猜。
     function restoreExtra(item, index) {
@@ -333,11 +351,16 @@ window.__ModuleLoader__.load({
      */
     const CSS = [
       '.dbutler-root{position:fixed;pointer-events:none;z-index:40;',
-      '--dsh-bg-base:var(--dsw-alias-bg-base,#171717);',
-      '--dsh-bg-card:var(--dsw-alias-bg-layer-1,#1f1f1f);',
-      '--dsh-bg-sunken:var(--dsw-alias-bg-layer-2,#2a2a2a);',
-      '--dsh-border:var(--dsw-alias-border-l2,#2a2a2a);',
-      '--dsh-bg-hover:var(--dsw-alias-interactive-bg-hover,#363636);',
+      // 灰阶只从一个基色派生（照 Japlos 的做法：整份二进制只有 15 个 RGB 字面量、
+      // 114 处 .opacity()，层级差靠叠白/叠黑而不是一百个常量）。这里是同一个意思：
+      // 宿主给了 --dsw-* 就用宿主的；没给（非宿主环境、或宿主改名）就在一个基色上
+      // 按 +8 亮度一档往上叠，改主题只改 --dsh-ink 一个值。
+      '--dsh-ink:var(--dsw-alias-bg-base,#171717);',
+      '--dsh-bg-base:var(--dsw-alias-bg-base,var(--dsh-ink));',
+      '--dsh-bg-card:var(--dsw-alias-bg-layer-1,color-mix(in srgb,var(--dsh-ink) 88%,#ffffff));',
+      '--dsh-bg-sunken:var(--dsw-alias-bg-layer-2,color-mix(in srgb,var(--dsh-ink) 76%,#ffffff));',
+      '--dsh-border:var(--dsw-alias-border-l2,color-mix(in srgb,var(--dsh-ink) 76%,#ffffff));',
+      '--dsh-bg-hover:var(--dsw-alias-interactive-bg-hover,color-mix(in srgb,var(--dsh-ink) 64%,#ffffff));',
       '--dsh-accent:var(--dsw-alias-state-business-primary,#76e1f2);',
       '--dsh-accent-strong:color-mix(in srgb,var(--dsw-alias-state-business-primary,#76e1f2) 32%,var(--dsw-alias-bg-base,#171717));',
       '--dsh-text:var(--dsw-alias-label-primary,#e4f0fe);',
@@ -384,6 +407,10 @@ window.__ModuleLoader__.load({
       // 审计流的点：放行用静音色、拒绝用主色（和看板里 blocked 同色，都是「要你看一眼」）。
       '.dbutler-dot[data-decision="allowed"]{background:var(--dsh-accent-strong);}',
       '.dbutler-dot[data-decision="denied"]{background:var(--dsh-accent);}',
+      // 状态三档：等你（亮）/ 在跑（半透）/ 结束（静音）。不按 11 个状态各配一色。
+      '.dbutler-dot[data-tone="waiting"]{background:var(--dsh-accent);}',
+      '.dbutler-dot[data-tone="active"]{background:color-mix(in srgb,var(--dsh-accent) 55%,transparent);}',
+      '.dbutler-dot[data-tone="ended"]{background:var(--dsh-text-muted);}',
       '.dbutler-item-main{flex:1;min-width:0;}',
       '.dbutler-item-title{font-size:var(--dsh-font-13,13px);line-height:1.45;}',
       '.dbutler-item-digest{color:var(--dsh-text-muted);font-size:var(--dsh-font-12,12px);',
@@ -771,6 +798,11 @@ window.__ModuleLoader__.load({
       if (attention === 'blocked' || attention === 'done' || attention === 'running') {
         dot.dataset.attention = attention
       }
+      // 状态分层（照 Japlos §17 的「任务/日程/日历/闹钟」与「已接收/已保存/已完成」）：
+      // 色块只区分「等你 / 在跑 / 结束」，具体是哪一种结束由标题里的 humanStatus 说清。
+      // 这样 11 个状态不必各配一个颜色，也不会让两个不同含义的状态长得一样。
+      const tone = statusTone(textOf(item.status))
+      if (tone) dot.dataset.tone = tone
       wrap.appendChild(dot)
 
       const main = node('div', 'dbutler-item-main')
@@ -3127,6 +3159,7 @@ window.__ModuleLoader__.load({
     // placeCard / loadState 一并交出去只为一件事：`scripts/verify/verify-layout-avoid.mjs` 能在
     // node 里直接调这两个纯函数验证避让与旧布局迁移，不必起浏览器。
     // 宿主只读 apply/inject/dispose，多出的键无副作用。
-    return { apply, dispose, inject: ['slots'], placeCard, loadState }
+    // statusTone 也交出去：它是纯函数，node 侧要能直接验「11 个状态只归三档」。
+    return { apply, dispose, inject: ['slots'], placeCard, loadState, statusTone }
   }
 })

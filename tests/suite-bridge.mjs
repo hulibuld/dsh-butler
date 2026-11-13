@@ -34,6 +34,7 @@ import {
   createBridgeRoutes,
   normalizePolicyInputs,
   policyRoute,
+  presetsRoute,
   settingsRoute,
 } from '../src/web/routes.js'
 import { recordAudit } from '../src/core/audit.js'
@@ -255,17 +256,18 @@ async function main() {
 
   const routes = createBridgeRoutes({ runtime: makeRuntime(undefined), channel: createEventChannel() })
 
-  ok('桥恰好七条路由', routes.length === 7, `实际 ${routes.length} 条`)
-  ok('七条路由 kind 全部是 exact', routes.every((route) => route.kind === 'exact'), routes.map((route) => route.kind).join(','))
+  ok('桥恰好八条路由', routes.length === 8, `实际 ${routes.length} 条`)
+  ok('八条路由 kind 全部是 exact', routes.every((route) => route.kind === 'exact'), routes.map((route) => route.kind).join(','))
   ok('/board 路径逐字', BRIDGE_PATHS.board === '/api/dsh-butler/board', BRIDGE_PATHS.board)
   ok('/dashboard 路径逐字', BRIDGE_PATHS.dashboard === '/api/dsh-butler/dashboard', BRIDGE_PATHS.dashboard)
   ok('/policy 路径逐字', BRIDGE_PATHS.policy === '/api/dsh-butler/policy', BRIDGE_PATHS.policy)
   ok('/audit 路径逐字', BRIDGE_PATHS.audit === '/api/dsh-butler/audit', BRIDGE_PATHS.audit)
   ok('/rate 路径逐字', BRIDGE_PATHS.rate === '/api/dsh-butler/rate', BRIDGE_PATHS.rate)
   ok('/settings 路径逐字', BRIDGE_PATHS.settings === '/api/dsh-butler/settings', BRIDGE_PATHS.settings)
+  ok('/presets 路径逐字', BRIDGE_PATHS.presets === '/api/dsh-butler/presets', BRIDGE_PATHS.presets)
   ok('/events 路径逐字', BRIDGE_PATHS.events === '/api/dsh-butler/events', BRIDGE_PATHS.events)
   ok(
-    '路由顺序是 board → dashboard → policy → audit → rate → settings → events',
+    '路由顺序是 board → dashboard → policy → audit → rate → settings → presets → events',
     routes.map((route) => route.path).join(',') === [
       BRIDGE_PATHS.board,
       BRIDGE_PATHS.dashboard,
@@ -273,6 +275,7 @@ async function main() {
       BRIDGE_PATHS.audit,
       BRIDGE_PATHS.rate,
       BRIDGE_PATHS.settings,
+      BRIDGE_PATHS.presets,
       BRIDGE_PATHS.events,
     ].join(','),
     routes.map((route) => route.path).join(','),
@@ -1307,6 +1310,52 @@ async function main() {
     `${noRootWrite.status} ${noRootWrite.text.slice(0, 120)}`,
   )
   ok('/settings 没有落盘根时读也不炸，回结构化不可用', noRoot.status === 200 && noRoot.json?.data?.ok === false, noRoot.text.slice(0, 120))
+
+  // ── /presets：封板键那个下拉的数据源 ───────────────────────────────────────
+  // 宿主没给 agentPresets 时**不能编一个默认预设**：空数组 + unavailable，让客户端去决定
+  // 「整块不显示」。这条能挡住「客户端 404 之后静默回落成空数组」那种看不出坏了的失败。
+  const noPresets = makeRes()
+  await presetsRoute({ runtime: { host: {} } })(makeReq({ body: {} }), noPresets)
+  ok(
+    '/presets 宿主没有 agentPresets 时回空数组 + unavailable，不编默认预设',
+    noPresets.status === 200 &&
+      noPresets.json?.data?.presets?.length === 0 &&
+      typeof noPresets.json?.data?.unavailable?.message === 'string',
+    noPresets.text.slice(0, 140),
+  )
+
+  const presetHost = {
+    agentPresets: {
+      async list() {
+        return [
+          { id: 'standard', name: '标准', order: 1 },
+          { id: 'broken-one', broken: '激活失败：缺插件' },
+          { id: '   ' },
+          { name: '没有 id 的行' },
+        ]
+      },
+    },
+  }
+  const listed = makeRes()
+  await presetsRoute({ runtime: { host: presetHost } })(makeReq({ body: {} }), listed)
+  const rows = listed.json?.data?.presets ?? []
+  ok(
+    '/presets 转述宿主清单，丢掉没有 id 的行',
+    listed.status === 200 && rows.length === 2 && rows[0].id === 'standard' && rows[1].id === 'broken-one',
+    JSON.stringify(rows),
+  )
+  ok('/presets 有 name / order 就带、没有就不带', rows[0].name === '标准' && rows[0].order === 1 && !('name' in rows[1]), JSON.stringify(rows[0]))
+  ok('/presets broken 如实带出来（不假装那个预设能用）', rows[1].broken === '激活失败：缺插件', JSON.stringify(rows[1]))
+
+  const presetBoom = makeRes()
+  await presetsRoute({
+    runtime: { host: { agentPresets: { async list() { throw new Error('roster 读不出来') } } } },
+  })(makeReq({ body: {} }), presetBoom)
+  ok(
+    '/presets 宿主 list 抛错时回 500 并带上原因，不静默成空清单',
+    presetBoom.status === 500 && String(presetBoom.json?.message ?? '').includes('roster 读不出来'),
+    presetBoom.text.slice(0, 140),
+  )
 
   console.log(lines.join('\n'))
   console.log(`\n${lines.length - failed}/${lines.length} 通过${failed ? `，${failed} 条失败` : ''}`)

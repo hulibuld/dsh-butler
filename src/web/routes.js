@@ -25,6 +25,7 @@ import { listChannels } from '../model/channels.js'
 import { createRateTracker } from '../host/rate-tracker.js'
 import { readSettings, writeSettings } from '../core/settings.js'
 import { guard, eventsRequestAllowed, readJsonBody, writeJson } from './http.js'
+import { resolveService } from '../lib/host-api.js'
 
 /** 桥的路径前缀。 */
 export const BRIDGE_PREFIX = '/api/dsh-butler'
@@ -37,6 +38,7 @@ export const BRIDGE_PATHS = Object.freeze({
   audit: `${BRIDGE_PREFIX}/audit`,
   rate: `${BRIDGE_PREFIX}/rate`,
   settings: `${BRIDGE_PREFIX}/settings`,
+  presets: `${BRIDGE_PREFIX}/presets`,
   events: `${BRIDGE_PREFIX}/events`,
 })
 
@@ -496,6 +498,68 @@ export function rateRoute({ runtime, tracker } = {}) {
 }
 
 /**
+ * `POST /presets`：宿主当前的 Agent 预设清单（封板键那个下拉的数据源）。
+ *
+ * 为什么要有这条：浏览器侧拿不到宿主服务，预设名不能硬编码。客户端 `loadPresets()`
+ * 一开始就写了 `callBridge('presets', {})`，但桥里没有这条路由 —— 每次启动都 404，
+ * catch 之后回落成空数组，于是下拉永远不显示（实测在 resource timing 里能数到三条 404）。
+ *
+ * 只转述，不补齐：`name` / `description` / `order` / `broken` 有就带、没有就不带；
+ * 宿主没提供 `agentPresets` 服务时回 `presets: []` + `unavailable`，让调用方去决定
+ * 「整块不显示」，而不是这里编一个默认预设。
+ *
+ * @param {{ runtime?: object }} [options]
+ * @returns {(req: object, res: object) => Promise<void>}
+ */
+export function presetsRoute({ runtime } = {}) {
+  return guardedDataRoute(async (req, res) => {
+    const read = await readObjectBody(req)
+    if (!read.ok) return writeFailure(res, read)
+
+    const presets = resolveService(runtime?.host, 'agentPresets')
+    if (!presets || typeof presets.list !== 'function') {
+      writeJson(res, 200, {
+        ok: true,
+        data: {
+          presets: [],
+          unavailable: {
+            code: BRIDGE_CODES.failed,
+            message: '宿主没提供 agentPresets 服务（list），预设下拉不显示。',
+          },
+        },
+      })
+      return
+    }
+
+    let listed
+    try {
+      listed = await presets.list()
+    } catch (error) {
+      writeFailure(res, {
+        ok: false,
+        code: BRIDGE_CODES.failed,
+        message: '宿主 agentPresets.list 抛错：' + (error instanceof Error ? error.message : String(error)),
+      })
+      return
+    }
+
+    const rows = []
+    for (const item of Array.isArray(listed) ? listed : []) {
+      if (!item || typeof item !== 'object') continue
+      const id = typeof item.id === 'string' ? item.id.trim() : ''
+      if (id === '') continue
+      const row = { id }
+      if (typeof item.name === 'string') row.name = item.name
+      if (typeof item.description === 'string') row.description = item.description
+      if (typeof item.order === 'number') row.order = item.order
+      if (typeof item.broken === 'string') row.broken = item.broken
+      rows.push(row)
+    }
+    writeJson(res, 200, { ok: true, data: { presets: rows } })
+  })
+}
+
+/**
  * 六个路由的注册描述（顺序与契约 §1 一致，`/rate` 排在 `/audit` 之后、`/events` 之前）。
  *
  * @param {{ runtime: object, channel: object, rateTracker?: object }} deps
@@ -509,6 +573,7 @@ export function createBridgeRoutes({ runtime, channel, rateTracker }) {
     { kind: 'exact', path: BRIDGE_PATHS.audit, handler: auditRoute({ runtime }) },
     { kind: 'exact', path: BRIDGE_PATHS.rate, handler: rateRoute({ runtime, tracker: rateTracker }) },
     { kind: 'exact', path: BRIDGE_PATHS.settings, handler: settingsRoute({ runtime }) },
+    { kind: 'exact', path: BRIDGE_PATHS.presets, handler: presetsRoute({ runtime }) },
     { kind: 'exact', path: BRIDGE_PATHS.events, handler: eventsRoute({ channel }) },
   ]
 }

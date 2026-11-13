@@ -207,7 +207,7 @@ node -e "import('dsh-butler').then(m=>console.log(Object.keys(m).sort().join(','
 
 剪贴板走同步 `execCommand('copy')`：`navigator.clipboard.writeText` 在非真用户手势下会一直挂着（既不 resolve 也不 reject），`await` 它等于把按钮钉死在「封板中」。临时 textarea 追加在 `#dsh-butler-root` 里、复制完立刻摘掉，不往 `document.body` 加节点。
 
-预设选择器读 `POST /presets`（桥没有这条端点时整块不显示，不硬编码任何预设名）。宿主已有「停止生成」键，这里**不做第二个停止键**。
+预设选择器读 `POST /api/dsh-butler/presets`（宿主没有 `agentPresets` 服务时整块不显示，不硬编码任何预设名）。宿主已有「停止生成」键，这里**不做第二个停止键**。
 
 ### 第三方接入
 
@@ -229,7 +229,7 @@ window.__DSH_BUTLER__.registerWidget({ id, name, size: { w, h }, render(containe
 
 最后一条是有代价的决定：叠着加的那张会盖住底下的卡，而被盖住的卡既拖不动也点不到 ×，用户看到的是一块点不动的板——比不加更糟。
 
-### `/api/dsh-butler` 桥（七个端点）
+### `/api/dsh-butler` 桥（八个端点）
 
 实现在 `src/web/`：`http.js`（守卫）/ `routes.js`（路由与入参）/ `events.js`（SSE）/ `changed.js`（事件源中转）/ `index.js`（装到 `webServer` 的 effect）。
 
@@ -241,6 +241,7 @@ window.__DSH_BUTLER__.registerWidget({ id, name, size: { w, h }, render(containe
 | `/api/dsh-butler/audit` | POST | `{ limit?: number }`（缺省 20，钳到 1..200） | `{ ok: true, data: { entries, truncated, reason?, badLines? } }`；读不到也是 200，不是 500 |
 | `/api/dsh-butler/rate` | POST | `{}` | `{ ok: true, data: { runs: [{ runId, workOrderId, columns: [{ label, tokensPerMinute, samples }] }], windowMs: 90000 } }`；采样器在装配期建一个共用，样本 <2 的 run 不输出 |
 | `/api/dsh-butler/settings` | POST | `{}` 只读；`{ defaultModel: { provider, model, reasoningEffort } }` 写入 | `{ ok: true, data: { ok, settings, path, existed } }` 或 `{ ok: true, data: { ok, settings, path, saved: true } }`；这是桥里**唯一会写盘**的端点，只写 `settings.json`；没配落盘根时写回 500、读回 `{ ok: false, code: 'settings-unavailable' }` |
+| `/api/dsh-butler/presets` | POST | `{}` | `{ ok: true, data: { presets: [{ id, name?, description?, order?, broken? }] } }`；宿主没有 `agentPresets` 服务时回 `{ presets: [], unavailable: { code, message } }`（**不编默认预设**）；宿主 `list()` 抛错回 500 带原因 |
 | `/api/dsh-butler/events` | GET | 无 | SSE：首帧 `: connected\n\n`，之后 `data: {"type":"changed","card","at","reason"}\n\n`；`card` ∈ `board` / `dashboard` / `audit` / `policy` / `rate` / `settings` |
 
 守卫三条，**顺序写死**：
@@ -366,8 +367,8 @@ src/{members,orchestrator,stages}.js  # 编制 / 编排 / 阶段表
 src/tools/index.js               # 两个工具一份工厂
 src/effects/index.js             # 成对回收的订阅
 src/web/index.js                 # 桥的装配（webServer 子 fiber + effect）
-src/web/http.js                  # 守卫 / JSON 读写 / 信封（七条路由共用）
-src/web/routes.js                # 七个端点：board / dashboard / policy / audit / rate / settings / events
+src/web/http.js                  # 守卫 / JSON 读写 / 信封（八条路由共用）
+src/web/routes.js                # 八个端点：board / dashboard / policy / audit / rate / settings / presets / events
 src/web/changed.js               # 三处事件源共用的静默中转（emitChanged / attachChangedChannel）
 src/model/channels.js            # 运行时渠道枚举（llm.listProviders/listModels/resolveModel，60s TTL）
 src/host/rate-tracker.js         # token/min 采样器（session/event → assistant/message usage.outputTokens，90s 窗口）
@@ -388,7 +389,7 @@ tests/suite-team.mjs               # 工单与团队服务 / 停滞标记 / 通�
 tests/suite-t41.mjs                # schema / 状态机 / 发布脚本 / 唤醒 / 记忆（26 条）
 tests/suite-wechat.mjs             # 企业微信 webhook companion 桥（19 条）
 tests/suite-repair2.mjs            # 修复轮回归网：审计项 F-10 ~ F-13（20 条）
-tests/suite-bridge.mjs             # 客户端桥：守卫 / 信封 / 七个端点 / settings 读写 / JSONL 尾部读（146 条）
+tests/suite-bridge.mjs             # 客户端桥：守卫 / 信封 / 八个端点 / settings 读写 / presets 转述 / JSONL 尾部读（152 条）
 tests/suite-client-widgets.mjs     # 客户端小组件：factory 契约 / 存档迁移 / 五种类型 / 款式持久化 / 视觉纪律（47 条）
 tests/suite-guide.mjs              # 首次使用说明：四道判定 / 坏状态 / 写失败 / 正文口径 / doctor（31 条）
 examples/minimal.mjs               # 不装宿主的最小示例

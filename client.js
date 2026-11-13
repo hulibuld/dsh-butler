@@ -628,11 +628,40 @@ window.__ModuleLoader__.load({
     // 各卡的数据状态。phase: idle | loading | ready | error
     // 同一类型被用户加出第二张卡时，它们共享同一份数据（一次拉取，多处显示）——
     // 桥端点本来就是幂等的只读快照，没必要为每张卡各拉一遍。
-    const boardState = { phase: 'idle', error: '', data: null }
-    const policyState = { phase: 'idle', error: '', data: null }
-    const auditState = { phase: 'idle', error: '', data: null }
-    const dashboardState = { phase: 'idle', error: '', data: null }
-    const rateState = { phase: 'idle', error: '', data: null }
+    // `at` 是进入 loading 的时刻。每个 refresh 用 `phase === 'loading'` 当互斥锁，
+    // 只看相位的话一次没回来的请求会把锁永久占住；`at` 让锁自己有寿命。
+    const boardState = { phase: 'idle', error: '', data: null, at: 0 }
+    const policyState = { phase: 'idle', error: '', data: null, at: 0 }
+    const auditState = { phase: 'idle', error: '', data: null, at: 0 }
+    const dashboardState = { phase: 'idle', error: '', data: null, at: 0 }
+    const rateState = { phase: 'idle', error: '', data: null, at: 0 }
+
+    /**
+     * 桥请求的超时。没有它的话，一次卡住的请求会让调用方永远停在 loading 相位：
+     * 每个 refresh 函数都用 `phase === 'loading'` 当互斥锁，锁不释放，后面点「刷新」
+     * 全部被这一行 return 掉 —— 真机上表现成工单卡永远写着「读取中…」，而 curl 直连
+     * 端点 200 且 0.8ms 返回（桥没坏，是浏览器这一次没回来）。
+     */
+    const BRIDGE_TIMEOUT_MS = 8000
+
+    /** 锁的寿命：比 `BRIDGE_TIMEOUT_MS` 再宽一点，正常请求绝不会被误判成过期。 */
+    const LOADING_LOCK_MS = BRIDGE_TIMEOUT_MS + 4000
+
+    /**
+     * 这个 state 是不是正被一次**还没过期**的请求占着。
+     *
+     * 过期就当作没占：宁可多发一次请求，也不能让界面永远卡在「读取中…」。
+     */
+    function isLoading(state) {
+      if (state.phase !== 'loading') return false
+      return Date.now() - (state.at || 0) < LOADING_LOCK_MS
+    }
+
+    /** 把 state 标成 loading，并记下时刻。 */
+    function markLoading(state) {
+      state.phase = 'loading'
+      state.at = Date.now()
+    }
     const settingsState = { phase: 'idle', error: '', data: null }
     const eventState = { phase: 'idle', error: '' }
 
@@ -752,14 +781,26 @@ window.__ModuleLoader__.load({
       return 'HTTP ' + status
     }
 
+    // 桥请求的超时。见下方 `BRIDGE_TIMEOUT_MS`。
     async function callBridge(path, body) {
       const url = new URL('api/dsh-butler/' + path, document.baseURI).toString()
-      const res = await fetch(url, {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body === undefined ? {} : body)
-      })
+      const controller = new AbortController()
+      const timer = setTimeout(() => { controller.abort() }, BRIDGE_TIMEOUT_MS)
+      let res
+      try {
+        res = await fetch(url, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body === undefined ? {} : body),
+          signal: controller.signal
+        })
+      } catch (error) {
+        const aborted = error && error.name === 'AbortError'
+        throw new Error(aborted ? '请求超时（' + BRIDGE_TIMEOUT_MS + 'ms 没有回应）' : '请求失败：' + (error instanceof Error ? error.message : String(error)))
+      } finally {
+        clearTimeout(timer)
+      }
       let payload = null
       try {
         payload = await res.json()
@@ -781,8 +822,8 @@ window.__ModuleLoader__.load({
     // ── 卡一：工单看板 ───────────────────────────────────────────────────
 
     async function refreshBoard() {
-      if (boardState.phase === 'loading') return
-      boardState.phase = 'loading'
+      if (isLoading(boardState)) return
+      markLoading(boardState)
       renderAllOfType('board')
       try {
         // includeArchived:true 让归档单进「已归档」区块，而不是凭空消失。
@@ -964,8 +1005,8 @@ window.__ModuleLoader__.load({
     }
 
     async function refreshPolicy() {
-      if (policyState.phase === 'loading') return
-      policyState.phase = 'loading'
+      if (isLoading(policyState)) return
+      markLoading(policyState)
       renderAllOfType('policy')
       try {
         const data = await callBridge('policy', policyBody())
@@ -992,8 +1033,8 @@ window.__ModuleLoader__.load({
     // ── 卡三：审计流 ─────────────────────────────────────────────────────
 
     async function refreshAudit() {
-      if (auditState.phase === 'loading') return
-      auditState.phase = 'loading'
+      if (isLoading(auditState)) return
+      markLoading(auditState)
       renderAllOfType('audit')
       try {
         // 只要时间正序的尾部若干条；上限由端点自己再夹一遍，这里只是别把整本日志要过来。
@@ -1344,8 +1385,8 @@ window.__ModuleLoader__.load({
     }
 
     async function refreshDashboard() {
-      if (dashboardState.phase === 'loading') return
-      dashboardState.phase = 'loading'
+      if (isLoading(dashboardState)) return
+      markLoading(dashboardState)
       renderAllOfType('dashboard')
       try {
         dashboardState.data = await callBridge('dashboard', {})
@@ -1424,8 +1465,8 @@ window.__ModuleLoader__.load({
     }
 
     async function refreshRate() {
-      if (rateState.phase === 'loading') return
-      rateState.phase = 'loading'
+      if (isLoading(rateState)) return
+      markLoading(rateState)
       renderLampStrip()
       try {
         rateState.data = await callBridge('rate', {})
@@ -2010,17 +2051,84 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** 卡片的可用视口：底部那排底板（齿轮 / 快捷按钮 / ＋ 小组件）的高度先扣掉。 */
+    function layoutViewport() {
+      // 底板是常驻的，会盖住贴底的卡。它的高度由 CHROME_FOOTPRINT 占掉：不是改 placeCard
+      // （它是纯函数、有 22 条断言钉着），而是把可用高度缩小一档再交给它 —— 贴底的卡
+      // 自然上移到那排按钮之上。
+      return { w: overlay.clientWidth, h: Math.max(MIN_H, overlay.clientHeight - CHROME_FOOTPRINT) }
+    }
+
+    /**
+     * 算一张卡该在哪（不写样式）。
+     *
+     * `placeCard` 只避让输入区 —— 两张卡都贴底时（审计 bl、时钟 bl 或 tl 落低）会互相压。
+     * 这里只做「算」，把互压的处理放到 `resolveCardCollisions()`，因为那件事要看全部卡片，
+     * 单张算的时候看不见别人。
+     */
+    function computeCard(viewport, composer, spec) {
+      const placed = placeCard(viewport, composer, spec)
+      return { key: spec.key, left: placed.left, top: placed.top, w: spec.w, h: spec.h }
+    }
+
+    /** 两个矩形是否相交（与 `overlaps` 同口径：贴边不算相交）。 */
+    function intersects(a, b) {
+      if (a.left + a.w <= b.left) return false
+      if (a.left >= b.left + b.w) return false
+      if (a.top + a.h <= b.top) return false
+      if (a.top >= b.top + b.h) return false
+      return true
+    }
+
+    /**
+     * 卡片互压时把后来的那张挪开。
+     *
+     * 规矩（按顺序试，试到不压为止）：
+     *   1. 往下挪到先来那张的底边之下；
+     *   2. 放不下就往上挪到它的顶边之上；
+     *   3. 还不行就往右让一个身位（贴右边的卡往左让）；
+     *   4. 都不行就保持原位 —— 宁可压着，也不能挪出视口看不见。
+     *
+     * 为什么按 spec 顺序而不是用户拖动顺序：`visibleSpecs()` 是稳定顺序，
+     * 重排可复现，不会出现「拖一下位置全乱」。
+     *
+     * @param {Array<{key:string,left:number,top:number,w:number,h:number}>} rects 原地修改
+     * @param {{w:number,h:number}} viewport
+     */
+    function resolveCardCollisions(rects, viewport) {
+      for (let i = 1; i < rects.length; i += 1) {
+        const moving = rects[i]
+        for (let j = 0; j < i; j += 1) {
+          const fixed = rects[j]
+          if (!intersects(moving, fixed)) continue
+          const below = fixed.top + fixed.h + AVOID_GAP
+          const above = fixed.top - AVOID_GAP - moving.h
+          if (below + moving.h <= viewport.h) {
+            moving.top = below
+          } else if (above >= 0) {
+            moving.top = above
+          } else {
+            // 纵向都没地方了：横向让一个身位（右侧优先，贴右的往左让）。
+            const rightSide = fixed.left + fixed.w + AVOID_GAP
+            const leftSide = fixed.left - AVOID_GAP - moving.w
+            if (rightSide + moving.w <= viewport.w) moving.left = rightSide
+            else if (leftSide >= 0) moving.left = leftSide
+          }
+        }
+      }
+    }
+
+    /** 把算好的矩形写进 DOM。 */
+    function applyCardRect(card, rect) {
+      card.style.left = Math.round(rect.left) + 'px'
+      card.style.top = Math.round(rect.top) + 'px'
+      card.style.width = Math.round(rect.w) + 'px'
+      card.style.height = Math.round(rect.h) + 'px'
+    }
+
     function layoutCard(card, spec) {
       if (!overlay) return
-      // 底部那排底板（左下齿轮、右下快捷按钮、「＋ 小组件」）是常驻的，会盖住贴底的卡。
-      // 它的高度由 CHROME_FOOTPRINT 占掉：不是改 placeCard（它是纯函数、有 22 条断言钉着），
-      // 而是把可用高度缩小一档再交给它 —— 贴底的卡自然上移到那排按钮之上。
-      const viewport = { w: overlay.clientWidth, h: Math.max(MIN_H, overlay.clientHeight - CHROME_FOOTPRINT) }
-      const placed = placeCard(viewport, measureComposer(overlay.getBoundingClientRect()), spec)
-      card.style.left = Math.round(placed.left) + 'px'
-      card.style.top = Math.round(placed.top) + 'px'
-      card.style.width = Math.round(spec.w) + 'px'
-      card.style.height = Math.round(spec.h) + 'px'
+      applyCardRect(card, computeCard(layoutViewport(), measureComposer(overlay.getBoundingClientRect()), spec))
     }
 
     function injectStyle() {
@@ -2265,7 +2373,21 @@ window.__ModuleLoader__.load({
       // 输入框左下的「工作区内修改」权限切换器：默认就是完全权限（profile 里
       // `permission.defaultPreset: danger-full-access`），留着这颗只能让人担心自己
       // 是不是被降权了。收起来，权限仍可在宿主设置里改。
-      ['[class*="_modes"]', 'display', 'none']
+      ['[class*="_modes"]', 'display', 'none'],
+      // 下面六条补的是「有正文的会话」里仍然露出来的壳。上面那些只覆盖空会话态，
+      // 一旦会话有内容，宿主就换成另一套标题行与输入卡，壳又回来了。
+      // 输入卡下方那条状态行（上下文占用 / 速度 / 缓存命中 / token 累计）。
+      ['[class*="_dock"]', 'display', 'none'],
+      // 正文态标题行：面包屑 + 右侧动作。`_header` 本体不动 —— 它是 darwin 唯一的
+      // 窗口拖动区，隐藏了窗口就拖不动。
+      ['[class*="_titleCluster"]', 'display', 'none'],
+      ['[class*="_headerUtilities"]', 'display', 'none'],
+      // 输入卡里的 info 横幅（「已复制」这类反馈）。报错走 Toast，不走这里。
+      ['[class*="_notice"]', 'display', 'none'],
+      // 会话宽度拖拽条：界面已经铺满，没有可拖的余地。
+      ['[class*="_widthHandle"]', 'display', 'none'],
+      // 视图标签行（轨迹 / 统计 …）。管家界面只该有一屏，视图切换仍在快捷键里。
+      ['[class*="_tabs"]', 'display', 'none']
     ]
 
     // 骨架的列定义必须**照着宿主的轨道数**写，不能自己定几条。
@@ -2765,9 +2887,17 @@ window.__ModuleLoader__.load({
       if (overlay) {
         // 必须走 visibleSpecs()：用户自己加的小组件存在 state.extra，不在 state.widgets 里。
         // 只遍历 widgets 会让新加的卡片拿不到 left/top/width/height，停在文档流的起始位置。
-        for (const spec of visibleSpecs()) {
-          const card = cards.get(spec.key)
-          if (card) layoutCard(card, spec)
+        //
+        // 先把所有卡的矩形算出来、再统一解互压、最后一次性写样式：单张算的时候看不见别人，
+        // 算完再解才能同时避让输入区与彼此。
+        const viewport = layoutViewport()
+        const composer = measureComposer(overlay.getBoundingClientRect())
+        const specs = visibleSpecs()
+        const rects = specs.map((spec) => computeCard(viewport, composer, spec))
+        resolveCardCollisions(rects, viewport)
+        for (let index = 0; index < specs.length; index += 1) {
+          const card = cards.get(specs[index].key)
+          if (card) applyCardRect(card, rects[index])
         }
       }
     }

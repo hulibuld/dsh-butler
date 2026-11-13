@@ -2,6 +2,22 @@
 
 版本号与 `package.json` 的 `version` 保持一致。
 
+### 桥请求超时 + 第八端点 /presets + 卡片互压解冲突（2026-11-14，未发版）
+
+三个真机才暴露的缺陷，都是从用户截图上「工单看板一直读取中」「时钟压在审计卡上」追出来的。
+
+**一、桥请求没有超时，一次卡住的请求会把加载锁永久占住**。`refreshBoard()` 里 `if (boardState.phase === 'loading') return` 是互斥锁：第一个请求没有回来（页面被整页重打包打断、或 fetch 被丢弃），`phase` 永远停在 `loading`，之后点「刷新」也进不去，界面就永远「读取中…」。修法：`callBridge()` 加 `BRIDGE_TIMEOUT_MS = 8000` + `AbortController`，`catch` 里区分 `AbortError`（报「请求超时（8000ms 没有回应）」）与其它错误。
+
+**二、加载锁只看相位、没有寿命**。五个 state（`boardState`/`policyState`/`auditState`/`dashboardState`/`rateState`）各加 `at` 时间戳，`isLoading(state)` 里判 `Date.now() - (state.at || 0) < LOADING_LOCK_MS`（`BRIDGE_TIMEOUT_MS + 4000`），超龄的锁自动失效。**注意声明顺序**：`LOADING_LOCK_MS` 引用 `BRIDGE_TIMEOUT_MS`，两个常量必须 `BRIDGE_TIMEOUT_MS` 在前，否则运行时 TDZ 报错而 `node --check` 查不出来。
+
+**三、`/api/dsh-butler/presets` 从来没存在过**。客户端 `loadPresets()` 一直在请求它，桥里只有七条路由，于是每次启动 404、`catch` 回落空数组，封板键的预设下拉永远是空的。修法：`BRIDGE_PATHS` 加 `presets`（现**八条**），`presetsRoute({ runtime })` 走 `resolveService(host, 'agentPresets')`；没有服务时回 `{presets: [], unavailable: {code, message}}`（**不编默认预设**），宿主 `list()` 抛错回 500 带原因，逐行只转述 `id`（必填，空就丢）/`name`/`description`/`order`/`broken`。
+
+**四、两张卡会互相压**。`placeCard` 只避让输入框、不避让其他卡，真机上审计卡与时钟卡重叠 47px。修法：`placeCard` **一行未动**，改成「先 `specs.map(computeCard)` 算全部 → `resolveCardCollisions(rects, viewport)` 按 spec 顺序给后来者依次试下方/上方/右侧/左侧 → 再一次性 `applyCardRect`」。单张算的时候看不见别人，算完再解才能同时避避输入区与彼此。
+
+**测试**：`tests/suite-bridge.mjs` 152/152（+5 条 `/presets`）；`tests/suite-client-widgets.mjs` 77/77（+3 条：超时、锁寿命、解冲突；「零定时轮询」的 `setTimeout` 计数从恰 2 处改成恰 3 处，第三处是 8 秒请求中止器）；`scripts/verify/verify-real-context.mjs` 13/13（路由 7→8）；`check:all` 76 文件；`smoke` **617/617**；`acceptance` 18/18；`verify-layout-avoid` 22/22。
+
+**真机复验**：工单卡显示「当前没有必须打断你的事 / 工单目录里没有单」；`/api/dsh-butler/presets` 200；封板键出现「预设：跟随会话」；`overlaps: []`（时钟被挪到 `[216,329]` 避开审计）。
+
 ### 骨架轨道按宿主数出来 + 修掉自己写出的死循环（2026-11-14，未发版）
 
 **症状（用户 0.2.2-rc.3）**：「主页进去什么都没了。就看见右下角的小组件标识。整个界面做成了半模糊玻璃效果……除了右下角的几个按键其他什么都不剩了。」用户只能自己去 `cordis.patch.yml` 加 `disabled: true` 把插件停掉。

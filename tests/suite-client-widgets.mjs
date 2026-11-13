@@ -282,9 +282,46 @@ check('骨架轨道不写死条数（按宿主计算值数出来）',
     && /getComputedStyle\(frame\)\.gridTemplateColumns/.test(CODE_ONLY)
     && !/'minmax\(0,1fr\) minmax\(0,0px\)'/.test(CODE_ONLY),
   '写死两轨会让三轨宿主的第 3 列掉进隐式第二行，中栏塌成 0 高')
+check('卡片互压有解冲突（placeCard 只避让输入区，两张卡贴底会互相压）',
+  /function resolveCardCollisions\(rects, viewport\)/.test(CODE_ONLY)
+    && /function intersects\(a, b\)/.test(CODE_ONLY)
+    && /resolveCardCollisions\(rects, viewport\)/.test(CODE_ONLY),
+  '真机上审计卡与时钟卡曾重叠 47px：单张算的时候看不见别人，必须算完全部再统一解')
+
+check('桥请求带超时（没有它一次卡住的请求会把 loading 锁永久占住）',
+  /const BRIDGE_TIMEOUT_MS = \d+/.test(CODE_ONLY)
+    && /new AbortController\(\)/.test(CODE_ONLY)
+    && /controller\.abort\(\)/.test(CODE_ONLY)
+    && /signal: controller\.signal/.test(CODE_ONLY),
+  '真机上工单卡永远停在「读取中…」就是这么来的：fetch 没超时，phase 停在 loading，后续刷新全被互斥锁挡掉')
+
+check('loading 锁有寿命，过期就当作没占（宁可多发一次也不能永久卡住）',
+  /function isLoading\(state\)/.test(CODE_ONLY)
+    && /function markLoading\(state\)/.test(CODE_ONLY)
+    && /Date\.now\(\) - \(state\.at \|\| 0\) < LOADING_LOCK_MS/.test(CODE_ONLY)
+    && !/if \(boardState\.phase === 'loading'\) return/.test(CODE_ONLY),
+  '只看相位不看时刻，一次没回来的请求会让界面永远卡在「读取中…」')
+
 check('骨架轨道只读一次宿主计算值（否则读到的是自己被改过的形状）',
   /if \(saved && saved\.tracks > 0\) return saved\.tracks/.test(CODE_ONLY),
   '每次重读计算值等于读自己的回声，轨道数会越数越少')
+// 壳元素清单只覆盖空会话态是不够的：有正文之后宿主会换成另一套标题行与输入卡，
+// 「上下文 23% / 缓存命中 98%」那条状态行、面包屑、视图标签、宽度拖拽条都还在。
+// 这组断言钉住「正文态的壳也要清」，并且钉住三条**不能碰**的：
+// `_header` 是 darwin 唯一的窗口拖动区、`_overlayLayer` 承载全站弹窗、`_centerCol` 用来定位 root。
+const chromeBlock = (CODE_ONLY.match(/const CHROME_HIDE = \[([\s\S]*?)\n    \]/) || [])[1] || ''
+const chromeSelectors = [...chromeBlock.matchAll(/'\[class\*="(_[A-Za-z]+)"\]'/g)].map((m) => m[1])
+for (const suffix of ['_dock', '_titleCluster', '_headerUtilities', '_notice', '_widthHandle', '_tabs']) {
+  check(`正文态的壳也隐藏：${suffix}`, chromeSelectors.includes(suffix),
+    '空会话态与正文态是两套壳，只清前者会在有内容时露出来')
+}
+for (const suffix of ['_header', '_overlayLayer', '_centerCol']) {
+  check(`不许隐藏 ${suffix}`, !chromeSelectors.includes(suffix),
+    '_header 是窗口拖动区、_overlayLayer 承载全站弹窗、_centerCol 用来定位 root')
+}
+check('侧边栏只隐藏可见性，不退出网格流',
+  /'\[class\*="_sidebarCol"\]', 'visibility', 'hidden'/.test(chromeBlock),
+  '0.2.0 的 CSS 靠自动流，display:none 会让后面的列整体左移一格')
 // 写 style + MutationObserver(attributes) 的组合里，比较基准不能是读回值：
 // 浏览器会把 `minmax(0,1fr)` 规范化成 `minmax(0px, 1fr)`，字符串永不相等 → 判定不一致 →
 // 再写 → 再触发观察者 → 再写。2026-11-14 00:25 真机就是这样把 renderer 顶到 71% CPU、整页假死的。
@@ -294,13 +331,15 @@ check('写 style 前先归一化再比（不做裸字符串比较，否则规范
     && !/frame\.style\.gridTemplateColumns !== target/.test(CODE_ONLY),
   '裸比较 minmax(0,1fr) 与 minmax(0px, 1fr) 永远不相等，会写进死循环')
 check('dispose 会删掉 window.__DSH_BUTLER__', /function dispose\(\)[\s\S]{0,1200}delete window\.__DSH_BUTLER__/.test(SOURCE))
-// 两处 setTimeout 都是便签输入的 300ms debounce（时钟卡的便签模式 + 独立便签组件各一份），
-// 不是轮询。除了这两个，全文件不许再有定时器。
+// 三处 setTimeout：两处是便签输入的 300ms debounce（时钟卡的便签模式 + 独立便签组件各一份），
+// 一处是桥请求的 8 秒中止器（单次、在 finally 里 clearTimeout）。**都不是轮询**：
+// 定时轮询指的是「按固定周期反复触发」，这里三处都是「用户动作触发的单次延时」。
 const delays = [...SOURCE.matchAll(/setTimeout\(/g)]
-check('零定时轮询：setInterval 为 0，setTimeout 只有便签 300ms debounce',
-  !SOURCE.includes('setInterval') && delays.length === 2
-  && (SOURCE.match(/\}, 300\)/g) || []).length === 2,
-  `setTimeout=${delays.length} 处，均为 300ms debounce`)
+check('零定时轮询：setInterval 为 0，setTimeout 只有两处便签 debounce + 一处请求中止器',
+  !SOURCE.includes('setInterval') && delays.length === 3
+  && (SOURCE.match(/\}, 300\)/g) || []).length === 2
+  && /setTimeout\(\(\) => \{ controller\.abort\(\) \}, BRIDGE_TIMEOUT_MS\)/.test(SOURCE),
+  `setTimeout=${delays.length} 处：两处 300ms debounce + 一处 8s 请求中止器`)
 
 // ── 8.5 灯柱语音态：跟随官方语音插件，不再自己申请麦克风 ─────────────────
 //

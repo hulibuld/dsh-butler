@@ -2113,10 +2113,17 @@ window.__ModuleLoader__.load({
     // 还原时逐项写回，不删 className、不猜宿主本来是什么。
     const framePatches = new Map()
 
-    // 侧边栏与骨架：一个改 grid，另外两个直接不显示。
+    // 侧边栏与骨架：除骨架轨道外的元素直接不显示。
+    //
+    // 骨架轨道（`_frame` 的 gridTemplateColumns）**不在这里**，见 frameColumnsFor()：
+    // 宿主不同版本的轨道与定位方式不同，写死会把主内容整列压塌（真机事故）。
     const CHROME_HIDE = [
-      ['[class*="_frame"]', 'gridTemplateColumns', 'minmax(0,1fr) minmax(0,0px)'],
-      ['[class*="_sidebarCol"]', 'display', 'none'],
+      // 侧边栏**不能 `display:none`**。它一退出网格流，后面靠自动排布的子元素就整体左移
+      // 一格，主栏被挤进 0 宽的第一条轨道 —— 这正是「界面全空、只剩右下角按钮」的另一半原因
+      // （0.2.0 的 CSS 里 `.centerCol` / `.rightbarCol` 没有 grid-column，是自动流）。
+      // 它占的那条轨道由 frameColumnsFor() 归零，所以这里只要让它自己不可见即可，
+      // 位置与占位都还在，两种版本都不会错位。
+      ['[class*="_sidebarCol"]', 'visibility', 'hidden'],
       ['[class*="_handle"]', 'display', 'none'],
       // 首页标题「探索未至之境」+「预览版」角标：整组都不显示，只留 slot 里的鲸鱼。
       ['[class*="_titleGroup"]', 'display', 'none'],
@@ -2132,9 +2139,69 @@ window.__ModuleLoader__.load({
       ['[class*="_modes"]', 'display', 'none']
     ]
 
+    // 骨架的列定义必须**照着宿主的轨道数**写，不能自己定几条。
+    //
+    // 事故记录（2026-11-14，用户机器 0.2.2-rc.3）：这里原本写死
+    // `minmax(0,1fr) minmax(0,0px)` —— 两条轨道。而宿主的 AppFrame.tsx:295 是
+    // `${sidebar}px minmax(CENTER_MIN,1fr) minmax(0, rightbarMax)` —— **三条**：
+    // `.sidebarCol` 占 grid-column 1、`.centerCol` 占 2、`.rightbarCol` 占 3
+    // （AppFrame.module.css:60 / :69 / :265）。三轨容器被压成两轨后，第 3 个子元素
+    // 掉进隐式的第二行，而且该行高度是 `auto` —— 中栏（真正的对话区）被挤成 0 高，
+    // 整页只剩下跨列铺开的覆盖层残影。用户看到的就是「除了右下角几个按钮，界面全空，
+    // 还带半透明玻璃感」。
+    //
+    // 所以现在从宿主的计算值里数轨道数，只把首条（侧栏）归零、第二条（中栏）吃满、
+    // 其余归零。宿主以后加减轨道，这里自动跟上。
+    //
+    // 条数只在**第一次**读到（那时的计算值还是宿主自己的）；之后一直用记下的那个数。
+    // 不能每次都读计算值 —— 读过一次就已经被我们改成自己的形状了，再读只会读到自己的回声。
+    function frameTrackCount(frame) {
+      const saved = framePatches.get(frame)
+      if (saved && saved.tracks > 0) return saved.tracks
+      const computed = (getComputedStyle(frame).gridTemplateColumns || '').trim()
+      // 计算值是逐条轨道展开的，例如 "280px 1448px 0px"。拿不到就按三条（当前宿主的形状）兜底。
+      const parsed = computed && computed !== 'none' ? computed.split(/\s+/).filter(Boolean).length : 0
+      return Math.max(2, parsed || 3)
+    }
+
+    function frameColumnsFor(frame) {
+      const count = frameTrackCount(frame)
+      const tracks = ['0px', 'minmax(0,1fr)']
+      for (let index = 2; index < count; index += 1) tracks.push('0px')
+      return tracks.join(' ')
+    }
+
+    // 把一段 grid-template-columns 归一到可比较的形状。
+    // 浏览器读回来的值会被规范化：「minmax(0,1fr)」→「minmax(0px, 1fr)」、逗号后加空格。
+    // 直接字符串比较永远不相等 —— 那就是死循环的入口。
+    // 做法：去掉所有空白，再把 `0px` 记成 `0`。只差这两点，别的单位不碰。
+    function normalizeColumns(text) {
+      return String(text || '').replace(/\s+/g, '').replace(/0px/g, '0')
+    }
+
+    function applyFrameColumns(frame) {
+      if (!framePatches.has(frame)) {
+        framePatches.set(frame, {
+          prop: 'gridTemplateColumns',
+          value: frame.style.gridTemplateColumns || '',
+          tracks: frameTrackCount(frame)
+        })
+      }
+      const target = frameColumnsFor(frame)
+      // **不能拿读回值和目标值直接比**：浏览器会把 `minmax(0,1fr)` 规范化成
+      // `minmax(0px, 1fr)`，字符串永远不相等 → 每次都判定「不一致 → 再写一次」→
+      // 写 style 触发下面的 MutationObserver（attributes/style）→ 再进 applyChrome →
+      // 再写 —— 整页 71% CPU 卡死。真机踩到过（2026-11-14 00:25）。
+      // 归一后再比：既不会被规范化骗到死循环，也能发现宿主重渲染把我们的值抹掉（那时要补写）。
+      if (normalizeColumns(frame.style.gridTemplateColumns) === normalizeColumns(target)) return
+      frame.style.gridTemplateColumns = target
+    }
+
     function restoreChrome() {
       for (const [element, saved] of framePatches) {
-        const cssProp = saved.prop === 'gridTemplateColumns' ? 'grid-template-columns' : 'display'
+        // 属性名统一转成 CSS 写法（camelCase → kebab-case）：framePatches 里现在有
+        // gridTemplateColumns / display / visibility 三种，不能再按 prop 名二分。
+        const cssProp = saved.prop.replace(/[A-Z]/g, (ch) => '-' + ch.toLowerCase())
         if (saved.value === '') element.style.removeProperty(cssProp)
         else element.style[saved.prop] = saved.value
       }
@@ -2169,6 +2236,8 @@ window.__ModuleLoader__.load({
           if (element.style[prop] !== value) element.style[prop] = value
         }
       }
+      // 骨架轨道单独处理：条数由宿主当前的计算值决定，不能写死（见 frameColumnsFor）。
+      applyFrameColumns(frame)
       if (relayout !== false) scheduleLayout()
     }
 

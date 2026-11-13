@@ -271,6 +271,28 @@ check('思维档位照抄端点给的 id，不硬编码 light/balanced/deep',
 
 check('dispose 会停掉语音拾取', /function dispose\(\)[\s\S]{0,300}stopVoice\(\)/.test(SOURCE))
 check('dispose 会还原宿主骨架与文字', /function dispose\(\)[\s\S]{0,900}restoreChrome\(\)/.test(SOURCE))
+
+// 骨架轨道的条数必须跟着宿主走，不能写死 —— 这是真机事故的防回退钉子。
+// 2026-11-14：宿主 0.2.2-rc.3 的 AppFrame 是三条轨道（sidebarCol 占 1、centerCol 占 2、
+// rightbarCol 占 3），而我们当时写死两轨 `minmax(0,1fr) minmax(0,0px)`。三轨容器被压成
+// 两轨后，第 3 个子元素掉进隐式第二行（那行是 auto 高），中栏被挤成 0 高，整页只剩覆盖层
+// 残影 —— 用户看到的是「除了右下角几个按钮，界面全空」。
+check('骨架轨道不写死条数（按宿主计算值数出来）',
+  /function frameTrackCount\(frame\)/.test(CODE_ONLY)
+    && /getComputedStyle\(frame\)\.gridTemplateColumns/.test(CODE_ONLY)
+    && !/'minmax\(0,1fr\) minmax\(0,0px\)'/.test(CODE_ONLY),
+  '写死两轨会让三轨宿主的第 3 列掉进隐式第二行，中栏塌成 0 高')
+check('骨架轨道只读一次宿主计算值（否则读到的是自己被改过的形状）',
+  /if \(saved && saved\.tracks > 0\) return saved\.tracks/.test(CODE_ONLY),
+  '每次重读计算值等于读自己的回声，轨道数会越数越少')
+// 写 style + MutationObserver(attributes) 的组合里，比较基准不能是读回值：
+// 浏览器会把 `minmax(0,1fr)` 规范化成 `minmax(0px, 1fr)`，字符串永不相等 → 判定不一致 →
+// 再写 → 再触发观察者 → 再写。2026-11-14 00:25 真机就是这样把 renderer 顶到 71% CPU、整页假死的。
+check('写 style 前先归一化再比（不做裸字符串比较，否则规范化会骗出死循环）',
+  /function normalizeColumns\(/.test(CODE_ONLY)
+    && /normalizeColumns\(frame\.style\.gridTemplateColumns\) === normalizeColumns\(target\)/.test(CODE_ONLY)
+    && !/frame\.style\.gridTemplateColumns !== target/.test(CODE_ONLY),
+  '裸比较 minmax(0,1fr) 与 minmax(0px, 1fr) 永远不相等，会写进死循环')
 check('dispose 会删掉 window.__DSH_BUTLER__', /function dispose\(\)[\s\S]{0,1200}delete window\.__DSH_BUTLER__/.test(SOURCE))
 // 两处 setTimeout 都是便签输入的 300ms debounce（时钟卡的便签模式 + 独立便签组件各一份），
 // 不是轮询。除了这两个，全文件不许再有定时器。

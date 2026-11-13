@@ -183,14 +183,19 @@ node -e "import('dsh-butler').then(m=>console.log(Object.keys(m).sort().join(','
 
 | 选择器 | 藏掉的东西 |
 |---|---|
-| `_frame` → `gridTemplateColumns: minmax(0,1fr) minmax(0,0px)` | 三栏变两栏 |
-| `_sidebarCol` | 整个侧边栏 |
+| `_sidebarCol` → `visibility: hidden` | 整个侧边栏（**不能用 `display:none`**，见下） |
 | `_handle` | 侧边栏拖拽把手 |
 | `_titleGroup` | 「探索未至之境」标题组 |
 | `_previewBadge` | 「预览版」角标 |
 | `_heroWorkspaceRow` | 「默认工作区」与「标准模式」按钮行 |
 | `_headerBlank` | 空白会话顶部那条标题行 |
 | `_modes` | 输入框左下的权限切换器（默认已是完全权限） |
+
+**骨架的列由运行期算，不写死条数**：`applyFrameColumns()` 先用 `frameTrackCount()` 读一次宿主 `_frame` 的计算值数出轨道数（`0.2.2-rc.3` 是三条：侧栏 / 中栏 / 右栏），再生成「首轨 `0px`、次轨 `minmax(0,1fr)`、其余 `0px`」。写死两轨会让三轨宿主的第 3 列掉进隐式第二行（`auto` 高），中栏塌成 0 高 —— 真机上表现为「界面全空、只剩右下角按钮、还带半透明玻璃感」。
+
+**侧栏为什么只能 `visibility:hidden`**：`0.2.0` 的 CSS 里 `.centerCol` / `.rightbarCol` 没有 `grid-column`，靠自动流排布；`display:none` 会让侧栏退出网格流，后续子元素整体左移一格，主栏照样被挤进 0 宽的第一轨。`visibility:hidden` 仍占位，那条轨道由 `frameColumnsFor()` 归零，两种宿主版本都不会错位。
+
+**写 style 不能拿读回值裸比**：浏览器会把 `minmax(0,1fr)` 规范化成 `minmax(0px, 1fr)`，字符串永不相等 → 判定不一致 → 再写 → 触发 `MutationObserver(attributes)` → 再写。真机把 renderer 顶到 71% CPU、整页假死。比较前过 `normalizeColumns()`（去空白 + `0px`→`0`）。
 
 关掉插件（`dispose()`）时逐条按记下的 inline 原值还原，不靠删 className。宿主首屏的侧边栏与 hero 文字是分批挂载的，所以 `scheduleLayout()` 的 rAF 里还会再补一次 `applyChrome(false)`（不重排，避免 rAF 自激）。
 

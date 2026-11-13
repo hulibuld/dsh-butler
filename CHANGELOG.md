@@ -2,6 +2,26 @@
 
 版本号与 `package.json` 的 `version` 保持一致。
 
+### 骨架轨道按宿主数出来 + 修掉自己写出的死循环（2026-11-14，未发版）
+
+**症状（用户 0.2.2-rc.3）**：「主页进去什么都没了。就看见右下角的小组件标识。整个界面做成了半模糊玻璃效果……除了右下角的几个按键其他什么都不剩了。」用户只能自己去 `cordis.patch.yml` 加 `disabled: true` 把插件停掉。
+
+**根因一：轨道数写死**。`CHROME_HIDE` 里原本写 `['[class*="_frame"]','gridTemplateColumns','minmax(0,1fr) minmax(0,0px)']` —— **两条轨道**。而 0.2.2-rc.3 的 `AppFrame.tsx:295` 是 `${sidebar}px minmax(CENTER_MIN,1fr) minmax(0,rightbarMax)` —— **三条**，且 `.sidebarCol`/`.centerCol`/`.rightbarCol` 各自 `grid-column:1/2/3`（`AppFrame.module.css:60/:69/:265`）。三轨容器被压成两轨后，第 3 个子元素掉进隐式的第二行（该行 `auto` 高），中栏被挤成 0 高 —— 只剩跨列铺开的覆盖层残影，就是用户看到的「半透明玻璃、什么都没有」。
+
+**根因二：0.2.0 与 0.2.2 的骨架排布方式不同**。0.2.0 的 CSS 里 `.centerCol`/`.rightbarCol` **没有 `grid-column`**，靠自动流排布。所以即使轨道数对了，把 `_sidebarCol` 设成 `display:none` 也会让它退出流、后续子元素整体左移一格，主栏照样被挤进 0 宽的第一轨（真机实测 `centerCol [0,0,0,763]`、`rightbarCol [0,0,1200,763]`）。改成 `visibility:hidden` 后它仍占位，两种版本都不会错位。
+
+**根因三（我自己造的）**：`applyFrameColumns` 原本写 `if (frame.style.gridTemplateColumns !== target) frame.style.gridTemplateColumns = target`。浏览器把 `minmax(0,1fr)` 规范化成 `minmax(0px, 1fr)`，**读回值永远不等于写入值** → 每次都判定不一致 → 再写 → 写 style 触发 `MutationObserver(attributes:['style','class'])` → 再进 `applyChrome` → 再写。真机 renderer 顶到 **71.2% CPU**、整页假死，`browser_eval` 全部 15 秒超时。
+
+**改动**
+- 删掉 `CHROME_HIDE` 里的 `_frame` 那条；新增 `frameTrackCount(frame)`（从 `getComputedStyle(frame).gridTemplateColumns` 数轨道，只读一次并记进 `framePatches`，`Math.max(2, parsed || 3)` 兜底）、`frameColumnsFor(frame)`（首轨 `0px`、次轨 `minmax(0,1fr)`、其余 `0px`）、`applyFrameColumns(frame)`。
+- `_sidebarCol` 的隐藏方式 `display:none` → `visibility:hidden`。
+- 新增 `normalizeColumns(text)`（去空白 + `0px`→`0`），`applyFrameColumns` 只在**归一化后不相等**时才写 —— 既不会被浏览器规范化骗成死循环，也能发现宿主重渲染把我们的值抹掉（那时要补写）。
+- `restoreChrome()` 的属性名映射从二分改成通用 camelCase→kebab-case（现在有 `gridTemplateColumns`/`display`/`visibility` 三种）。
+
+**测试**：`suite-client-widgets` 54 → **57**（新增 3 条：轨道数按宿主计算值数出来、轨道数只读一次、写 style 前先归一化再比；三条都做过「改回旧写法必红」的牙齿演示）；`verify-layout-avoid` **22/22**；`smoke` **591/591**；`acceptance` **18/18**；`check:all` **76 文件**。
+
+**真机复验（0.2.0-rc.2 的 rescue 宿主，1280×763）**：`computed = 0px 1200px 0px`、`centerCol` 宽 **1200**（= 视口宽）、`rightbarCol` 宽 0、`sidebarCol` `visibility:hidden` 宽 1、三卡 + 齿轮 + 四按钮 + 鲸鱼齐全、拖拽可用、新建会话后「探索未至之境 / 预览版 / 默认工作区 / 标准模式」全部仍为 `none`、renderer CPU 稳定在 3% 左右。
+
 ### 拆掉「管家界面」总闸 + 布局版本 3 → 4（2026-11-13，未发版）
 
 **症状**：桌面端重启后界面完全没有 butler 痕迹（无卡片、无齿轮、无鲸鱼），而临时 profile 里一切正常。

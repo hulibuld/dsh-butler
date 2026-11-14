@@ -208,7 +208,7 @@ export function describeTask(task, context) {
     `阶段：${task.stage}（${task.kind}）`,
     `产物：${task.artifact || '（无固定产物）'}`,
     `验收：${task.acceptance || '（见阶段表）'}`,
-    `写面：由成员契约约束，见 docs/架构.md §3`,
+    `写面：由成员契约约束，见 docs/交接.md §11`,
     ...extra,
   ].join('\n')
 }

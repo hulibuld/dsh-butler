@@ -2,7 +2,7 @@
  * 写面提示 —— 任务书 §五 / §七：「write_scope 只提示不拦截，判定以 AgentTeams 为准」。
  *
  * 这里和 `src/members.js` 的 `assertWriteScopesDisjoint` 是**两种不同语义**，故意分开命名
- * （docs/架构.md 缺口 G-10）：
+ * （docs/交接.md §17 缺口 G-10）：
  *   - `assertWriteScopesDisjoint`：队内编制互斥，重叠即 **拦**（E_WRITE_SCOPE_OVERLAP），
  *     属于编排质量门，只在派活前用。
  *   - `hintWriteScope`：对外工单的写面重叠，**永远返回 ok:true**，只把重叠点挑出来当提示，

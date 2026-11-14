@@ -2,7 +2,7 @@
  * 宿主桥的 HTTP 原语 —— guard / JSON 读写 / 来源校验。
  *
  * 逐条照 `dsh-free-search/lib/index.js` 的同名实现（1265–1345、1605），
- * 语义与字符串一字不改，理由见 `docs/契约-客户端桥-2026-11-11.md` §2：
+ * 语义与字符串一字不改，理由见 `docs/交接.md` §10：
  *   1. 先来源再方法 —— 顺序反过来，外部来源能用 405 探测端点存在；
  *   2. loopback 的 Host 必须配 loopback 的 remoteAddress，不看 trust 列表；
  *   3. 本插件 `bridgeTrust` 恒为 `{ hosts: [], publicHost: '' }`（只收本机访问）。

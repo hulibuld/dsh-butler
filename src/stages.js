@@ -29,7 +29,7 @@ export const REPAIR_LOG_PATH = 'docs/修复记录.md'
 export const STAGE_ARTIFACTS = Object.freeze([
   { stage: 'T1', file: 'docs/对标-github.md', owner: 'recon-github', acceptance: '每条候选给出 borrow / skip / differ，未取到的字段标注未取到并附报错原文' },
   { stage: 'T2', file: 'docs/对标-npm.md', owner: 'recon-npm', acceptance: '给出取证方式，待复核项不当作结论' },
-  { stage: 'T3', file: 'docs/架构.md', owner: 'architect', acceptance: '每条命令有注册位置与参数说明，骨架里无可运行实现' },
+  { stage: 'T3', file: 'docs/交接.md', owner: 'architect', acceptance: '每条命令有注册位置与参数说明，骨架里无可运行实现' },
   { stage: 'T4', file: 'plugins/dsh-butler/src/services', owner: 'maker-core', acceptance: 'node --check 通过且冒烟测试通过' },
   { stage: 'T5', file: 'plugins/dsh-butler/src/commands', owner: 'maker-shell', acceptance: '命令可注册、帮助文本能读懂每条链' },
   { stage: 'T6', file: 'docs/审查/T6-契约.md', owner: 'contract-reviewer', acceptance: 'verdict=pass 或 needs_revision + findings' },

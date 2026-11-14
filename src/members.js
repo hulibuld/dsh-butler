@@ -37,8 +37,8 @@ export const TEMPLATES = Object.freeze({
     {
       name: 'architect',
       role: '插件架构设计',
-      writeScope: ['docs/架构.md'],
-      deliverables: ['docs/架构.md', '两个插件的骨架文件'],
+      writeScope: ['docs/交接.md'],
+      deliverables: ['docs/交接.md', '两个插件的骨架文件'],
       acceptance: ['每条命令有注册位置与参数说明', '骨架里不留可运行实现'],
     },
     {
@@ -95,7 +95,7 @@ export const TEMPLATES = Object.freeze({
     {
       name: 'architect',
       role: '架构设计',
-      writeScope: ['docs/架构.md'],
+      writeScope: ['docs/交接.md'],
       deliverables: ['架构文档与骨架'],
       acceptance: ['骨架不含可运行实现'],
     },
@@ -132,8 +132,8 @@ export const TEMPLATES = Object.freeze({
     {
       name: 'architect',
       role: '插件架构设计',
-      writeScope: ['docs/架构.md'],
-      deliverables: ['docs/架构.md'],
+      writeScope: ['docs/交接.md'],
+      deliverables: ['docs/交接.md'],
       acceptance: ['实现者照着写不用再问'],
     },
     {

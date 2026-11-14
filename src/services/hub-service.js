@@ -1,5 +1,5 @@
 /**
- * 链执行器（docs/架构.md §2 / §6.3）。
+ * 链执行器（docs/交接.md §11 / §12）。
  *
  * 只做编排：按路由结果决定「出草稿」还是「派活」。
  * 不判定路由（在 router.js），不做落盘（那是 work-order-store 的事），不拼 shell。
@@ -10,7 +10,7 @@ import { CODES, fail } from '../lib/errors.js'
 import { ROUTES } from './router.js'
 
 /**
- * 取 pluginTeam 服务。缺失时返回结构化错误，绝不抛异常（docs/架构.md §2 硬性）。
+ * 取 pluginTeam 服务。缺失时返回结构化错误，绝不抛异常（docs/交接.md §11 硬性）。
  *
  * 认三种形态：宿主 ctx.get('pluginTeam')、ctx.pluginTeam、以及调用方直接传进来的 service。
  *

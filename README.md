@@ -96,7 +96,7 @@ node -e "import('dsh-butler').then(m=>console.log(Object.keys(m).sort().join(','
 ## 确认卡长什么样（只有三样）
 
 ```text
-样例：docs/交接-给下一个会话.md#L52（现成文件的一行，不是现做的例子）
+样例：plugins/dsh-butler/docs/小组件接入.md#L9（现成文件的一行，不是现做的例子）
 
 不做的事：
   1. 不装依赖
@@ -215,7 +215,7 @@ node -e "import('dsh-butler').then(m=>console.log(Object.keys(m).sort().join(','
 window.__DSH_BUTLER__.registerWidget({ id, name, size: { w, h }, render(container), destroy? })
 ```
 
-`window.__DSH_BUTLER__` 七键：`version` / `registerWidget` / `listWidgets` / `addWidget` / `removeWidget` / `unregisterWidget` / `snapshot`。`registerWidget` 对非对象、缺 id、`render` 非函数、重复 id 一律返回 `false`、不抛；`render(container)` 收到真实 DOM 容器，抛错只让那一格显示「小组件渲染失败」，不影响别的组件。第三方实例存档 `type: 'external'`、key 前缀 `ext-`。完整约定见 `docs/小组件接入.md`。
+`window.__DSH_BUTLER__` 七键：`version` / `registerWidget` / `listWidgets` / `addWidget` / `removeWidget` / `unregisterWidget` / `snapshot`。`registerWidget` 对非对象、缺 id、`render` 非函数、重复 id 一律返回 `false`、不抛；`render(container)` 收到真实 DOM 容器，抛错只让那一格显示「小组件渲染失败」，不影响别的组件。第三方实例存档 `type: 'external'`、key 前缀 `ext-`。完整约定见 `docs/小组件接入.md`，设计取舍见 `docs/交接.md` §3。
 
 ### 拿不到数据时
 
@@ -258,7 +258,7 @@ window.__DSH_BUTLER__.registerWidget({ id, name, size: { w, h }, render(containe
 
 ### 视觉 token（Japlos 截图深色）
 
-照 `docs/契约-客户端桥-2026-11-11.md` §5 做。硬约束：抬升不用 `box-shadow` / `backdrop-filter`，分隔只用 1px 细线；圆角只用 `5 / 6 / 7 / 8 / 9 / 12`；字号只用 `11 / 12 / 13 / 15 / 20`（实际落点 `11/12/13/20`，`15` 只声明未用）；动效只有 `background .15s`，另有一条 `prefers-reduced-motion` 全关。
+照 `docs/交接.md` §19 与 §20 做。硬约束：抬升不用 `box-shadow` / `backdrop-filter`，分隔只用 1px 细线；圆角只用 `5 / 6 / 7 / 8 / 9 / 12`；字号只用 `11 / 12 / 13 / 15 / 20`（实际落点 `11/12/13/20`，`15` 只声明未用）；动效只有 `background .15s`，另有一条 `prefers-reduced-motion` 全关。
 
 颜色全部写成 `var(--dsh-*, <兜底值>)`。这里有个坑：**宿主从不定义 `--dsh-*`**，只写 `var()` 会恒取兜底、根本不跟主题。所以 `.dbutler-root` 里补了一层映射声明，把 `--dsh-*` 接到宿主真实的 `--dsw-alias-*` / `--dsw-radius-*`。九色里七色跟随宿主；不跟的两档各有理由：按钮底 `#406e75`（宿主没有「深强调填充底」这个语义 token，硬映射会让按钮在深色主题下变亮蓝、与青色前景打架）、focus 环 `#ad7200`（宿主 `--dsw-focus-ring-color` 实测是 `transparent`，映射过去等于没有焦点环）。四条取舍在契约 §5.3 逐条写明。
 
@@ -308,12 +308,8 @@ index.js                 # 兼容入口，re-export ./src/index.js
 cordis.patch.yml         # 只 insert dsh-butler:root
 LICENSE / CHANGELOG.md   # 许可与版本记录
 DECISIONS.md             # 合并期的取舍记录（唯一真源写在这里）
-docs/架构.md             # 架构与逐文件判定
-docs/能力对齐.md          # Butler 三项能力设计（会话创建 / 同权 / 动态选择 + 插件安装）
-docs/参考-superagent-与-butler-调研.md  # 外部参考调研（候选级证据，未抓正文）
-docs/证据-宿主能力-2026-11-09.md      # 宿主能力只读取证：usage/延迟/备份/UI slot 的真实形状（第 9 节记侧边栏阻塞）
-docs/证据-成熟插件借鉴-2026-11-09.md  # 市面成熟实现调研（六方向；只记证据，不代表已实现）
-docs/交付报告.md          # 本轮交付的实测证据与已知限制
+docs/交接.md              # 唯一一份交接文档：架构、契约、视觉取值、逆向取证、事故复盘（34 节）
+docs/小组件接入.md        # 第三方 registerWidget 的接口约定（会被写进给用户的首次使用说明）
 src/index.js             # 装配：name / inject / apply（落盘根派生、扫描、反序回收）
 src/config.js            # 配置默认值与校验（两包并集）
 ```
@@ -401,12 +397,12 @@ examples/minimal.mjs               # 不装宿主的最小示例
 2. **`inject` 收空**：单包之后 `pluginTeam` 是包内服务，「另一个插件没装」这个状态不存在；原 `E_CHAIN_NOT_INSTALLED` 只保留给「服务没注册上」这种装配 bug。
 3. **落盘根 `$DSH_HOME/butler/work_orders`**：任务书第 62 行原文，原实现写的 `dev-hub` 是双包命名带出来的偏差。
 4. **`files` 不含 `examples/` 与 `tests/`**：包保持干净；npm 用户走导出面自检，克隆用户才跑 smoke/example。
-5. **写 `dsh.client`，双入口**（2026-11-11 改）：原先「本包没有 client 侧 UI」的结论已不成立。现在 `main` 指 `index.js`（宿主侧），`dsh.client` 指 `client.js`（浏览器侧），两边共用一个包、一套 `--dsh-*` token 表。改动理由与端点契约见 `docs/契约-客户端桥-2026-11-11.md`。
+5. **写 `dsh.client`，双入口**（2026-11-11 改）：原先「本包没有 client 侧 UI」的结论已不成立。现在 `main` 指 `index.js`（宿主侧），`dsh.client` 指 `client.js`（浏览器侧），两边共用一个包、一套 `--dsh-*` token 表。改动理由与端点契约见 `docs/交接.md` §8～§10。
 6. **配置不用 schemastery**：宿主 `Config` 导出形状未取证，先用不依赖第三方包的普通校验。
 
 ## 未取证
 
-- **已真机装进 desktop profile**（2026-11-12）：`dependencies` 加 `link:`、`pnpm install` 后 `dsh.profile.bundles` 39 项含 `dsh-butler`。桌面端进程不继承 `process.env.DSH_HOME`，所以 `~/.dsh/profiles/desktop/cordis.patch.yml` 里给它配了 `config.workOrderRoot`——不带这个键时会以 `E_DSH_HOME_MISSING` 中止装配（`docs/架构.md` G-2 的有意设计，不静默退化成纯内存）。
+- **已真机装进 desktop profile**（2026-11-12）：`dependencies` 加 `link:`、`pnpm install` 后 `dsh.profile.bundles` 39 项含 `dsh-butler`。桌面端进程不继承 `process.env.DSH_HOME`，所以 `~/.dsh/profiles/desktop/cordis.patch.yml` 里给它配了 `config.workOrderRoot`——不带这个键时会以 `E_DSH_HOME_MISSING` 中止装配（`docs/交接.md` §17 缺口 G-2 的有意设计，不静默退化成纯内存）。
 - `$DSH_HOME` 的实际值只在本机取证过（取值形如 `<用户主目录>/.dsh`，本文不写具体路径）；派生逻辑不依赖这个具体值。
 - 锁是文件级互斥（`open(path,'wx')`），不是跨主机的分布式锁：同一台机器上多进程安全，多机共享一个目录不安全。
 - **客户端界面在真宿主里逐项验过**（2026-11-13，临时 profile `rescue`，端口 18491，视口 1280×813）：三种小组件全部渲染、× 关掉后刷新仍关着、时钟三款式切换并跨重载持久化、拖拽与缩放落盘、侧边栏与空白会话文案八条常驻隐藏（各元素 `display:none` 实测）、左下齿轮面板四段全渲染（渠道 4 项 / 灯柱开关 / 五组件开关 / 重置与清空）、`/settings` 写盘真落 `settings.json`、第三方 `registerWidget` 最小示例跑通、封板键真鼠标点下去播报「已复制到剪贴板」。**只验过 1280×813 一种视口**；1080p、窄窗口、长工单列表滚动没测。

@@ -2,7 +2,7 @@
  * dsh-butler — 管家界面（浏览器半边）。
  *
  * 四张卡片，全部数据走宿主桥 `/api/dsh-butler/*`（契约见
- * `docs/契约-客户端桥-2026-11-11.md`）：
+ * `docs/交接.md` §9）：
  *
  *   1. 工单看板   POST /board      → attentionBudget / workOrders / degradedListing
  *   2. 模型路由   POST /policy     → decision（谁判断 / 谁执行）/ rules / inputs

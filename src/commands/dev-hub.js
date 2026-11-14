@@ -3,7 +3,7 @@
  *
  * 只做：参数归一 → 调 router 判定 → 调 hub-service 执行。
  * 不写路由表（在 services/router.js），不拼 shell，不直接读写磁盘。
- * 参数定义见 docs/架构.md §6.3。
+ * 参数定义见 docs/交接.md §11。
  */
 
 import { CODES, fail } from '../lib/errors.js'

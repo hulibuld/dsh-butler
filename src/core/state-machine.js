@@ -2,7 +2,7 @@
  * 工单状态机 —— 任务书 §六（第 54–62 行）的唯一真源。
  *
  * 三件事写死在这里，别处不许再写一份：
- *   1. `TRANSITIONS`：谁能走到谁。新增迁移必须同步任务书与 docs/架构.md 附录 B。
+ *   1. `TRANSITIONS`：谁能走到谁。新增迁移必须同步任务书与 docs/交接.md §12 的迁移表。
  *   2. `PROMOTERS`：每条边**只归谁推**（用户 / Butler / 执行体 / 启动扫描 / 自动归档）。
  *      身份由工具入口决定，不接受入参自报。
  *   3. `TIME_THRESHOLDS`：三个惰性阈值。本包零定时器——判定点只有两处：
@@ -66,7 +66,7 @@ export const STATUS_LABELS = Object.freeze({
  * E_PROMOTER_NOT_ALLOWED，而不是「只把 by 写进 history 就算了」。
  *
  * 身份取值固定五个：user / butler / executor / butler:scan / auto-archive。
- * 新增身份先改这里，并在 docs/架构.md 附录 B 补一行。
+ * 新增身份先改这里，并在 docs/交接.md §12 的迁移表补一行。
  */
 export const PROMOTERS = Object.freeze({
   // 主链五条（任务书 §六 逐字）

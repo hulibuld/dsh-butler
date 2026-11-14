@@ -2,6 +2,18 @@
 
 版本号与 `package.json` 的 `version` 保持一致。
 
+### 文档统合成一份（2026-11-14，未发版）
+
+`docs/` 从 29 份压到 2 份：`docs/交接.md`（3835 行 / 34 节，唯一一份交接与取证记录）与 `docs/小组件接入.md`（第三方接口约定，会被写进给用户的首次使用说明）。删掉的 27 份是历轮交接（09/11/13/14）、交付报告、五份审计、四份计划书、两份证据、三份 Japlos 报告、契约、架构、能力对齐、管家能力清单、设计规范、视觉规范、superagent 对齐与调研。
+
+统合不是拼接：历轮交接里已作废的结论一律写成 `~~旧~~ → 现状`；证据保留等级标注（`[官方]` / `[本机]` / `[实测]` / `[二手]` / `[推断]` / `[估]`），推断不写成实测；四款时钟、画廊、面板这些**已落地**的内容与「规范提案但没落地」的内容分开写，避免后来的人照着提案去「补」一个被断言挡回去的设计。
+
+代码里 17 处指向旧文档的注释同步改指 `docs/交接.md` 的对应节（`client.js:5`、`index.js:2`、`src/core/state-machine.js:5,69`、`src/core/write-scope.js:5`、`src/core/guide.js:161`、`src/host/task-request.js:211`、`src/web/http.js:5`、`src/model/policy.js:4`、`src/commands/dev-hub.js:6`、`src/services/{hub-service,router,host-probe,dashboard}.js`、`src/session/launcher.js:2`、`src/members.js` 五处、`src/stages.js:32`）。`README.md` 的文档清单与四处引用同步。
+
+删除前整包备份在 `/tmp/butler-docs-backup-20261114.tar.gz`（30 个条目 / 400 kB）。
+
+基线不变：`check:all` 76 文件、`smoke` 650/650、`acceptance` 18/18、`verify:layout` 22/22、`verify-real-context` 13/13、`suite-client-widgets` 110/110、`suite-bridge` 152/152、`suite-guide` 31/31。
+
 ### 四款时钟重做 + 画廊与设置面板按原型落地 + 三处真机布局缺陷（2026-11-14，未发版）
 
 **一、四款时钟全部重做**（按 `/tmp/clock-proto/` 里先跑通的 HTML 原型移植）。指针款改成真表盘：超椭圆盘面（45 点采样 `squirclePath`）、60 根刻度（整点 47.2→43.8 宽 1.4，分钟 47.9→46.4 宽 .62）、三针（时针 2.6 / 分针 1.55 / 秒针 .72 走强调色），秒针用 `getMilliseconds()` 连续扫动。数字款 `HH:MM` 用 `33.5cqmin / 650 / -.04em`，冒号压到 `.42`，小秒跟在基线右侧。电子款是真七段多边形（`segGeom` 现算，笔画 .152、端缩 .15、宽高比 1.72），每格另叠一套 `opacity:.075` 的熄灭段。便签款铺满 textarea、顶部留 15cqmin 让开款式切换钮。四款共用 `.dbw-face` 骨架、只用 `cqmin/cqw`，240×190 与 360×256 同一套数。

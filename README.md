@@ -60,7 +60,7 @@ pnpm add ./plugins/dsh-butler
 
 ## 装完怎么确认能用
 
-克隆仓库的用户：`cd plugins/dsh-butler && npm run smoke`，最后一行会打印汇总条数。分段固定为十套套件加两段自检：`suite-hub` / `suite-team` / `suite-t41` / `suite-wechat` / `suite-repair2` / `suite-bridge` / `suite-client-widgets` / `suite-guide` / `suite-workspace-guide` / `suite-speech` / `suite-router` 十一套 + 契约接缝自检 + 接线自检；**具体条数随改动增减，本文不写死**——以当次输出为准（本轮收口复跑是 959/959）。另有 `npm run check:all` 逐文件语法检查。
+克隆仓库的用户：`cd plugins/dsh-butler && npm run smoke`，最后一行会打印汇总条数。分段固定为十二套套件加两段自检：`suite-hub` / `suite-team` / `suite-t41` / `suite-wechat` / `suite-repair2` / `suite-bridge` / `suite-client-widgets` / `suite-guide` / `suite-workspace-guide` / `suite-speech` / `suite-router` / `suite-boot-inject` 十二套 + 契约接缝自检 + 接线自检；**具体条数随改动增减，本文不写死**——以当次输出为准（本轮收口复跑是 987/987）。另有 `npm run check:all` 逐文件语法检查。
 
 npm 安装的用户（不依赖 examples/ 与 tests/，只打导出面）：
 
@@ -150,13 +150,32 @@ node -e "import('dsh-butler').then(m=>console.log(Object.keys(m).sort().join(','
 
 ## 界面：五种小组件 + 灯柱 + 侧栏入口（`client.js`）
 
-2026-11-11 起本包是**双入口**：宿主侧一套命令 / 工具 / 服务（`src/`），浏览器侧一个客户端界面（`client.js`）。`package.json` 的 `dsh.client.inject` 声明五项依赖：`@deepseek-ai/dsh-client-ui-renderer`（渲染器）、`@deepseek-ai/dsh-client-ui-slots`（挂槽）、`@deepseek-ai/dsh-client-ui-workspace`（工作区切换，侧栏入口要用）、`@deepseek-ai/dsh-client-ui-layout`（`layout` 服务，第一次挂载时收起一次侧栏要用）、`@deepseek-ai/dsh-api-workspace-controller`（`workspaces` 服务，建 Butler 工作区要用）；`platform` 是 `web`。宿主据此把 `client.js` 当 client 插件加载，`exports["./client"]` 指向同一文件。
+2026-11-11 起本包是**双入口**：宿主侧一套命令 / 工具 / 服务（`src/`），浏览器侧一个客户端界面（`client.js`）。`package.json` 的 `dsh.client.inject` **只剩一项**：`@deepseek-ai/dsh-client-ui-slots`（挂槽）；`platform` 是 `web`。宿主据此把 `client.js` 当 client 插件加载，`exports["./client"]` 指向同一文件。
 
-`client.js` 与 `dsh-widget-shell` 同形：`window.__ModuleLoader__.load({ id: 'dsh-butler', factory })`。工厂 `factory(require)` 三态兼容（老 loader 传 `require` 函数、新 runner 直接传 `React` 本体、`verify-layout-avoid.mjs` 完全无参调用），返回 `{ apply, dispose, inject: ['slots', 'uiWorkspace', 'workspaces', 'layout'], placeCard, loadState, statusTone }` 六键——`placeCard` / `loadState` / `statusTone` 是布局验证脚本的入口，不许删。样式是单个 `<style id="dsh-butler-style">`，类名一律 `dbutler-` / `dbw-` 前缀；小组件位置 / 尺寸 / 开合 / 款式存 `localStorage` 的 `dsh.butler.client.v1`，便签另存 `dsh.butler.notes.v1`。
+原先这里声明五项（另含 `ui-renderer` / `ui-workspace` / `ui-layout` / `api-workspace-controller`），已收敛到一项 —— **两处 inject 是两套东西，别混**：`package.json` 的 `dsh.client.inject` 只是「这些包要在我之前到达」的加载顺序提示（写了不存在的包名宿主静默跳过，不报错）；`client.js` 工厂返回的 `exports.inject` 才是 cordis 的服务依赖，硬要求。收敛的动因见下一节。
+
+`client.js` 与 `dsh-widget-shell` 同形：`window.__ModuleLoader__.load({ id: 'dsh-butler', factory })`。工厂 `factory(require)` 三态兼容（老 loader 传 `require` 函数、新 runner 直接传 `React` 本体、`verify-layout-avoid.mjs` 完全无参调用），返回 `{ apply, dispose, inject: ['slots'], placeCard, loadState, statusTone }` 六键——`placeCard` / `loadState` / `statusTone` 是布局验证脚本的入口，不许删。样式是单个 `<style id="dsh-butler-style">`，类名一律 `dbutler-` / `dbw-` 前缀；小组件位置 / 尺寸 / 开合 / 款式存 `localStorage` 的 `dsh.butler.client.v1`，便签另存 `dsh.butler.notes.v1`。
 
 界面挂五个宿主 slot：`shell.overlay`（id `dsh-butler-overlay`，order 100）放小组件层，`conversation.hero.brand.mark`（id `dsh-butler-whale`，order 100）放像素鲸鱼（146px，3.6s 呼吸动效）。另有三个 React 挂件：`conversation.input.right`（id `dsh-butler-seal`，order 60，封板键）、`settings.section`（id `dsh-butler-settings`，order 140，管家界面设置页）、`sidebar.footer.action`（id `dsh-butler-entry`，order 200，label `Butler`，宽栏带文字、收起只留图标）。五个挂槽都包了 guard，一个挂不上只 `console.warn`，不连累插件。
 
 界面底板只剩一样常驻东西：**底部灯柱细条**（`.dbutler-strip`，设置页里可关，默认开着）。早先的右下快捷按钮行（`.dbutler-tools`，刷新 / 麦克风 / 重置布局 / 清空便签四颗）、左下齿轮（`.dbutler-gear`）与「＋ 小组件」画廊（`.dbutler-gallery`）已整套删除：这些能力全部并进宿主原生设置页的「管家界面」一节（见下），界面上不再有第二套设置入口。
+
+### 启动：inject 只留 `slots`，apply 分段降级，信标自证（2026-11-16）
+
+这一节记的是「插件到底有没有跑起来」这件事本身 —— 之前它是不可观测的。
+
+**A. cordis `inject` 从四个服务收敛到一个。** 工厂返回的 `inject` 原来是 `['slots', 'uiWorkspace', 'workspaces', 'layout']`。cordis 的 `inject` 是硬依赖：写进去的服务只要有一个没被 `provide`，fiber 就停在「等待激活」，`apply` **一次都不会执行** —— 宿主里看到的是 `client-modules/<id> is waiting` 加一个空的插槽列表，界面上什么都不缺、也什么都不出现。`workspaces` 在宿主侧根本没有（`@deepseek-ai/dsh-api-workspace-controller` 的 `workspaces` 服务不是每个宿主都有），于是整段界面被这一条声明挡死。现在 `inject: ['slots']`，只留真正必需的那一个；另外三个改用到的时候才 `serviceOf(name)` 懒取（`reflect.get` → 直接属性 → `null`），取不到就走降级路径，不抛：
+
+| 少了的服务 | 降级后 |
+|---|---|
+| `layout` | 启动时不收侧栏（`console.warn` 一次就返回），排版改读 `[class*="_centerCol"]` 的矩形 |
+| `uiWorkspace` / `workspaces` | 入口按钮 `data-blocked` + `title` 写明缺哪个服务；`enterButler()` 由 `throw` 改 `warn` + `return null`，调用点先判空再播报，**不误报成功** |
+
+**B. `apply` 分段降级：画一点，胜过全有或全无。** 整个 `apply` 体按「⓪ 注册槽位 → ① 骨架（注入样式 / 建根 / 渲染 / 排版）→ ② 数据刷新（看板 / 策略 / 审计 / 语音 / 可见项）→ ③ 事件（`connectEvents` / `visibilitychange` / `keydown` / `resize` / `MutationObserver`）→ ④ 侧栏收起与小组件 API」分五段，每段过一遍内联的 `step(what, run)`：同步异常就地 `catch`，异步段（`refresh*` 都是 async）另接 `.catch()` —— 不接就是 unhandled rejection，在宿主控制台里看着像本插件崩了。任一段失败只 `console.warn('[dsh-butler] …失败：…')`，**已渲染的东西不回滚**。整段外面还有一层兜底 `catch`（`apply 中断`），专收漏网的异常。
+
+**C. 启动信标：把「我到了」写进磁盘。** 真机上拿不到浏览器 console（launch token 只在内存、没开 remote-debugging、屏幕还锁着），于是 `apply` 一旦跑到槽注册之后就往 `POST /api/dsh-butler/beacon` 发一条 `{ phase: 'applied', pluginVersion, hasBootRow: true, slots: { registered } }`；兜底 `catch` 发 `{ phase: 'apply-error', error, stack }`（各截 2000 字）。发不出去就闷掉 —— 连 `new URL()` 都包在 `try` 里，信标**绝不允许影响渲染**。桥把它追加进 `<DSH_HOME>/butler/diag/beacon.jsonl`（与 `work_orders/` 同级派生，按 1 MiB 滚动，**超过 7 天也不删**）。四个 phase 与白名单见 `src/core/beacon.js`。
+
+**D. 一条命令取证（`scripts/verify/verify-client-boot.mjs`）。** 读那份 JSONL，把「没跑 / 跑了 / 跑挂了」判成一个退出码：`0` 最近 15 分钟内有 `applied`、`1` 有上报但始终没到 `applied`（`apply-error` 打 error 与 stack 前 500 字）、`2` 只有更早的历史信标、`77` 跳过（信标文件不存在或包导不进来）。用法、路径派生（`core/beacon.js` 的 `beaconFile()`，与写的那一侧同一个函数）、坏行跳过、以及**两条边界**（`applied` 只证到槽注册为止；`~/.dsh/dsh-console-client-slots.log` 不能当判据）见本文「验证」章里那一节。
 
 ### 五种小组件
 
@@ -370,7 +389,7 @@ window.__DSH_BUTLER__.registerWidget({ id, name, size: { w, h }, render(containe
 2. 方法不对 → `405`，body 是 `method not allowed: <方法>`。因为 403 在前，`cross-site + GET` 拿到的是 **403 而不是 405**。
 3. 体不对 → `400`：坏 JSON 与超过 64 KiB 共用 `malformed JSON body`；顶层不是对象用 `body must be a JSON object`。
 
-`/events` 是唯一允许 GET 的例外。帧里**不带业务数据**，只说「哪张卡变了」，数据永远由客户端另发 POST 去取——单一数据源，不出现「帧里一份、拉取又一份」。
+`/events` 是唯一允许 GET 的例外。另有一条**旁路端点** `/beacon`（`POST`）：客户端 `apply` 跑到槽注册之后发一条自证信标，桥追加进 `<DSH_HOME>/butler/diag/beacon.jsonl`。它不读 store、不派生看板字段，也**没有**进 `createBridgeRoutes` 那张被断言钉着顺序与条数的表，而是和 `/advance` 一样在 `src/web/index.js` 里单独 push —— 它是诊断旁路，不是数据端点。取证用 `node scripts/verify/verify-client-boot.mjs`（见上文「启动」一节）。帧里**不带业务数据**，只说「哪张卡变了」，数据永远由客户端另发 POST 去取——单一数据源，不出现「帧里一份、拉取又一份」。
 
 装配有一条硬规矩：`webServer` **不能写进顶层 `inject`**。cordis 4.0.4 / 4.0.5 的 `Inject.resolve` 没有 optional 语义，写进去会让没有 web 宿主的场景（命令行、测试夹具）**整个插件不装配**。正确写法是 `host.inject(['webServer'], (sctx) => { sctx.effect(...) })` 子 fiber；桥挂不上只 `logger.warn`，命令 / 工具 / 服务照旧。卸载时先摘路由再 `channel.dispose()`，后者对每条存活连接 `res.destroy()`（不是 `end()`）。
 
@@ -407,9 +426,9 @@ pnpm remove dsh-butler
 仅克隆仓库内可用（`tests/`、`examples/`、`scripts/` 都不在 `files` 白名单里）：
 
 ```bash
-npm run check:all   # 语法检查：index.js + src / examples / tests / scripts 下每个 .js/.mjs（当前 81 个文件；不含根 client.js，它由 verify:layout 与 npm run check 覆盖）
+npm run check:all   # 语法检查：index.js + src / examples / tests / scripts 下每个 .js/.mjs（当前 88 个文件；不含根 client.js，它由 verify:layout 与 npm run check 覆盖）
 npm run check       # 只查两个入口（index.js、src/index.js），装完快速自检用
-npm run smoke       # 合并冒烟：hub / team / t41 / wechat / repair2 / bridge / client-widgets / guide / workspace-guide / speech / router 十一套 + 契约接缝自检 + 接线自检，条数以当次输出为准（当前 959）
+npm run smoke       # 合并冒烟：hub / team / t41 / wechat / repair2 / bridge / client-widgets / guide / workspace-guide / speech / router / boot-inject 十二套 + 契约接缝自检 + 接线自检，条数以当次输出为准（当前 987；BASELINE 同步抬到 987，删测试会立刻红）
 npm run acceptance  # 四层验收脚本（交付层 / 结构层 / 可复算层 / 行为层，共 18 项）
 npm run verify:layout  # 只跑布局避让纯函数（22 条），改 client.js 布局后可单独快跑
 npm run example     # 不装宿主的最小示例
@@ -419,9 +438,30 @@ npm run example     # 不装宿主的最小示例
 
 2026-11-15 第 9 批 C（分层选路）收口实测（全绿）：`check:all` **85 个文件**、`smoke` **959/959**（基线 202，+757）、`acceptance` **18/18**、`verify:layout` **22/22**、`verify-real-context` **13/13**、`suite-router` **65/65**；其余套件条数见当次输出。
 
-套件条数会随改动变化，**每次增减都要同步**：本节、`scripts/verify/run-acceptance.mjs` 的 `SMOKE_BASELINE`、以及 `tests/smoke.mjs` 的 `BASELINE`（后者目前是 202，只作「不许倒退」的下限保护；要让冒烟失败得更早，应把它提到与实测一致）。
+2026-11-16 客户端 inject 收敛 + 分段降级 + 启动信标收口实测（全绿）：`node --check client.js` 通过、`check:all` **88 个文件**（本轮新增 `tests/suite-boot-inject.mjs` 与 `scripts/verify/verify-client-boot.mjs`，另有同期并行的 `scripts/verify/verify-client-delivery.mjs`）、`smoke` **987/987**（基线 987，+0；`suite-boot-inject` 的 28 条已并入 `tests/smoke.mjs` 的 `SUITES`，套件数 11→12，`BASELINE` 同步 202→987）、`acceptance` **18/18**、`verify:layout` **22/22**、`verify-real-context` **13/13**、`suite-boot-inject` **28/28**。
 
-`npm run acceptance` 里的冒烟基线是硬门槛（`合计 >= 202 且失败 0`），所以先把 `npm run smoke` 跑绿再跑它。
+套件条数会随改动变化，**每次增减都要同步**：本节、`scripts/verify/run-acceptance.mjs` 的 `SMOKE_BASELINE`、以及 `tests/smoke.mjs` 的 `BASELINE`（后者目前是 987，与实测一致；它是「不许倒退」的下限保护，任何套件少了条数都会立刻红，所以加测试要连 `BASELINE` 一起抬）。
+
+`npm run acceptance` 里的冒烟基线是硬门槛（`合计 >= 987 且失败 0`），所以先把 `npm run smoke` 跑绿再跑它。
+
+### 一条命令判断「插件这次到底跑没跑」
+
+```bash
+node scripts/verify/verify-client-boot.mjs; echo "exit=$?"
+```
+
+它读客户端自证信标 `<DSH_HOME>/butler/diag/beacon.jsonl`（默认 `~/.dsh`，可用 `DSH_HOME` 覆盖；脚本里没有写死任何用户名），只看**最近 15 分钟**的条目：
+
+| exit | 含义 | 说明 |
+| --- | --- | --- |
+| `0` | 客户端已跑起来（apply 成功） | 窗口内有 `phase:"applied"`，并打印插槽注册数 |
+| `1` | 跑过但没跑完 | 末条是 `apply-error`（打印 error / stack 前 500 字），或只有 `loaded` / `slot-error` |
+| `2` | 只有历史信标 | 文件在、15 分钟窗口内一条没有 ⇒ 本次启动没上报 |
+| `77` | 信标文件不存在 | 客户端从未上报（跳过，不算失败） |
+
+**`applied` 只证到「槽注册完」为止。** 它证明 cordis 真的进了 `apply`、`inject: ['slots']` 满足了、五个槽注册成功——也就是「插件被宿主装上了」。骨架段（注入样式 / 建根节点 / 首屏 `render` / `layoutAll` 排版）成没成，信标证不了：那几段失败只在控制台留 `[dsh-butler] …失败：…`，信标仍停在 `applied`。要确认界面本身，还是得看 Butterfly 面板出不出东西。
+
+**`~/.dsh/dsh-console-client-slots.log` 不能用来判断本插件是否运行。** 那份日志只记 settings 段（宿主自己的 `slots` 契约记录），本插件在它里面没有条目是常态。曾经就是拿它当判据，得出过「客户端从来没被看见」的错判——实际信标表里早就有 `applied` + `registered:5`。判断运行与否只看信标，不看这份 log。
 
 ## 目录
 
@@ -503,7 +543,8 @@ scripts/verify/run-acceptance.mjs  # 四层验收脚本：交付层 / 结构层 
 scripts/verify/verify-real-context.mjs  # 真 cordis Context 装配验证（假 ctx 照不出的「插件装不上」）
 scripts/verify/verify-sse-live.mjs      # SSE 端到端：真 http.Server + 真 fetch，业务动作变数据帧（8 条）
 scripts/verify/verify-layout-avoid.mjs  # 布局避让纯函数 placeCard（22 条，npm run verify:layout）
-tests/smoke.mjs                    # 冒烟入口：依次跑十一套套件 + 两段自检（契约接缝 37 + 接线 16）
+scripts/verify/verify-client-boot.mjs   # 启动取证：读 <DSH_HOME>/butler/diag/beacon.jsonl，一条命令判「这次到底跑起来没有」（exit 0 / 1 / 2 / 77）
+tests/smoke.mjs                    # 冒烟入口：依次跑十二套套件 + 两段自检（契约接缝 37 + 接线 16），BASELINE=987（不许倒退）
 tests/suite-router.mjs            # 分层选路：catalog 不含正文 / 领域高低置信 / 再分支 / taskState 偏 new / teamPlan / 目录缺失不抛（65 条）
 tests/suite-hub.mjs                # 路由与链执行 / 仪表盘聚合 / 工作区健康段（88 条）
 tests/suite-team.mjs               # 工单与团队服务 / 停滞标记 / 通知预算 / 用户推进 / 思考强度透传（181 条）
@@ -515,6 +556,7 @@ tests/suite-client-widgets.mjs     # 客户端小组件：factory 契约 / 存�
 tests/suite-speech.mjs             # 语音：归一器 / 白名单 / 密钥脱敏 / 文本清洗 / 切块 / MP3·WAV 魔数 / 上游错误翻译 / 路由 409 与 502 分支（112 条）
 tests/suite-guide.mjs              # 首次使用说明：四道判定 / 坏状态 / 写失败 / 正文口径 / doctor（31 条）
 tests/suite-workspace-guide.mjs    # Butler 工作区首启引导（42 条；需宿主模块，缺则整条跳过）
+tests/suite-boot-inject.mjs        # 客户端启动契约：factory 形状 / inject 恰为 ['slots'] / apply 体内信标 / 分段降级与兜底 / 无裸读服务 / 三条降级路径（28 条）
 examples/minimal.mjs               # 不装宿主的最小示例
 ```
 

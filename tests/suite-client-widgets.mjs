@@ -681,9 +681,9 @@ check('派活默认：三行下拉 + 保存条 + 状态行都在设置页',
 // 不看状态就 toggle = 侧栏本来就收着时反而把它打开，正好是反效果。
 const pkg = JSON.parse(readFileSync(join(here, '..', 'package.json'), 'utf8'))
 const declaredInject = (pkg.dsh && pkg.dsh.client && pkg.dsh.client.inject) || []
-check('inject 声明 layout，包清单也带 dsh-client-ui-layout',
-  first.plugin !== null && Array.isArray(first.plugin.inject) && first.plugin.inject.includes('layout')
-    && declaredInject.includes('@deepseek-ai/dsh-client-ui-layout'),
+check('cordis export inject 只声明 slots（写别的会让 fiber 停在等待激活，apply 永不执行）',
+  first.plugin !== null && Array.isArray(first.plugin.inject)
+    && first.plugin.inject.length === 1 && first.plugin.inject[0] === 'slots',
   'inject=' + (first.plugin ? JSON.stringify(first.plugin.inject) : '') + '；包清单 ' + declaredInject.length + ' 条')
 
 const sidebarOnce = bodyOf('ensureSidebarCollapsedOnce')

@@ -11,7 +11,8 @@
  *   合并前基线    164（52 + 112）
  *   t41 之后      190
  *   当前实测      见运行输出末尾「本次条数 / 基线 / 差额」行（t16 起自动打印，不再在注释里写死）
- * 这里取 202（与 README 声明同口径）；实测高于基线属正常，回落才说明有套件挂了。
+ * 具体数字看下方 BASELINE 常量（加套件 / 加断言时要连它一起抬，否则删测试不会红）；
+ * 实测高于基线属正常，回落才说明有套件挂了。
  */
 
 import { execFileSync } from 'node:child_process'
@@ -66,8 +67,9 @@ const SUITES = [
   'suite-workspace-guide.mjs',
   'suite-speech.mjs',
   'suite-router.mjs',
+  'suite-boot-inject.mjs',
 ]
-const BASELINE = 202
+const BASELINE = 987
 
 /**
  * @param {string} file

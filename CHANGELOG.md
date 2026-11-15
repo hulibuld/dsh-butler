@@ -2,6 +2,60 @@
 
 版本号与 `package.json` 的 `version` 保持一致。
 
+### 启动取证口径收口 + 冒烟收入 suite-boot-inject（2026-11-16，未发版）
+
+接上一批（inject 收敛 + 分段降级 + 信标），这一条只做三件事：把新套件并进冒烟基线、把「怎么判断插件跑没跑」写成可执行的一条命令、把一次误判的判据钉死在墙上。
+
+**A. `tests/suite-boot-inject.mjs` 并进 `tests/smoke.mjs`**
+- `SUITES` 从 11 项加到 12 项（在 `suite-router.mjs` 之后追加 `suite-boot-inject.mjs`），合并冒烟读数 959 → **987/987**。
+- `BASELINE`（`tests/smoke.mjs:70`）由 202 抬到 **987**。它是「不许倒退」的下限保护，不是过时数字：抬到与实测一致之后，任何人删掉一条测试都会当场变红。加测试时必须连 `BASELINE` 一起抬。
+
+**B. 一条命令判断「这次到底跑没跑」（README 验证节）**
+- `node scripts/verify/verify-client-boot.mjs; echo "exit=$?"`，读 `<DSH_HOME>/butler/diag/beacon.jsonl`（默认 `~/.dsh`，`DSH_HOME` 可覆盖），只看最近 15 分钟：`0` = `apply` 成功（并打插槽注册数）、`1` = 有上报但没到 `applied`（`apply-error` 打 error / stack 前 500 字）、`2` = 只有历史信标、`77` = 信标文件不存在（不报错）。
+- **写明边界**：`applied` 只证到「槽注册完」为止 —— 它证明 cordis 真进了 `apply`、`inject: ['slots']` 满足了、五个槽注册成功，也就是「插件被宿主装上了」。骨架段（注入样式 / 建根节点 / 首屏 `render` / `layoutAll` 排版）成没成，信标证不了：那几段失败只在控制台留 `[dsh-butler] …失败：…`，信标仍停在 `applied`。要确认界面本身，还是得看 Butterfly 面板出不出东西。
+
+**C. 口径变更：插件客户端确实已经跑起来了**
+- 改正上一批「没验到的」那句：本机 `~/.dsh/butler/diag/beacon.jsonl` 里的 6 条客户端自发信标（本地时间 00:58–01:00）全是 `phase:"applied"` + `slots:{"registered":5}`，时间与 `client.js` 的 mtime（01:00:19）对得上。**结论：inject 收敛之后，插件客户端在真宿主里已经进过 `apply`、五个槽全部注册成功。** `verify-client-boot` 在那里跑出 `exit=0` / 「客户端已跑起来（apply 成功）」。
+- 仍然没验到的只剩骨架段：信标只能证到槽注册，界面骨架是否渲染成功需要肉眼确认 Butterfly 面板。
+
+**D. 反误判：`~/.dsh/dsh-console-client-slots.log` 不能当判据**
+- 那份日志只记 settings 段（宿主自己的 `slots` 契约记录），本插件在里面没有条目是常态。**不能**用它判断本插件是否运行。
+- 之前正是拿它当判据，得出过「客户端从来没被看见」的错判 —— 而信标表里早就有 `applied` + `registered:5`。这条写进 README 与这里，防止下次再踩。
+
+**读数**：`node --check client.js` 通过；`check:all` **88 个文件**；`smoke` **987/987**（基线 987，+0；十二套 + 契约接缝 37 + 接线 16）；`acceptance` 18/18；`verify:layout` 22/22；`verify-real-context` 13/13；`verify-client-boot` 真机 `exit=0`。
+### 客户端 inject 收敛 + apply 分段降级 + 启动信标（2026-11-16，未发版）
+
+这一批只解决一件事：**客户端到底有没有跑起来，谁也说不清**。真机上的症状是界面整段不出现、控制台里只有一行 `client-modules/dsh-butler is waiting`，而 `workspaces` / `uiWorkspace` 这些服务在普通桌面宿主上根本不存在 —— 一条硬依赖声明就把整层界面挡在了门外，而且事后没有任何痕迹可查。
+
+**A. cordis `inject` 从四个服务收敛到 `['slots']`（`client.js`）**
+- 原来是 `['slots', 'uiWorkspace', 'workspaces', 'layout']`。cordis 的 `inject` 是硬依赖：写进去的某个服务只要没被 `provide`，fiber 永远停在 `INACTIVE`，`apply` **一次都不执行**，宿主只报 `waiting` 静默跳过（`dsh-client-modules/lib/client.js:656-659` 的 `arriveDependency` 没有 `else`、不 push failures、不 throw）。cordis 4.x 的 `Inject.resolve` 也没有 optional 语义（`cordis:1485-1497` 只收 `name → config`）。
+- 现在只剩 `inject: ['slots']`（`client.js:5266`：`return { apply, dispose, inject: ['slots'], placeCard, loadState, statusTone }`）。另外三个改用到的时候才懒取：新增 `serviceOf(name)`（`ctx.reflect.get` → 直接属性 → `null`），调用点为 `layout`（`client.js:4019`）与 `uiWorkspace` / `workspaces`（`enterButler` `client.js:4148-4149`、`ButlerEntry` `client.js:4923`）。
+- 降级不抛：`layout` 缺失时 `ensureSidebarCollapsedOnce()` 只 `console.warn` 一次就返回，排版改走 `[class*="_centerCol"]` 的 `getBoundingClientRect()`；`uiWorkspace` / `workspaces` 缺失时入口按钮打 `data-blocked` + `title` 写明缺哪个服务，`enterButler()` 由 `throw` 改成 `warn` + `return null`，`buildButlerWorkspace()` 开头判空早退，两个调用点改成 `.then(sessionId => { if (sessionId) announce(...) })` —— **不误报「已进入 Butler 工作区」**。
+- `package.json` 的 `dsh.client.inject` 同步由五项收敛为 `["@deepseek-ai/dsh-client-ui-slots"]`（`platform` 仍是 `web`）。两处 `inject` 是两套东西：`package.json` 那份只是加载顺序提示（写不存在的包名宿主静默跳过，服务端 `orderByModuleGraph` 只读 `entry.external`），`client.js` 工厂返回的这份才是服务依赖。
+
+**B. `apply` 分段降级：画一点，胜过全有或全无（`client.js`）**
+- 整个 `apply` 体拆成五段：⓪ 注册槽位 → ① 骨架（`injectStyle` / `ensureRoot` / `render` / `layoutAll`）→ ② 数据刷新（`refreshBoard` / `refreshPolicy` / `refreshAudit` / `refreshSpeech` / `refreshVisible` ×2）→ ③ 事件（`connectEvents` / `visibilitychange` / `keydown` / `resize` / `MutationObserver`）→ ④ 侧栏收起 + 小组件 API。
+- 每段过内联的 `step(what, run)`：同步异常就地 `catch`，异步段另接 `.catch()` —— 不接就是 unhandled rejection，在宿主控制台里看着像本插件崩了。任一段失败只 `console.warn('[dsh-butler] …失败：…')`，**已渲染的东西不回滚**；整段外面还包一层兜底 `catch` 收漏网异常（`apply 中断`）。
+
+**C. 启动信标：把「我到了」写进磁盘（`client.js` + `src/core/beacon.js` + `src/web/routes.js`）**
+- 客户端 `apply` 跑到槽注册之后 `beacon()` 一条：`POST api/dsh-butler/beacon`，body `{ phase: 'applied', pluginVersion, hasBootRow: true, slots: { registered } }`；兜底 `catch` 发 `{ phase: 'apply-error', error, stack }`（各截 2000 字）。发送整体 `try` 包住、`.catch(() => {})` 吞掉 —— 信标**绝不允许影响渲染**。
+- 桥侧 `src/core/beacon.js`：`BEACON_PHASES = ['loaded','applied','apply-error','slot-error']`、`BEACON_FIELD_MAX = 2000`、`BEACON_FILE_MAX_BYTES = 1 MiB`（超了滚成 `beacon.1.jsonl`）；`diagRoot(workOrderRoot) = join(dirname(root), 'diag')`、`beaconFile()` 派生 `<DSH_HOME>/butler/diag/beacon.jsonl`；`appendBeacon()` 在写盘那一刻补 `serverTime`（ISO）。
+- `/beacon` 是诊断旁路，**没有**进 `createBridgeRoutes` 那张被断言钉着顺序与条数的表，而是和 `/advance` 一样在 `src/web/index.js` 里单独 push。
+
+**D. 新增取证脚本 `scripts/verify/verify-client-boot.mjs`**
+- 读那份 JSONL，一条命令给结论。路径默认 `~/.dsh/butler/diag/beacon.jsonl`，`DSH_HOME` 可覆盖；文件路径经 `core/beacon.js` 的 `beaconFile()` 派生（与写的那一侧同一个函数），脚本里不出现写死的用户名。
+- 退出码：`0` 最近 15 分钟内有 `applied`；`1` 窗口内最后一条是 `apply-error`（打印 error 与 stack 前 500 字）或有上报但没到 `applied`；`2` 只有更早的历史信标；`77` 跳过（信标文件不存在 / 包导不进来）。
+- 打印末 5 条的 `phase` / `pluginVersion` / `serverTime`、有效条数 / 总行数 / 坏行数；坏行逐行跳过，不毁证据。判定口径是「窗口内最后一条说话」：`applied` 后再 `apply-error` 按失败算，反之按成功算。
+
+**测试**
+- 新增 `tests/suite-boot-inject.mjs` **28 条**：factory 契约、全文件只有一个 `inject` 字面量且恰为 `['slots']`、`apply` 体内有信标、五段 `step()` 与兜底 `catch`、无裸读 `ctx.*` / `hostCtx.*`、三条降级路径。
+- `tests/suite-client-widgets.mjs:684-687` 一处断言同步：旧断言「`inject` 声明 `layout`」已与契约相反，改成断言 export `inject` 恰好 `=== ['slots']`。
+- `tests/smoke.mjs` 的 `SUITES` 当时**尚未**包含 `suite-boot-inject.mjs`，所以合并冒烟条数不变（959）；单跑该套件是 `28/28 通过`。（→ **已并入**，见上一条：套件 11→12、`BASELINE` 202→987、合并冒烟 987/987。）
+
+**读数**：`node --check client.js` 通过；`check:all` 85 → **88 文件**（本批新增 `tests/suite-boot-inject.mjs` 与 `scripts/verify/verify-client-boot.mjs`；另有同期并行的 `scripts/verify/verify-client-delivery.mjs` 落在同一个 `scripts/verify/` 目录，本批未参与）；`smoke` **959/959**（基线 202，+757）；`acceptance` 18/18；`verify:layout` 22/22；`verify-real-context` 13/13；`suite-boot-inject` 28/28。
+
+**没验到的**：本机 `~/.dsh/butler/diag/beacon.jsonl` 里那 6 条 `applied` 是**收敛前**留下的（→ **此判断已更正**，见上一条「口径变更」：那 6 条与 `client.js` mtime 01:00:19 对得上，是收敛后的真机上报），只能证明桥与文件推导这条链通；「inject 收敛之后真宿主里界面是否真的起来了」要等下一次真机挂载后跑 `verify-client-boot` 复验 —— 这正是这个脚本存在的意义。
+
 ### 第 9 批 C：分层选路（L0–L4）（2026-11-15，未发版）
 
 把「一次判定」升级成「一次给一层的选择」。原来 `router.js` 只回答「走哪条链」（六条，只管开发类请求）；现在同一个文件多了五层，调用方按层推进，每层只拿这一层需要的东西，下一层的 skill 正文再按需读：

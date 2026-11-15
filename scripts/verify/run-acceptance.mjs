@@ -18,8 +18,10 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const PKG = resolve(HERE, '..', '..')
 const SENTENCE = '做一个把剪贴板历史变成搜索面板的插件'
 // 冒烟基线：每次套件增减都要同步改这里（README「验证」段与 CHANGELOG 同步）。
-// 2026-11 现状：suite-hub 52 + suite-team 112 + suite-t41 26 + t8 接线自检 12 = 202。
-const SMOKE_BASELINE = 202
+// 2026-11-16 实测：十二个套件合计 934 + 契约接缝自检 37 + 接线自检 16 = 987，
+// 与 tests/smoke.mjs 的 BASELINE 同步（两处必须是同一个数，否则这条门槛会悄悄放水）。
+// 这个数是「不许倒退」的下限，不是某次跑的实测值；实测高于它属正常。
+const SMOKE_BASELINE = 987
 
 const rows = []
 
@@ -76,7 +78,7 @@ function fixture(overrides) {
     goal: SENTENCE,
     done_when: [
       { criterion: '三个命令都能被 renderHelp 渲染', verifier: 'auto', where: 'node scripts/verify/run-acceptance.mjs', check: '输出含 /dev-hub、/dsh-plugin-team 与 /butler' },
-      { criterion: '冒烟不少于 202 条且全绿', verifier: 'auto', where: 'node tests/smoke.mjs', check: '合计 >= 202 且失败 0' },
+      { criterion: '冒烟不少于 987 条且全绿', verifier: 'auto', where: 'node tests/smoke.mjs', check: '合计 >= 987 且失败 0' },
     ],
     not_doing: ['不发布'],
     boundary: [],
@@ -139,7 +141,7 @@ await guard('交付层', 'node --check 全量通过', () => {
   }
 })
 
-await guard('交付层', '冒烟不少于 202 条且全绿', () => {
+await guard('交付层', '冒烟不少于 987 条且全绿', () => {
   let out = ''
   let failureText = ''
   for (let attempt = 1; attempt <= 2; attempt += 1) {

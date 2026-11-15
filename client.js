@@ -4049,7 +4049,8 @@ window.__ModuleLoader__.load({
       if (!ui || typeof ui.openSession !== 'function' || typeof ui.connectWorkspace !== 'function') missing.push('uiWorkspace')
       if (!workspaces || typeof workspaces.create !== 'function') missing.push('workspaces')
       if (missing.length === 0) return ''
-      return '宿主没有提供 ' + missing.join(' / ') + ' 服务，进不了 Butler 工作区'
+      // 一句话说清「为什么按不动」：缺谁、点了会发生什么。不再往上抛。
+      return '宿主未提供工作区服务（缺 ' + missing.join(' / ') + '），进不了 Butler 工作区'
     }
 
     // 路径工具：宿主回的设置文件路径是绝对路径，两个平台都得认。
@@ -4114,6 +4115,12 @@ window.__ModuleLoader__.load({
 
     // 首启：建目录 → 建工作区（幂等）→ 拿一个空白主会话 → 记下 sessionId。
     async function buildButlerWorkspace(ui, workspaces, data) {
+      // 调用前先判空早退：缺服务时这两行会变成 TypeError，而它不该把调用方一起打断。
+      if (!ui || typeof ui.createDirectory !== 'function'
+        || !workspaces || typeof workspaces.create !== 'function') {
+        console.warn('[dsh-butler] 工作区服务不全，这次不建 Butler 工作区')
+        return null
+      }
       // 设置文件是 <$DSH_HOME>/butler/settings.json，往上两级就是 $DSH_HOME；路径空着就不猜。
       const settingsPath = textOf(data && data.path)
       const home = settingsPath ? parentDir(parentDir(settingsPath)) : ''
@@ -4141,7 +4148,12 @@ window.__ModuleLoader__.load({
       const ui = serviceOf('uiWorkspace')
       const workspaces = serviceOf('workspaces')
       const missing = missingServicesText(ui, workspaces)
-      if (missing) throw new Error(missing)
+      // 缺服务不抛：抛出去会把快捷键、按钮、整条 then 链一起打断。
+      // 早退返回 null，调用方按「没进去」处理（按钮那边本来就已经 disabled）。
+      if (missing) {
+        console.warn('[dsh-butler] ' + missing)
+        return null
+      }
       const data = await readButlerSettings()
       const saved = data && isPlainObject(data.settings) ? textOf(data.settings.butlerSessionId) : ''
       if (saved && sessionKnown(ui, saved) !== false) {
@@ -4153,6 +4165,8 @@ window.__ModuleLoader__.load({
         }
       }
       const sessionId = await buildButlerWorkspace(ui, workspaces, data)
+      // 建不出来（服务中途没了 / 目录拿不到）就到此为止，别再拿 null 去 openSession。
+      if (!sessionId) return null
       ui.openSession(sessionId)
       return sessionId
     }
@@ -4164,8 +4178,9 @@ window.__ModuleLoader__.load({
       const key = typeof event.key === 'string' ? event.key.toLowerCase() : ''
       if (key !== 'b') return
       event.preventDefault()
-      enterButler().then(() => {
-        announce('已进入 Butler 工作区')
+      enterButler().then((sessionId) => {
+        // null = 服务缺失或没建成，enterButler 里已经 warn 过，这里不报成功。
+        if (sessionId) announce('已进入 Butler 工作区')
       }).catch((error) => {
         announce('进不去 Butler 工作区：' + messageOf(error))
       })
@@ -4913,8 +4928,8 @@ window.__ModuleLoader__.load({
             return
           }
           setBusy(true)
-          enterButler().then(() => {
-            announce('已进入 Butler 工作区')
+          enterButler().then((sessionId) => {
+            if (sessionId) announce('已进入 Butler 工作区')
           }).catch((error) => {
             announce('进不去 Butler 工作区：' + messageOf(error))
           }).then(() => {
@@ -4950,7 +4965,8 @@ window.__ModuleLoader__.load({
     // 槽没被声明（宿主版本不同）时 register 会抛 —— 一个挂件注册失败不能连累整个插件，
     // 所以注册与注入两处都包一层 guard，失败只留一行 warn。
     function mountSlots(ctx) {
-      if (!ctx || !ctx.slots || typeof ctx.slots.register !== 'function') return
+      let registered = 0
+      if (!ctx || !ctx.slots || typeof ctx.slots.register !== 'function') return registered
       const slots = ctx.slots
       const guard = (what, run) => {
         try {
@@ -4961,7 +4977,12 @@ window.__ModuleLoader__.load({
         }
       }
       const mount = (spec, Component, note) => {
-        const register = () => guard('slot ' + spec.name + ' 注册', () => slots.register(spec, Component))
+        const register = () => {
+          // register 正常返回才计数：抛出去的那种由 guard 吞掉，不算数。
+          let ok = false
+          guard('slot ' + spec.name + ' 注册', () => { slots.register(spec, Component); ok = true })
+          if (ok) registered += 1
+        }
         if (typeof ctx.effect === 'function' && typeof slots.inject === 'function') {
           guard('slot ' + spec.name + ' 注入', () => ctx.effect(() => slots.inject(spec.name, register), note))
           return
@@ -4998,6 +5019,7 @@ window.__ModuleLoader__.load({
         ButlerEntry,
         'dsh-butler: workspace entry',
       )
+      return registered
     }
 
     // ── 第三方接入接口 ───────────────────────────────────────────────────
@@ -5106,62 +5128,128 @@ window.__ModuleLoader__.load({
       window.__DSH_BUTLER__ = api
     }
 
+    // 信标里报的插件版本，和 package.json 的 version 保持一致（浏览器里读不到那个文件）。
+    const PLUGIN_VERSION = '0.1.0'
+
     function apply(ctx) {
+      let registered = 0
+      // 信标：真机上「模块加载了但 apply 没跑」和「apply 跑了但某段挂了」在界面上一模一样，
+      // 光看 slots 日志分不出来。这里 fire-and-forget 报一次；发不出去就闷掉，
+      // 绝不允许信标影响渲染，所以整段连 fetch 都包在 try 里。
+      const beacon = (payload) => {
+        try {
+          const url = new URL('api/dsh-butler/beacon', document.baseURI).toString()
+          fetch(url, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(payload),
+          }).catch(() => {})
+        } catch (error) {
+          // 连 URL 都拼不出来（没有 document.baseURI）：吞掉，绝不影响渲染。
+        }
+      }
+      // 分段降级用的小工具：一段挂了只 warn，不许把后面各段和前面已经画出来的东西一起带走。
+      const step = (what, run) => {
+        try {
+          const result = run()
+          // 异步段（refresh* 都是 async）的异常不会走下面的 catch：这里替它兜住，
+          // 否则会变成 unhandled rejection，在宿主控制台里看着像本插件崩了。
+          if (result && typeof result.catch === 'function') {
+            return result.catch((error) => {
+              console.warn('[dsh-butler] ' + what + '失败：' + messageOf(error))
+              return undefined
+            })
+          }
+          return result
+        } catch (error) {
+          console.warn('[dsh-butler] ' + what + '失败：' + messageOf(error))
+          return undefined
+        }
+      }
       // 记下宿主上下文：侧栏入口与设置页里的「进入 Butler 工作区」都要在点击时才取服务，
       // 那时候已经离开 apply 了，只能靠这个引用。
       hostCtx = ctx
-      mountSlots(ctx)
-      // 侧栏收起必须在 mountSlots 之后：layout 服务要靠 hostCtx 才取得到。
-      ensureSidebarCollapsedOnce()
-      installWidgetApi()
-      injectStyle()
-      ensureRoot()
-      render()
-      layoutAll()
-      refreshBoard()
-      refreshPolicy()
-      refreshAudit()
-      // 语音能力跟着一起读：设置页一打开就要知道有没有配密钥、能选哪些音色。
-      refreshSpeech()
-      // 仪表盘默认不在界面上（没这张卡就不拉），免得每次启动多一次无用请求；
-      // 灯柱是另一种：它不是小组件，判据是设置里的 lampbar 开关。
-      refreshVisible('dashboard')
-      // 灯柱默认开着（defaults() 里 lampbar: true）；关掉就不拉 /rate，
-      // 判据在 refreshVisible 里（state.lampbar）。
-      refreshVisible('lampbar')
-      connectEvents()
-      document.addEventListener('visibilitychange', onVisibilityChange)
-      document.addEventListener('keydown', onGlobalKeyDown)
-      window.addEventListener('resize', scheduleLayout)
-      // 观察节点进出（换会话时 hero 整块重挂）与宿主元素的 style/class 变化
-      // （宿主的 React 重渲染会把我们塞进去的 display:none 一起写回去）。
-      // 只盯 childList 不够 —— 真机上「新建会话后『探索未至之境 / 预览版』又回来了」
-      // 就是重渲染覆盖 style 导致的，节点本身根本没换。
-      //
-      // 但必须滤掉我们自己的改动：拖卡片时会一直写 card.style，若一路重排，
-      // 每帧都会把卡按 placeCard 弹回原位、拖不动。所以只要一条变更落进 #dsh-butler-root
-      // 就整批忽略（我们自己的样式只由自己管，不需要外部触发）。
-      observer = new MutationObserver((mutations) => {
-        let external = false
-        let structural = false
-        for (const mutation of mutations) {
-          // 自己的改动自己管：拖卡片时一直在写 card.style，若一路重排，
-          // 每帧都会把卡按 placeCard 弹回原位，拖不动。
-          if (root && (mutation.target === root || root.contains(mutation.target))) continue
-          external = true
-          if (mutation.type === 'childList') structural = true
-        }
-        if (!external) return
-        // 节点进出才需要重排；只是样式被宿主写回去，就只补一次隐藏（重排要读布局，更贵）。
-        if (structural) { scheduleLayout(); return }
-        applyChrome(false)
-      })
-      observer.observe(document.body, {
-        childList: true,
-        subtree: true,
-        attributes: true,
-        attributeFilter: ['style', 'class'],
-      })
+      try {
+        // ⓪ 槽注册必须最先：layout 服务要靠 hostCtx 才取得到，侧栏收起与工作区入口都排在它后面。
+        const mounted = step('注册宿主槽位', () => mountSlots(ctx))
+        if (typeof mounted === 'number') registered = mounted
+        // 信标紧跟在槽注册之后发：这时 registered 才是真数，也才区分得开
+        // 「apply 根本没跑」（没有信标）与「apply 跑了但没注册上槽」（registered: 0）。
+        beacon({
+          phase: 'applied',
+          pluginVersion: PLUGIN_VERSION,
+          hasBootRow: true,
+          slots: { registered },
+        })
+        // ① 骨架：注入样式、建根、渲染、排版。这一段是界面本身，最先做。
+        step('注入样式', injectStyle)
+        step('建根节点', ensureRoot)
+        step('渲染卡片', render)
+        step('排版', layoutAll)
+        // ② 数据刷新：拉了才有内容，拉不到只是这卡空着，不影响别的。
+        step('刷新看板', refreshBoard)
+        step('刷新策略', refreshPolicy)
+        step('刷新审计', refreshAudit)
+        // 语音能力跟着一起读：设置页一打开就要知道有没有配密钥、能选哪些音色。
+        step('刷新语音', refreshSpeech)
+        // 仪表盘默认不在界面上（没这张卡就不拉），免得每次启动多一次无用请求；
+        // 灯柱是另一种：它不是小组件，判据是设置里的 lampbar 开关。
+        step('刷新仪表盘', () => refreshVisible('dashboard'))
+        // 灯柱默认开着（defaults() 里 lampbar: true）；关掉就不拉 /rate，
+        // 判据在 refreshVisible 里（state.lampbar）。
+        step('刷新灯柱', () => refreshVisible('lampbar'))
+        // ③ 事件与监听：挂了最多是不跟着宿主变，已经画出来的东西还在。
+        step('连事件流', connectEvents)
+        step('挂 visibilitychange', () => document.addEventListener('visibilitychange', onVisibilityChange))
+        step('挂 keydown', () => document.addEventListener('keydown', onGlobalKeyDown))
+        step('挂 resize', () => window.addEventListener('resize', scheduleLayout))
+        // 观察节点进出（换会话时 hero 整块重挂）与宿主元素的 style/class 变化
+        // （宿主的 React 重渲染会把我们塞进去的 display:none 一起写回去）。
+        // 只盯 childList 不够 —— 真机上「新建会话后『探索未至之境 / 预览版』又回来了」
+        // 就是重渲染覆盖 style 导致的，节点本身根本没换。
+        //
+        // 但必须滤掉我们自己的改动：拖卡片时会一直写 card.style，若一路重排，
+        // 每帧都会把卡按 placeCard 弹回原位、拖不动。所以只要一条变更落进 #dsh-butler-root
+        // 就整批忽略（我们自己的样式只由自己管，不需要外部触发）。
+        step('观察 DOM 变化', () => {
+          observer = new MutationObserver((mutations) => {
+            let external = false
+            let structural = false
+            for (const mutation of mutations) {
+              // 自己的改动自己管：拖卡片时一直在写 card.style，若一路重排，
+              // 每帧都会把卡按 placeCard 弹回原位，拖不动。
+              if (root && (mutation.target === root || root.contains(mutation.target))) continue
+              external = true
+              if (mutation.type === 'childList') structural = true
+            }
+            if (!external) return
+            // 节点进出才需要重排；只是样式被宿主写回去，就只补一次隐藏（重排要读布局，更贵）。
+            if (structural) { scheduleLayout(); return }
+            applyChrome(false)
+          })
+          observer.observe(document.body, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['style', 'class'],
+          })
+        })
+        // ④ Butler 工作区与入口（最后）：侧栏收起、按钮 API，都属「有就用、没有就算」。
+        // 侧栏收起必须在 mountSlots 之后：layout 服务要靠 hostCtx 才取得到。
+        step('收起侧栏（一次性）', ensureSidebarCollapsedOnce)
+        step('挂小组件 API', installWidgetApi)
+      } catch (error) {
+        // 兜底：任何一段漏出 step() 的异常都在这里收住，并报一次信标。
+        // 已经画出来的东西不回滚 —— 界面上有半张卡，比整块消失好排查。
+        const message = messageOf(error)
+        console.warn('[dsh-butler] apply 中断：' + message)
+        beacon({
+          phase: 'apply-error',
+          pluginVersion: PLUGIN_VERSION,
+          error: String(message).slice(0, 2000),
+          stack: String((error && error.stack) || '').slice(0, 2000),
+        })
+      }
       return () => { dispose() }
     }
 
@@ -5169,7 +5257,12 @@ window.__ModuleLoader__.load({
     // node 里直接调这两个纯函数验证避让与旧布局迁移，不必起浏览器。
     // 宿主只读 apply/inject/dispose，多出的键无副作用。
     // statusTone 也交出去：它是纯函数，node 侧要能直接验「11 个状态只归三档」。
-    // 'layout' 只为一件事：启动时收起一次侧栏（ensureSidebarCollapsedOnce）。
-    return { apply, dispose, inject: ['slots', 'uiWorkspace', 'workspaces', 'layout'], placeCard, loadState, statusTone }
+    // inject 只留 'slots'：cordis 的 inject 是硬要求 —— 写进去的服务只要有一个没被
+    // 提供，fiber 就停在「等待激活」，apply 一次都不会执行，宿主里连一个槽都注册不上。
+    // 真机上「settings 段 21 项里没有 dsh-butler、apply ids 恒为空」就是这么来的：
+    // 宿主压根没有 'workspaces' 这个服务，而它被写在了这里。
+    // layout / uiWorkspace 现在改为用到的时候用 serviceOf() 可选地取，取不到就降级 ——
+    // 声明式依赖只留真正必需的那一个。
+    return { apply, dispose, inject: ['slots'], placeCard, loadState, statusTone }
   }
 })

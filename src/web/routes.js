@@ -1,5 +1,5 @@
 /**
- * `/api/dsh-butler` 的六个路由 —— 数据端点是源函数的原样出口。
+ * `/api/dsh-butler` 的十二条路由 —— 数据端点是源函数的原样出口。
  *
  * 设计口径（契约 §0.1 / §1.1）：
  *   - 桥**不新增数据源、不新增派生字段、不填 0、不估算**；
@@ -23,16 +23,24 @@ import { auditRoot } from '../core/audit.js'
 import { chooseModel, describePolicy, sizeOf } from '../model/policy.js'
 import { listChannels } from '../model/channels.js'
 import { createRateTracker } from '../host/rate-tracker.js'
-import { readSettings, writeSettings } from '../core/settings.js'
+import { BUTLER_SESSION_ID_MAX, readSettings, writeSettings } from '../core/settings.js'
+import {
+  SPEECH_HTTP_STATUS,
+  normalizeSpeech,
+  publicSpeechCapabilities,
+  synthesizeSpeech,
+} from '../core/speech.js'
+import { appendBeacon, normalizeBeacon } from '../core/beacon.js'
 import { guard, eventsRequestAllowed, readJsonBody, writeJson } from './http.js'
 import { resolveService } from '../lib/host-api.js'
 
 /** 桥的路径前缀。 */
 export const BRIDGE_PREFIX = '/api/dsh-butler'
 
-/** 七个端点路径（`exact`，无尾斜杠）。 */
+/** 端点路径（`exact`，无尾斜杠）。 */
 export const BRIDGE_PATHS = Object.freeze({
   board: `${BRIDGE_PREFIX}/board`,
+  advance: `${BRIDGE_PREFIX}/advance`,
   dashboard: `${BRIDGE_PREFIX}/dashboard`,
   policy: `${BRIDGE_PREFIX}/policy`,
   audit: `${BRIDGE_PREFIX}/audit`,
@@ -40,6 +48,9 @@ export const BRIDGE_PATHS = Object.freeze({
   settings: `${BRIDGE_PREFIX}/settings`,
   presets: `${BRIDGE_PREFIX}/presets`,
   events: `${BRIDGE_PREFIX}/events`,
+  speech: `${BRIDGE_PREFIX}/speech`,
+  speechCapabilities: `${BRIDGE_PREFIX}/speech-capabilities`,
+  beacon: `${BRIDGE_PREFIX}/beacon`,
 })
 
 /** 桥自己的传输层错误码（不往 `lib/errors.js` 的 `E_*` 业务码里塞）。 */
@@ -135,6 +146,70 @@ export function boardRoute({ runtime }) {
 }
 
 /**
+ * 看板能点的四件事 —— 用户可推的四条边各对应一个服务方法。
+ *
+ * 键是客户端发的 `to`，值是 `team-service` 上已有的方法名：桥不自己判状态机，
+ * 只把「点哪一下」翻译成「调哪个方法」，合法性与文案都在服务层。
+ */
+export const ADVANCE_TARGETS = Object.freeze({
+  confirmed: 'confirmWorkOrder',
+  cancelled: 'cancelWorkOrder',
+  closed: 'closeWorkOrder',
+  running: 'resumeWorkOrder',
+})
+
+/**
+ * `POST /advance`：看板上的一次点击 → 服务层的一次状态推进。
+ *
+ * body `{ workOrderId, to }`。`to` 只认 `ADVANCE_TARGETS` 的四个键（draft→confirmed、
+ * *→cancelled、有结论→closed、interrupted→running），其余一律 400。
+ *
+ * 服务返回的失败对象原样交给 `writeFailure`：里面的中文 message 会带到界面上，
+ * 让人知道「为什么现在点不了」，而不是一句 bridge failed。
+ *
+ * @param {{ runtime: object }} deps
+ * @returns {(req: object, res: object) => Promise<void>}
+ */
+export function advanceRoute({ runtime }) {
+  return guardedDataRoute(async (req, res) => {
+    const read = await readObjectBody(req)
+    if (!read.ok) return writeFailure(res, read)
+
+    const workOrderId = typeof read.body.workOrderId === 'string' ? read.body.workOrderId.trim() : ''
+    if (workOrderId === '') {
+      return writeFailure(res, {
+        ok: false,
+        code: BRIDGE_CODES.badRequest,
+        message: 'advance 必须带 workOrderId（非空字符串）。',
+      })
+    }
+
+    const to = typeof read.body.to === 'string' ? read.body.to.trim() : ''
+    const method = Object.prototype.hasOwnProperty.call(ADVANCE_TARGETS, to) ? ADVANCE_TARGETS[to] : ''
+    if (method === '') {
+      return writeFailure(res, {
+        ok: false,
+        code: BRIDGE_CODES.badRequest,
+        message: 'advance 的 to 只认 ' + Object.keys(ADVANCE_TARGETS).join(' / ') + '，收到的是「' + to + '」。',
+      })
+    }
+
+    const service = runtime?.service
+    if (!service || typeof service[method] !== 'function') {
+      return writeFailure(res, {
+        ok: false,
+        code: BRIDGE_CODES.failed,
+        message: '团队服务未挂上：' + method + ' 不可用，看板点不动这张单。',
+      })
+    }
+
+    const data = await service[method]({ workOrderId })
+    if (!data || data.ok !== true) return writeFailure(res, data)
+    writeJson(res, 200, { ok: true, data })
+  })
+}
+
+/**
  * `POST /dashboard`：`collectDashboard(runtime)` 的原样出口。
  *
  * 不接受任何参数：读取根由装配期决定（`runtime.home` / `runtime.workOrderRoot`），
@@ -222,37 +297,246 @@ export function policyRoute({ runtime } = {}) {
 }
 
 /**
- * `/settings` —— 管家自己的偏好（当前只有「默认模型与思考档位」）。
+ * `/settings` —— 管家自己的偏好（「默认模型与思考档位」+「结果回流到哪个主会话」）。
  *
  * 这是桥里**唯一一个会写盘**的端点，所以单独说明边界：
  *   - 只写 `$DSH_HOME/butler/settings.json`（与 work_orders 同级），不碰宿主任何配置；
- *   - body 里没有 `defaultModel` 就只读不写（同一个端点兼作读接口，少一条路由少一处守卫）；
+ *   - body 里 `defaultModel` / `butlerSessionId` **两个都没给**就只读不写
+ *     （同一个端点兼作读接口，少一条路由少一处守卫）；给了哪个写哪个，两个都给就一起写；
  *   - 写失败如实回 500，不假装成功 —— 用户以为选好了、实际没存下来，下次派活才发现是最糟的。
+ *
+ * `butlerSessionId` 的取值规则（类型/空串/超长）见 `collectButlerSessionPatch`。
  */
+/**
+ * 判 body 里的 `butlerSessionId`：没给 / 给了但类型不对 / 给了合法的字符串。
+ *
+ * 三条规矩（都写在这里，别散到调用方）：
+ *   - 非字符串 = 当没给（不写、不报错 —— 界面传个 null 不该把整次保存弄挂）；
+ *   - 字符串先 trim；**空串算给了**（语义是「清除回流落点」，和「这个键没出现」不是一回事）；
+ *   - 超过 `BUTLER_SESSION_ID_MAX` 字符就是非法，报原因，不静默截断。
+ *
+ * @param {object} body
+ * @returns {{ ok: true, given: false } | { ok: true, given: true, value: string } | { ok: false, message: string }}
+ */
+export function collectButlerSessionPatch(body) {
+  const raw = body && typeof body === 'object' ? body.butlerSessionId : undefined
+  if (typeof raw !== 'string') return { ok: true, given: false }
+  const value = raw.trim()
+  if (value.length > BUTLER_SESSION_ID_MAX) {
+    return { ok: false, message: 'butlerSessionId 太长了（' + value.length + ' 字符），最多 ' + BUTLER_SESSION_ID_MAX + ' 字符；这次没有写盘。' }
+  }
+  return { ok: true, given: true, value }
+}
+
+/**
+ * 把 body 里的 `speech` 段合进旧设置 —— 三条 apiKey 规则写在这里，别散到调用方
+ * （`settingsRoute` 是唯一的调用点）。
+ *
+ * 三条 apiKey 规则（契约 §3）：
+ *   - `apiKey` 传了非空字符串 → 替换；
+ *   - `clearApiKey === true` → 清空；
+ *   - 两个都没有 → 保留旧值（"没给"和"清空"不是一回事）。
+ *
+ * 其余字段深合并：先读旧 speech 归一，再覆盖本次给了的键，最后再归一一次（夹紧/白名单）。
+ *
+ * @param {object} body
+ * @param {object} current 已落盘的 speech 段
+ * @returns {{ ok: true, given: false } | { ok: true, given: true, value: object } | { ok: false, message: string }}
+ */
+export function collectSpeechPatch(body, current) {
+  const raw = body && typeof body === 'object' ? body.speech : undefined
+  if (raw === undefined || raw === null) return { ok: true, given: false }
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, message: 'speech 必须是一个对象；这次没有写盘。' }
+  }
+  const next = normalizeSpeech(current)
+  for (const field of SPEECH_PATCH_FIELDS) {
+    if (raw[field] !== undefined) next[field] = raw[field]
+  }
+  if (raw.clearApiKey === true) {
+    next.apiKey = ''
+  } else if (typeof raw.apiKey === 'string' && raw.apiKey.trim() !== '') {
+    next.apiKey = raw.apiKey.trim()
+  }
+  return { ok: true, given: true, value: normalizeSpeech(next) }
+}
+
+/**
+ * 回给界面的设置：`speech.apiKey` 恒为空串，另带 `hasApiKey` 布尔。
+ *
+ * 明文密钥**一次都不下发**（契约 §3 最后一条）：界面上只需要知道「填过没有」，
+ * 回显明文等于给任何能读到响应的地方发一把钥匙。
+ *
+ * @param {object} settings
+ * @returns {object}
+ */
+export function publicSettings(settings) {
+  const source = settings && typeof settings === 'object' ? settings : {}
+  const speech = normalizeSpeech(source.speech)
+  return {
+    ...source,
+    speech: { ...speech, apiKey: '', hasApiKey: speech.apiKey !== '' },
+  }
+}
+
+/** `body.speech` 允许覆盖的字段（`baseURL` 不在契约里，不给改）。 */
+export const SPEECH_PATCH_FIELDS = Object.freeze([
+  'enabled',
+  'autoPlay',
+  'provider',
+  'model',
+  'voice',
+  'instruction',
+  'rate',
+  'volume',
+])
+
 export function settingsRoute({ runtime } = {}) {
   return guardedDataRoute(async (req, res) => {
     const read = await readObjectBody(req)
     if (!read.ok) return writeFailure(res, read)
 
     const root = runtime?.workOrderRoot
-    const patch = read.body && typeof read.body === 'object' ? read.body.defaultModel : undefined
-    if (patch && typeof patch === 'object') {
-      const written = await writeSettings(root, { defaultModel: patch })
+    const body = read.body && typeof read.body === 'object' ? read.body : {}
+    const modelPatch = body.defaultModel
+    const sessionPatch = collectButlerSessionPatch(body)
+    if (sessionPatch.ok !== true) {
+      return writeFailure(res, { ok: false, code: BRIDGE_CODES.badRequest, message: sessionPatch.message })
+    }
+    // speech 的合并要读旧值（apiKey 三条规则里有「保留旧值」那一支），所以这一步
+    // 必须在 writeSettings 之前、用已落盘的设置做底。读不到就按空 speech 合并。
+    const storedForMerge = await readSettings(root)
+    const currentSpeech = storedForMerge.ok === true ? storedForMerge.settings.speech : undefined
+    const speechPatch = collectSpeechPatch(body, currentSpeech)
+    if (speechPatch.ok !== true) {
+      return writeFailure(res, { ok: false, code: BRIDGE_CODES.badRequest, message: speechPatch.message })
+    }
+
+    const patch = {}
+    if (modelPatch && typeof modelPatch === 'object') patch.defaultModel = modelPatch
+    if (sessionPatch.given === true) patch.butlerSessionId = sessionPatch.value
+    if (speechPatch.given === true) patch.speech = speechPatch.value
+    if (Object.keys(patch).length > 0) {
+      const written = await writeSettings(root, patch)
       if (written.ok !== true) {
         return writeFailure(res, { ok: false, code: BRIDGE_CODES.failed, message: written.message })
       }
-      return writeJson(res, 200, { ok: true, data: { ok: true, settings: written.settings, path: written.path, saved: true } })
+      return writeJson(res, 200, {
+        ok: true,
+        data: { ok: true, settings: publicSettings(written.settings), path: written.path, saved: true },
+      })
     }
 
     const stored = await readSettings(root)
     if (stored.ok !== true) {
       return writeJson(res, 200, { ok: true, data: { ok: false, code: 'settings-unavailable', message: stored.message, path: stored.path } })
     }
-    return writeJson(res, 200, { ok: true, data: { ok: true, settings: stored.settings, path: stored.path, existed: stored.existed } })
+    return writeJson(res, 200, {
+      ok: true,
+      data: { ok: true, settings: publicSettings(stored.settings), path: stored.path, existed: stored.existed },
+    })
   })
 }
 
-/** 审计回读：默认取尾部多少条。 */
+/**
+ * 语音失败的响应：状态码查 `SPEECH_HTTP_STATUS`，信封是 `{ ok:false, code, message }`（契约 §1 第 1 条）。
+ *
+ * 不用 `writeFailure`：那张表只有 400/500 两种，语音要 409/502。但也**不另立一套信封**，
+ * 键名与 `writeFailure` 一模一样，客户端只需认 `code`。
+ *
+ * @param {object} res
+ * @param {object} result `{ ok:false, code, message }`
+ */
+function writeSpeechFailure(res, result) {
+  const code = typeof result.code === 'string' && result.code !== '' ? result.code : 'speech-provider-failed'
+  const status = SPEECH_HTTP_STATUS[code] ?? 502
+  writeJson(res, status, { ok: false, code, message: result.message ?? '语音合成失败。' })
+}
+
+/**
+ * `POST /speech`：把一段文字念成 MP3，**回原始字节**而不是 JSON。
+ *
+ * 这条**不能**用 `guardedDataRoute`：那个包装器只会写 JSON，而这里的成功响应是
+ * `audio/mpeg` + 二进制。所以它自己先 `guard`，再自己收拾异常 —— 而且要区分
+ * 「还没发头」（可以补一个失败信封）与「头已经发了」（只能 `res.end()` 收尾，
+ * 再写 JSON 就是往 MP3 里插一段 JSON）。
+ *
+ * 请求体上限走既有的 `readJsonBody`（64 KiB，`MAX_JSON_BODY_BYTES`），不另开一条读法。
+ *
+ * @param {{ runtime?: object, fetchImpl?: Function }} [options] `fetchImpl` 只为测试注入，
+ *   生产路径一律用全局 `fetch`（路由不替用户选网络实现）。
+ * @returns {(req: object, res: object) => Promise<void>}
+ */
+export function speechRoute({ runtime, fetchImpl } = {}) {
+  return async (req, res) => {
+    if (!guard(req, res)) return
+    let headersSent = false
+    try {
+      const read = await readObjectBody(req)
+      if (!read.ok) return writeFailure(res, read)
+
+      const root = runtime?.workOrderRoot
+      const stored = await readSettings(root)
+      if (stored.ok !== true) {
+        // 设置读不出来（没有落盘根 / 文件读失败）：如实 500，不装作「没配」。
+        return writeFailure(res, { ok: false, code: BRIDGE_CODES.failed, message: '读不到管家设置：' + (stored.message ?? '') })
+      }
+
+      const body = read.body && typeof read.body === 'object' ? read.body : {}
+      const speech = normalizeSpeech(stored.settings.speech)
+      const result = await synthesizeSpeech(
+        speech,
+        { text: body.text, voice: body.voice, instruction: body.instruction },
+        fetchImpl === undefined ? {} : { fetchImpl },
+      )
+      if (result.ok !== true) return writeSpeechFailure(res, result)
+
+      const buffer = result.data
+      res.writeHead(200, {
+        'content-type': result.contentType,
+        'content-length': String(buffer.byteLength),
+        'cache-control': 'no-store',
+        'referrer-policy': 'no-referrer',
+      })
+      headersSent = true
+      res.end(buffer)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      if (headersSent) {
+        // 已经发过 200 与 content-length，这时候只能收尾；写任何 JSON 都是坏字节流。
+        try {
+          res.end()
+        } catch {
+          // 连接已经断了：没什么可做的，交给宿主回收。
+        }
+        return
+      }
+      writeFailure(res, { ok: false, code: BRIDGE_CODES.failed, message })
+    }
+  }
+}
+
+/**
+ * `POST /speech-capabilities`：界面「语音」那一栏要的能力清单。
+ *
+ * 只回 `publicSpeechCapabilities` 的产物 —— `hasApiKey` 是布尔，明文密钥一次都不出现。
+ *
+ * @param {{ runtime?: object }} [options]
+ * @returns {(req: object, res: object) => Promise<void>}
+ */
+export function speechCapabilitiesRoute({ runtime } = {}) {
+  return guardedDataRoute(async (req, res) => {
+    const read = await readObjectBody(req)
+    if (!read.ok) return writeFailure(res, read)
+
+    const stored = await readSettings(runtime?.workOrderRoot)
+    const speech = stored.ok === true ? stored.settings.speech : undefined
+    writeJson(res, 200, { ok: true, data: publicSpeechCapabilities(speech) })
+  })
+}
+
+/**
+ * 审计回读：默认取尾部多少条。 */
 export const AUDIT_TAIL_LIMIT = 20
 
 /** 单个 JSONL 最多读多少字节（从文件尾往前读这么多，不整文件读进内存）。 */
@@ -575,5 +859,52 @@ export function createBridgeRoutes({ runtime, channel, rateTracker }) {
     { kind: 'exact', path: BRIDGE_PATHS.settings, handler: settingsRoute({ runtime }) },
     { kind: 'exact', path: BRIDGE_PATHS.presets, handler: presetsRoute({ runtime }) },
     { kind: 'exact', path: BRIDGE_PATHS.events, handler: eventsRoute({ channel }) },
+    // 语音两条排在这张表的最后：注册顺序里前八条是契约 §1 逐条写死的读端点，
+    // 往中间插会打乱既有顺序断言与文档；新增的两条按「追加」处理，不改前面任何一条。
+    { kind: 'exact', path: BRIDGE_PATHS.speech, handler: speechRoute({ runtime }) },
+    { kind: 'exact', path: BRIDGE_PATHS.speechCapabilities, handler: speechCapabilitiesRoute({ runtime }) },
   ]
 }
+
+/**
+ * `POST /beacon`：客户端进来一次就在 `diag/beacon.jsonl` 留一行。
+ *
+ * 为什么单独一条：它是**旁路**，不是数据端点 —— 不读 store、不派生看板字段，
+ * 也不进 `createBridgeRoutes` 那张「契约 §1 逐条写死」的表（那条表的顺序与条数
+ * 都被断言钉着，往里插会打乱既有断言与文档）。注册方式和 `/advance` 一样，
+ * 在 `web/index.js` 里单独 push 一条。
+ *
+ * body 形状由 `normalizeBeacon` 定：`phase` 必给（只认 loaded / applied /
+ * apply-error / slot-error），其余字段有就带、没有就不带。白名单外的键**不落盘**，
+ * 但会在响应的 `dropped` 里如实列出来 —— 静默丢弃会让人以为「传了生效了」。
+ *
+ * 失败分两类：形状不对是客户端的错（400 `bridge-bad-request`）；写不进磁盘是
+ * 本机的问题（500 `bridge-failed`），文案里带文件路径，方便直接去 `cat`。
+ *
+ * @param {{ runtime: object }} deps
+ * @returns {(req: object, res: object) => Promise<void>}
+ */
+export function beaconRoute({ runtime }) {
+  return guardedDataRoute(async (req, res) => {
+    const read = await readObjectBody(req)
+    if (!read.ok) return writeFailure(res, read)
+
+    const normalized = normalizeBeacon(read.body)
+    if (!normalized.ok) {
+      return writeFailure(res, {
+        ok: false,
+        code: BRIDGE_CODES.badRequest,
+        message: normalized.message,
+      })
+    }
+
+    const written = appendBeacon({ workOrderRoot: runtime?.workOrderRoot, entry: normalized.entry })
+    if (!written.ok) return writeFailure(res, written)
+
+    writeJson(res, 200, {
+      ok: true,
+      data: { file: written.file, entry: written.entry, dropped: normalized.dropped },
+    })
+  })
+}
+

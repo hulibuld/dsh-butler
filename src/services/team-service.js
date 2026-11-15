@@ -17,6 +17,7 @@ import { hasTerminalContent, normalizeTerminalReport } from '../host/terminal-re
 import { REVIEW_CHECKLIST_PATH, renderStageTable, validateStageArtifacts } from '../stages.js'
 import { probeAgentTeams } from './host-probe.js'
 import { budgetAttention } from './attention-budget.js'
+import { describeIllegalTransition, isStalledOrder } from '../core/state-machine.js'
 import { emitChanged } from '../web/changed.js'
 
 /**
@@ -114,6 +115,9 @@ export const CONFIRM_ACTION = 'confirm'
 export const SERVICE_METHODS = Object.freeze([
   'planWorkOrder(input)',
   'confirmWorkOrder(input)',
+  'cancelWorkOrder(input)',
+  'closeWorkOrder(input)',
+  'resumeWorkOrder(input)',
   'pinWorkOrder(input)',
   'createSession(input)',
   'cleanupWorkOrders(input)',
@@ -304,6 +308,59 @@ export function createTeamService(deps) {
     return []
   }
 
+  /**
+   * 用户能推的三条边共用这一处（cancel / close / resume）。
+   *
+   * 只做三件事：空 id 拒；当前状态不在允许集合里就拒（消息里带 describeIllegalTransition
+   * 说清「现在为什么不能点」，并给 nextStep.where / nextStep.back）；推进成功发一帧看板变更。
+   * 推进本身仍然只走 store.advance 一处，不新开第二条写路径。
+   *
+   * @param {object} input
+   * @param {{ verb: string, to: string, from: string[], changedBy: string, where: string, back: string }} spec
+   * @returns {object}
+   */
+  function advanceByUser(input, spec) {
+    const id = typeof input?.workOrderId === 'string' ? input.workOrderId.trim() : ''
+    if (id === '') {
+      return fail(CODES.TASK_CONTRACT_INVALID, `${spec.verb} 必须带 workOrderId。`, {
+        fields: [{ path: 'workOrderId', problem: '必须是非空字符串' }],
+      })
+    }
+
+    const found = store.get(id)
+    if (!found.ok) return found
+
+    const current = found.workOrder.status
+    if (!spec.from.includes(current)) {
+      return fail(CODES.TASK_CONTRACT_INVALID, `任务书 ${id} 现在不能${spec.verb}：${describeIllegalTransition(current, spec.to)}`, {
+        workOrderId: id,
+        status: current,
+        allowedFrom: [...spec.from],
+        nextStep: {
+          install: '（无需安装）',
+          where: spec.where,
+          back: spec.back,
+        },
+      })
+    }
+
+    const advanced = store.advance(id, spec.to, 'user')
+    if (!advanced.ok) return advanced
+
+    // 契约 §3.1 事件源 A：状态被改，看板该重拉。只成功才发。
+    emitChanged('board', spec.changedBy)
+
+    logger.info(`任务书 ${id}：${current} → ${advanced.workOrder.status}（用户）`)
+
+    return {
+      ok: true,
+      workOrderId: id,
+      from: current,
+      status: advanced.workOrder.status,
+      nextStep: spec.done,
+    }
+  }
+
   const service = {
     /**
      * 「认」：产任务书 + 任务图 + 成员编制，交人确认。
@@ -456,6 +513,63 @@ export function createTeamService(deps) {
         },
         nextStep: '确认后执行 --action=dispatch 派活；dispatch 时带上 confirmId 可与这张卡对账',
       }
+    },
+
+    /**
+     * 「取消」：任意非终态 → cancelled（状态机里 user 可推的那条边）。
+     *
+     * 终态（closed / cancelled）不再接受取消：那不是「用户没权限」，而是这张单已经结束。
+     *
+     * @param {{ workOrderId: string }} input
+     */
+    async cancelWorkOrder(input) {
+      return advanceByUser(input, {
+        verb: '取消',
+        to: 'cancelled',
+        from: ['draft', 'confirmed', 'dispatched', 'running', 'reported', 'expired', 'failed', 'abandoned', 'interrupted'],
+        changedBy: 'team-service:cancelWorkOrder',
+        where: '用 --action=status 看这张单当前在哪儿；还能取消的是还没收工的那些',
+        back: '已收工 / 已取消的单就停在终态，别再取消',
+        done: '已取消：这张单不再派活、不再挂在你身上等你验收',
+      })
+    },
+
+    /**
+     * 「收工」：reported / expired / failed / abandoned → closed（用户点头收尾）。
+     *
+     * 只认这四个来源状态：还在跑的单不能直接收工，「收工」的意思是有结果了或者真停了。
+     *
+     * @param {{ workOrderId: string }} input
+     */
+    async closeWorkOrder(input) {
+      return advanceByUser(input, {
+        verb: '收工',
+        to: 'closed',
+        from: ['reported', 'expired', 'failed', 'abandoned'],
+        changedBy: 'team-service:closeWorkOrder',
+        where: '用 --action=status 看这张单有没有结果；running / dispatched 的单先等它报回终态',
+        back: '还没结果的单不能收工，收工只结掉已经有结论的',
+        done: '已收工：这张单归档，看板默认不再列它',
+      })
+    },
+
+    /**
+     * 「接着干」：interrupted → running（用户说继续）。
+     *
+     * 只认 interrupted：中途断过的单才有「接着干」这回事，别的状态该走 dispatch 或 report。
+     *
+     * @param {{ workOrderId: string }} input
+     */
+    async resumeWorkOrder(input) {
+      return advanceByUser(input, {
+        verb: '接着干',
+        to: 'running',
+        from: ['interrupted'],
+        changedBy: 'team-service:resumeWorkOrder',
+        where: '用 --action=status 看这张单停在哪儿；只有中途断过的单能接着干',
+        back: '没断过的单不需要 resume：没派活的走 dispatch，跑完的走 report',
+        done: '已接着干：这张单回到 running',
+      })
     },
 
     /**
@@ -681,12 +795,24 @@ export function createTeamService(deps) {
      * 「开」：为新工单开一个会话（宿主 agents.create），六失败码，审计一行。
      * 只调 session/launcher.js 的同一实现，不新造第二条创建路径。
      *
-     * @param {{ workOrderId?: string, sessionId?: string, preset?: string, estimatedCostUsd?: number, signal?: object }} [input]
+     * 思考强度这一格是**透传**：调用方把 `model/policy.js` `chooseModel()` 已经算出的
+     * `effort` 原样给进来（`input.effort`，或等价的 `input.decision.effort`），
+     * 这里只往下递，不重算 —— 策略只该算一次，算第二次就会出现「面板说 medium、
+     * 建会话按 high」这种对不上的账。
+     *
+     * @param {{ workOrderId?: string, sessionId?: string, preset?: string, effort?: string,
+     *           decision?: { effort?: string }, agentOptions?: object,
+     *           estimatedCostUsd?: number, signal?: object }} [input]
      */
     async createSession(input = {}) {
       const described = typeof store.describe === 'function' ? store.describe() : null
       const root = described && described.ok === true ? described.root : ''
-      return launchSession(input, { host, config, logger, workOrderRoot: root })
+      // 透传口径：显式 effort 优先；次取 policy 决策对象里的 effort（policyRoute 的原样出口）。
+      // 两处都没有就是空串 —— launcher 按「继承宿主」处理，不替调用方编一个档位。
+      const stated = typeof input?.effort === 'string' ? input.effort : ''
+      const decided = input?.decision && typeof input.decision === 'object' ? input.decision.effort : undefined
+      const effort = stated !== '' ? stated : (typeof decided === 'string' ? decided : '')
+      return launchSession(effort === '' ? input : { ...input, effort }, { host, config, logger, workOrderRoot: root })
     },
 
     /**
@@ -739,17 +865,10 @@ export function createTeamService(deps) {
        * 整 24 小时判 false（用 `>` 不用 `>=`）：刚满一天的单不该因为毫秒抖动被标成卡住。
        * 时间缺失、为空、解析不出来一律判 false 而不是抛错 —— 面板不能因为一张单的时间坏了就整个打不开。
        */
-      const STALLED_THRESHOLD_MS = 24 * 60 * 60 * 1000
-      const STALLED_STATUSES = Object.freeze(['confirmed', 'dispatched', 'running'])
+      // 判据本体在 src/core/state-machine.js（`isStalledOrder`），这里只取一次时间基准往下传：
+      // 仪表盘健康段数同一件事，两处共用一份实现，不抄第二份。
       const nowMs = Date.now()
-      const stalledOf = (item) => {
-        if (!STALLED_STATUSES.includes(item?.status)) return false
-        const raw = item?.updated_at ?? item?.meta?.updated_at
-        if (raw === undefined || raw === null || raw === '') return false
-        const at = typeof raw === 'number' ? raw : Date.parse(raw)
-        if (!Number.isFinite(at)) return false
-        return nowMs - at > STALLED_THRESHOLD_MS
-      }
+      const stalledOf = (item) => isStalledOrder(item, nowMs)
 
       const digestOf = (item) => {
         const goal = typeof item.goal === 'string' && item.goal.trim() !== '' ? item.goal.trim() : '（没有目标句）'

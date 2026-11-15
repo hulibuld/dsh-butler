@@ -14,6 +14,45 @@ import { resolveService } from '../lib/host-api.js'
 import { recordAudit } from '../core/audit.js'
 import { readSettings, toAgentOptions } from '../core/settings.js'
 
+/**
+ * 思考强度档位表：policy 的四档 → 宿主实际枚举。
+ *
+ * 宿主只认 `low` / `high` / `max`（buddy 渠道实测），而 `model/policy.js` 产出
+ * `low` / `medium` / `high` / `inherited`。medium 落 `high` 而不是 `max`：
+ * 中档任务不值得按最高档烧钱。空串与 `inherited` 都不传 —— 「继承宿主」不是一个值，
+ * 是不设这个键。`max` 不在 policy 的词汇里，但它是宿主的合法枚举，显式传就原样透传。
+ *
+ * 映射只此一处，读的人不必满文件找 if。
+ */
+export const EFFORT_TO_HOST = Object.freeze({
+  '': '',
+  inherited: '',
+  low: 'low',
+  medium: 'high',
+  high: 'high',
+  max: 'max',
+})
+
+/**
+ * 把 policy 的一个 effort 翻成宿主认得的档位。
+ *
+ * 三种结局分开报，调用方才能区分「本来就该继承」与「传了个野值」：
+ *   - 命中非空档位 → `{ effort: 'low'|'high'|'max', applied: true, known: true }`
+ *   - 空串 / inherited → `{ effort: '', applied: false, known: true }`（正常继承）
+ *   - 表里没有 → `{ effort: '', applied: false, known: false }`（不抛异常）
+ *
+ * @param {unknown} effort
+ * @returns {{ requested: string, effort: string, applied: boolean, known: boolean }}
+ */
+export function effortToHost(effort) {
+  const requested = typeof effort === 'string' ? effort.trim().toLowerCase() : ''
+  if (!Object.prototype.hasOwnProperty.call(EFFORT_TO_HOST, requested)) {
+    return { requested, effort: '', applied: false, known: false }
+  }
+  const mapped = EFFORT_TO_HOST[requested]
+  return { requested, effort: mapped, applied: mapped !== '', known: true }
+}
+
 /** 本模块会返回的失败码。 */
 export const SESSION_ERROR_CODES = Object.freeze([
   CODES.SESSION_FACTORY_MISSING,
@@ -41,7 +80,10 @@ function sessionFactoryOf(host) {
  *
  * @param {{ sessionId?: string, workOrderId?: string, preset?: string, cwd?: string,
  *           parentAgent?: object, strictParent?: boolean, meta?: object, agentOptions?: object,
- *           estimatedCostUsd?: number, signal?: { aborted?: boolean } }} [input]
+ *           effort?: string, estimatedCostUsd?: number, signal?: { aborted?: boolean } }} [input]
+ *
+ * `effort` 直接收 `model/policy.js` `chooseModel()` 算出的那个字符串（low/medium/high/inherited），
+ * 本函数负责折进 `agentOptions.reasoningEffort`；映射表见 `EFFORT_TO_HOST`，不认识的值不传也不抛。
  * @param {{ host?: object, logger?: object, config?: object, workOrderRoot?: string }} [deps]
  * @returns {Promise<object>}
  */
@@ -136,6 +178,37 @@ export async function createSession(input = {}, deps = {}) {
     }
   }
 
+  // 5.6 思考强度：policy 的 effort 折进同一份 agentOptions 的 reasoningEffort。
+  //
+  //     为什么是「折进」而不是「另传一个键」：宿主 agents.create 只认
+  //     agentOptions.{provider,model,reasoningEffort} 三件套，档位只能长在那份对象里。
+  //     为什么 provider/model 与档位要互相独立：设置页常见的组合就是「选了渠道和模型、
+  //     没选档位」（core/settings.js 的 toAgentOptions 这时不写 reasoningEffort 键），
+  //     那一格必须能被 policy 的 effort 单独填上，反之亦然。
+  //
+  //     优先级（只有三档，写死在这里，别处不再判）：
+  //       ① 调用方显式给了 agentOptions.reasoningEffort → 听调用方的，effort 不覆盖
+  //       ② input.effort 能翻成宿主档位（low/high/max）→ 写进去
+  //       ③ 其余（空串 / inherited / 不认识的值）→ 键不出现，继承宿主
+  const effort = effortToHost(input.effort)
+  let effortApplied = false
+  let effortSource = 'inherited'
+  if (effort.applied) {
+    const explicitEffort = agentOptions && typeof agentOptions === 'object' ? agentOptions.reasoningEffort : undefined
+    const explicitSet = typeof explicitEffort === 'string' && explicitEffort.trim() !== ''
+    if (explicitSet) {
+      // = 'agentOptions'：调用方自己点过档位，policy 的建议不该盖掉它。
+      effortSource = 'agentOptions'
+    } else {
+      effortApplied = true
+      effortSource = 'policy'
+      agentOptions = { ...(agentOptions && typeof agentOptions === 'object' ? agentOptions : {}), reasoningEffort: effort.effort }
+    }
+  } else if (effort.requested !== '' && effort.known !== true) {
+    // 野值：不传、不抛，只在返回体里标出来，让人知道这一格没生效。
+    effortSource = 'unknown'
+  }
+
   // 6. 创建：最多重试一次（写死在调用点，不是调度器）
   const options = buildOptions({ ...input, preset, parentAgent, ...(agentOptions ? { agentOptions } : {}) })
   let handle
@@ -173,7 +246,12 @@ export async function createSession(input = {}, deps = {}) {
     preset: preset === '' ? 'inherited' : preset,
     orphan,
     audit: audit.ok === true ? { written: audit.written } : { written: false, code: audit.code },
-    ...(settingsUsed ? { agentOptions: { ...agentOptions } } : {}),
+    ...(settingsUsed || effortApplied ? { agentOptions: { ...agentOptions } } : {}),
+    // 思考强度这一格到底怎么落的：true 才表示真的写进了宿主 agentOptions。
+    // 野值（表里没有的档位名）在这里是 false + effortSource 'unknown'，不抛异常。
+    effortApplied,
+    effortSource,
+    ...(effort.requested === '' ? {} : { effortRequested: effort.requested }),
     ...(handle && typeof handle.dispose === 'function' ? { dispose: handle.dispose } : {}),
   }
 }

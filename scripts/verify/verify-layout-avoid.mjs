@@ -309,10 +309,25 @@ const GAP = 12 // 与 client.js 的 AVOID_GAP 同值；下面第 1 条用例会�
     migrated && byKey.board.h === 256,
     migrated ? `board h=${byKey.board.h}（旧存 340）` : '没拿到迁移后的状态'
   )
+  // 便签在 layoutRev 5 里从 clock 卡的 mode 拆成独立卡：旧档 clock+mode:'notes' 的条目
+  // 必须真的变成一张 notes 卡（在 extra 通道里，key 以 notes 开头），clock 自己不再带 mode。
+  const notesCards = migrated
+    ? [...migrated.widgets, ...(Array.isArray(migrated.extra) ? migrated.extra : [])].filter((spec) => /^notes/.test(spec.key))
+    : []
   check(
-    '用例⑬迁移保留用户偏好（开关、任务类型、尺寸、便签模式）',
-    migrated && migrated.enabled === true && migrated.policy.taskType === 'team' && migrated.policy.size === '中' && byKey.clock.mode === 'notes',
-    migrated ? `enabled=${migrated.enabled} taskType=${migrated.policy.taskType} size=${migrated.policy.size} clock.mode=${byKey.clock.mode}` : '没有状态'
+    '用例⑬迁移保留用户偏好（开关、任务类型、尺寸、便签拆成独立卡）',
+    Boolean(migrated) &&
+      migrated.enabled === true &&
+      migrated.policy.taskType === 'team' &&
+      migrated.policy.size === '中' &&
+      byKey.clock.mode === undefined &&
+      notesCards.length === 1 &&
+      notesCards[0].type === 'notes',
+    migrated
+      ? `enabled=${migrated.enabled} taskType=${migrated.policy.taskType} size=${migrated.policy.size} clock.mode=${byKey.clock.mode} notes 卡=${
+          notesCards.length ? notesCards.map((spec) => `${spec.key}/${spec.type} ${spec.anchor} ${spec.ox},${spec.oy} ${spec.w}×${spec.h}`).join(', ') : '没有'
+        }`
+      : '没有状态'
   )
   // 迁移后的四张卡在真机上必须自己就不相交 —— 这才是「修好了」的最终判据。
   const viewport = { w: 1000, h: 813 }
@@ -330,8 +345,11 @@ const GAP = 12 // 与 client.js 的 AVOID_GAP 同值；下面第 1 条用例会�
 // —— 用例 14：同版本内的用户拖动必须保留（不能为了修 bug 把用户布局也清了） ——
 // 旧存档里的 `enabled:false` 不再生效：那个总闸已经拆了，界面常驻。
 {
+  // 布局版本必须跟着 client.js 走 —— 写死数字会在下次改 LAYOUT_REV 时把这条用例变成假绿/假红。
+  const revMatch = source.match(/\bLAYOUT_REV\s*=\s*(\d+)/)
+  const layoutRev = revMatch ? Number(revMatch[1]) : NaN
   const saved = JSON.stringify({
-    layoutRev: 4,
+    layoutRev,
     policy: { taskType: '', size: '' },
     widgets: [
       { key: 'board', anchor: 'tl', ox: 40, oy: 90, w: 300, h: 200, mode: 'clock' },
@@ -348,8 +366,19 @@ const GAP = 12 // 与 client.js 的 AVOID_GAP 同值；下面第 1 条用例会�
   const board = kept ? kept.widgets.find((w) => w.key === 'board') : null
   check(
     '用例⑭同一布局版本内用户的拖动保留，且界面不再有总闸',
-    board && board.anchor === 'tl' && board.ox === 40 && board.oy === 90 && board.w === 300 && board.h === 200 && kept.enabled === true,
-    board ? `board ${board.anchor} ${board.ox},${board.oy} ${board.w}×${board.h}，enabled=${kept.enabled}` : '没有状态'
+    Number.isFinite(layoutRev) &&
+      board &&
+      board.anchor === 'tl' &&
+      board.ox === 40 &&
+      board.oy === 90 &&
+      board.w === 300 &&
+      board.h === 200 &&
+      kept.enabled === true,
+    Number.isFinite(layoutRev)
+      ? board
+        ? `layoutRev=${layoutRev}（从 client.js 解析）board ${board.anchor} ${board.ox},${board.oy} ${board.w}×${board.h}，enabled=${kept.enabled}`
+        : '没有状态'
+      : '没能从 client.js 解析出 LAYOUT_REV'
   )
 }
 

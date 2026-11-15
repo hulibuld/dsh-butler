@@ -23,10 +23,12 @@ import { checkDshVersion, compareVersions, satisfies, DSH_RANGE } from '../src/l
 import { createLogger } from '../src/lib/log.js'
 import { budgetAttention, isInterruptWorthy } from '../src/services/attention-budget.js'
 import { SUMMARY_CHAR_MAX } from '../src/host/terminal-report.js'
+import { handleTerminalReport } from '../src/host/index.js'
 import { mkdtempSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createSession as launchSession } from '../src/session/launcher.js'
+import { createSession as launchSession, effortToHost, EFFORT_TO_HOST } from '../src/session/launcher.js'
+import { chooseModel } from '../src/model/policy.js'
 
 let failed = 0
 const lines = []
@@ -608,7 +610,7 @@ async function main() {
 
   // 9. 工具 DSL
   const tools = createButlerTools({ host: {}, config: normalizeConfig().config, logger: createLogger('error'), service: svc })
-  ok('工具 3 个', tools.length === 3 && tools.some((t) => t.name === 'plugin_team') && tools.some((t) => t.name === 'butler_board'))
+  ok('工具 4 个', tools.length === 4 && tools.some((t) => t.name === 'plugin_team') && tools.some((t) => t.name === 'butler_board'))
   ok('工具描述三句内', tools.find((t) => t.name === 'plugin_team').description.split('。').filter(Boolean).length <= 3)
   ok('工具参数不冗余', Object.keys(tools.find((t) => t.name === 'plugin_team').parameters.properties).join() === 'objective,action,workOrderId,confirmId,evidence,pinned,template')
   const toolResult = await tools.find((t) => t.name === 'plugin_team').execute({ objective: '做插件', action: 'plan' })
@@ -634,7 +636,7 @@ async function main() {
   const main = makeHost({ agentTeams: fakeTeams })
   const dispose = apply(main.host, {})
   ok('命令注册 3 条', main.registered.commands.length === 3)
-  ok('工具注册 3 个', main.registered.tools.length === 3)
+  ok('工具注册 4 个', main.registered.tools.length === 4)
   ok('服务 pluginTeam 已挂载', main.registered.services.get(SERVICE_NAME) !== undefined)
   ok('副作用已注册', main.registered.effects >= 1)
   ok('监听两事件', main.registered.listeners.length === 2)
@@ -677,6 +679,166 @@ async function main() {
   disposeProvideB()
   ok('QF-11 (unprovide/delete) dispose 后 host.pluginTeam 不存在', provideWithoutDisposer.pluginTeam === undefined)
 
+  // t3：看板写口背后的三条用户可推边（cancel / close / resume）。
+  // 只测桥端点会调到的那几个服务方法；推进本身仍走 store.advance，不另造路径。
+  const writeStore = createWorkOrderStore({ logger: createLogger('error') })
+  const writeBuilt = createTeamService({ host: {}, config: normalizeConfig().config, logger: createLogger('error'), store: writeStore.store })
+  const wsvc = writeBuilt.service
+
+  // ① draft → confirmed 仍从 confirm 走；② confirmed 之后可以被用户取消。
+  const cancelPlan = await wsvc.planWorkOrder({ objective: 't3 取消测试单' })
+  const confirmedIt = await wsvc.confirmWorkOrder({ workOrderId: cancelPlan.workOrderId })
+  ok('confirmed 走 confirm 后状态是 confirmed', confirmedIt.ok === true && confirmedIt.status === 'confirmed', confirmedIt.code ? `${confirmedIt.code} ${confirmedIt.message}` : '')
+  const cancelledIt = await wsvc.cancelWorkOrder({ workOrderId: cancelPlan.workOrderId })
+  ok('cancel 一条 confirmed 单成功', cancelledIt.ok === true && cancelledIt.status === 'cancelled' && cancelledIt.from === 'confirmed', cancelledIt.code ? `${cancelledIt.code} ${cancelledIt.message}` : '')
+
+  // ③ 已收工（closed）是终态，再点取消必须被拒，而且话要能直接给人看。
+  const closedPlan = await wsvc.planWorkOrder({ objective: 't3 收工状态测试单' })
+  const closedId = closedPlan.workOrderId
+  writeStore.store.advance(closedId, 'confirmed', 'user')
+  writeStore.store.advance(closedId, 'dispatched', 'butler')
+  writeStore.store.advance(closedId, 'running', 'executor')
+  writeStore.store.advance(closedId, 'reported', 'executor')
+  const reachedClosed = writeStore.store.advance(closedId, 'closed', 'user')
+  ok('夹具把单推到 closed', reachedClosed.ok === true && reachedClosed.workOrder.status === 'closed')
+  const cancelClosed = await wsvc.cancelWorkOrder({ workOrderId: closedId })
+  ok(
+    'cancel 一条 closed 单被拒且 message 可读',
+    cancelClosed.ok === false &&
+      cancelClosed.code === 'E_TASK_CONTRACT_INVALID' &&
+      /不能取消/.test(cancelClosed.message) &&
+      cancelClosed.nextStep?.back !== undefined &&
+      cancelClosed.nextStep.back.length > 0,
+    cancelClosed.message ?? '',
+  )
+
+  // ④ 还在跑的单不能直接收工；⑤ 断过的单可以接着干。
+  const runningPlan = await wsvc.planWorkOrder({ objective: 't3 运行中测试单' })
+  const runningId = runningPlan.workOrderId
+  writeStore.store.advance(runningId, 'confirmed', 'user')
+  writeStore.store.advance(runningId, 'dispatched', 'butler')
+  const reachedRunning = writeStore.store.advance(runningId, 'running', 'executor')
+  const closeRunning = await wsvc.closeWorkOrder({ workOrderId: runningId })
+  ok(
+    'close 一条 running 单被拒',
+    reachedRunning.ok === true && closeRunning.ok === false && closeRunning.code === 'E_TASK_CONTRACT_INVALID' && closeRunning.status === 'running',
+    closeRunning.message ?? '',
+  )
+  const reachedInterrupted = writeStore.store.advance(runningId, 'interrupted', 'butler:scan')
+  const resumedIt = await wsvc.resumeWorkOrder({ workOrderId: runningId })
+  ok('resume 一条 interrupted 单回到 running', reachedInterrupted.ok === true && resumedIt.ok === true && resumedIt.status === 'running', resumedIt.code ? `${resumedIt.code} ${resumedIt.message}` : '')
+  ok('三条写方法都挂上了服务对象', ['cancelWorkOrder', 'closeWorkOrder', 'resumeWorkOrder'].every((name) => typeof wsvc[name] === 'function'))
+
+  // t5：policy 算出的 effort 接进建会话。映射只此一处，三档各测一条。
+  ok('档位表三档齐全', EFFORT_TO_HOST.medium === 'high' && EFFORT_TO_HOST.low === 'low' && EFFORT_TO_HOST.high === 'high' && EFFORT_TO_HOST.inherited === '')
+  const mappedMedium = effortToHost('medium')
+  ok('medium 映射到 high（不是 max，省钱）', mappedMedium.effort === 'high' && mappedMedium.applied === true && mappedMedium.known === true, JSON.stringify(mappedMedium))
+  const mappedInherited = effortToHost('inherited')
+  ok('inherited 不落档位（不传）', mappedInherited.effort === '' && mappedInherited.applied === false && mappedInherited.known === true, JSON.stringify(mappedInherited))
+  const mappedWild = effortToHost('turbo')
+  ok('野值不落档位、不抛异常', mappedWild.effort === '' && mappedWild.applied === false && mappedWild.known === false && mappedWild.requested === 'turbo', JSON.stringify(mappedWild))
+
+  // 端到端：宿主 create 真收到的 agentOptions.reasoningEffort 才算数。
+  const effortArgs = []
+  const effortHost = { agents: { create: async (options) => { effortArgs.push(options); return { dispose: () => {} } }, list: () => [] } }
+  const effortDeps = { host: effortHost, config: normalizeConfig().config, logger: createLogger('error'), workOrderRoot: '' }
+  const mediumRun = await launchSession({ preset: '', effort: 'medium' }, effortDeps)
+  ok('medium 会话把 reasoningEffort=high 递给宿主', mediumRun.ok === true && mediumRun.effortApplied === true && effortArgs[0]?.agentOptions?.reasoningEffort === 'high', JSON.stringify(mediumRun.effortSource))
+  const inheritedRun = await launchSession({ preset: '', effort: 'inherited' }, effortDeps)
+  ok('inherited 会话不传 reasoningEffort', inheritedRun.ok === true && inheritedRun.effortApplied === false && effortArgs[1]?.agentOptions === undefined, JSON.stringify(effortArgs[1]?.agentOptions))
+  const wildRun = await launchSession({ preset: '', effort: 'turbo' }, effortDeps)
+  ok('野值会话不传档位且不抛', wildRun.ok === true && wildRun.effortApplied === false && wildRun.effortSource === 'unknown' && effortArgs[2]?.agentOptions === undefined, JSON.stringify(effortArgs[2]?.agentOptions))
+
+  // 组合：设置给了 provider/model 但没给 reasoningEffort —— 两格必须各自生效。
+  const effortHome = mkdtempSync(join(tmpdir(), 'butler-effort-'))
+  mkdirSync(join(effortHome, 'butler'), { recursive: true })
+  writeFileSync(join(effortHome, 'butler', 'settings.json'), JSON.stringify({
+    defaultModel: { provider: 'a', model: 'm-one', reasoningEffort: '' },
+  }), 'utf8')
+  const comboRun = await launchSession({ preset: '', effort: 'low' }, { ...effortDeps, workOrderRoot: join(effortHome, 'butler', 'work_orders') })
+  ok(
+    '设置给 provider/model、policy 给档位，两者同时生效',
+    comboRun.ok === true &&
+      effortArgs[3]?.agentOptions?.provider === 'a' &&
+      effortArgs[3]?.agentOptions?.model === 'm-one' &&
+      effortArgs[3]?.agentOptions?.reasoningEffort === 'low',
+    JSON.stringify(effortArgs[3]?.agentOptions),
+  )
+  // 显式点了档位的调用方不被 policy 覆盖。
+  const explicitEffortRun = await launchSession({ preset: '', effort: 'low', agentOptions: { provider: 'p3', model: 'm-three', reasoningEffort: 'max' } }, effortDeps)
+  ok(
+    '调用方自己点了档位时 policy 不覆盖',
+    explicitEffortRun.ok === true && explicitEffortRun.effortApplied === false && explicitEffortRun.effortSource === 'agentOptions' && effortArgs[4]?.agentOptions?.reasoningEffort === 'max',
+    JSON.stringify(effortArgs[4]?.agentOptions),
+  )
+
+  // 调用点：team-service 的 createSession 只透传 policy 的结论，不重算。
+  const passthroughArgs = []
+  const passthroughHost = { agents: { create: async (options) => { passthroughArgs.push(options); return { dispose: () => {} } }, list: () => [] } }
+  const passthroughStore = createWorkOrderStore({ logger: createLogger('error') })
+  const passthroughBuilt = createTeamService({ host: passthroughHost, config: normalizeConfig().config, logger: createLogger('error'), store: passthroughStore.store })
+  const decision = chooseModel({ taskType: 'team', writeScope: ['a.js'], reviewCount: 1, failureCount: 0 })
+  const passthroughRun = await passthroughBuilt.service.createSession({ sessionId: 's-effort', decision })
+  ok(
+    'team-service.createSession 把 policy 的 effort 透传给宿主',
+    decision.effort === 'medium' && passthroughRun.ok === true && passthroughArgs[0]?.agentOptions?.reasoningEffort === 'high',
+    JSON.stringify({ effort: decision.effort, sent: passthroughArgs[0]?.agentOptions }),
+  )
+  // t6：子会话干完活，除了回 origin_session，还要给 Butler 主会话送一条带结论的人话消息。
+  // 回流是附加动作：没配主会话就只投一次；第二次失败不许影响第一次与状态推进。
+  const t6Store = createWorkOrderStore({ logger: createLogger('error') })
+  const t6Report = async (spec) => {
+    const options = spec || {}
+    const made = t6Store.store.create({ goal: 't6 回流测试单', meta: { origin_session: options.origin || 'origin-sess' } })
+    const id = made.workOrder.meta.id
+    t6Store.store.advance(id, 'confirmed', 'user')
+    t6Store.store.advance(id, 'dispatched', 'butler')
+    t6Store.store.advance(id, 'running', 'executor')
+    t6Store.store.recordDispatch(id, ['T1'])
+    const calls = []
+    const deliver = async (sessionId, text) => {
+      calls.push({ sessionId, text })
+      if (options.throwSecond === true && calls.length === 2) throw new Error('第二条通道炸了')
+      return { ok: true }
+    }
+    const settings = { defaultModel: { provider: '', model: '', reasoningEffort: '' }, butlerSessionId: options.butler || '' }
+    const result = await handleTerminalReport(
+      { workOrderId: id, taskId: 'T1', outcome: 'succeeded', summary: ['第一行结论', '第二条'] },
+      { store: t6Store.store, logger: createLogger('error'), deliver, settings },
+    )
+    return { id, calls, result }
+  }
+
+  const t6Empty = await t6Report({ butler: '' })
+  ok(
+    't6 butlerSessionId 空时只投一次',
+    t6Empty.result.ok === true && t6Empty.calls.length === 1 && t6Empty.result.butlerWoken === false && t6Empty.result.butlerWakeError === undefined,
+    JSON.stringify(t6Empty.calls.map((call) => call.sessionId)),
+  )
+
+  const t6Two = await t6Report({ butler: 'butler-sess' })
+  ok(
+    't6 配了主会话时投两次，第二条带单号与结论',
+    t6Two.result.ok === true &&
+      t6Two.result.woken === true &&
+      t6Two.result.butlerWoken === true &&
+      t6Two.calls.length === 2 &&
+      t6Two.calls[1].sessionId === 'butler-sess' &&
+      t6Two.calls[1].text.includes(t6Two.id) &&
+      t6Two.calls[1].text.includes('succeeded'),
+    JSON.stringify(t6Two.calls.map((call) => call.sessionId)),
+  )
+
+  const t6Throw = await t6Report({ butler: 'butler-boom', throwSecond: true })
+  ok(
+    't6 第二次投递抛错时第一次仍成功、butlerWoken 为 false',
+    t6Throw.result.ok === true &&
+      t6Throw.result.woken === true &&
+      t6Throw.result.butlerWoken === false &&
+      t6Throw.result.butlerWakeError === '第二条通道炸了' &&
+      t6Throw.result.status === 'reported',
+    JSON.stringify({ butlerWoken: t6Throw.result.butlerWoken, butlerWakeError: t6Throw.result.butlerWakeError }),
+  )
   console.log(lines.join('\n'))
   console.log(`\n${lines.length - failed}/${lines.length} 通过${failed ? `，${failed} 条失败` : ''}`)
   process.exit(failed === 0 ? 0 : 1)

@@ -63,6 +63,9 @@ const SUITES = [
   'suite-bridge.mjs',
   'suite-client-widgets.mjs',
   'suite-guide.mjs',
+  'suite-workspace-guide.mjs',
+  'suite-speech.mjs',
+  'suite-router.mjs',
 ]
 const BASELINE = 202
 
@@ -425,7 +428,7 @@ const seam = [
   { name: 'origin_session 取自发起者，不再是 unattributed', ok: seamOrigin === 'sess-seam' },
   { name: 'team-service 不在顶层 import 确认卡（断循环依赖）', ok: !readFileSync(join(here, '..', 'src', 'services', 'team-service.js'), 'utf8').split('\n').some((line) => /^import .*surface\/confirm\.js/.test(line)) },
   { name: 'cordis.patch.yml 里每个键都能在 CONFIG_SCHEMA 里查到（无死键）', ok: patchConfigPaths.length > 0 && patchConfigPaths.every((path) => pathExists(CONFIG_SCHEMA, path)) },
-  { name: '宿主接受 ToolDefinition（register + schemas 往返）', ok: toolRoundTrip.registered === 3 && toolRoundTrip.schemaNames.join(',') === 'dev_hub_route,plugin_team,butler_board' },
+  { name: '宿主接受 ToolDefinition（register + schemas 往返）', ok: toolRoundTrip.registered === 4 && toolRoundTrip.schemaNames.join(',') === 'dev_hub_route,plugin_team,butler_board,butler_route' },
   { name: '终端事件真的会被触发（listener → onReport 有报告回来）', ok: fired.ok === true && fired.reports > 0 },
   { name: '触发回来的报告对上了工单号（不是空报告）', ok: fired.workOrderId === 'wo-fired' },
   { name: 'bridge.wake 投递成功 → woken:true', ok: wakeProbe.delivered.ok === true && wakeProbe.delivered.woken === true },

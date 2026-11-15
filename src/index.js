@@ -24,6 +24,8 @@ import { applyClientBridge } from './web/index.js'
 import { SERVICE_NAME, createTeamService, currentInitiatorOf } from './services/team-service.js'
 import { createWorkOrderStore } from './services/work-order-store.js'
 import { ensureGuide } from './core/guide.js'
+import { AGENTS_GUIDE_VERSION, ensureButlerAgents } from './core/butler-workspace-guide.js'
+import { rotateBeaconIfNeeded } from './core/beacon.js'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
@@ -374,6 +376,29 @@ export function apply(host, rawConfig) {
   })
   if (guide.action === 'wrote') logger.info(`首次使用说明已写到桌面：${guide.file}`)
   else if (guide.action === 'failed') logger.warn(`首次使用说明没写成（${guide.reason}）`) 
+
+  // Butler 工作区说明（必加②「主会话首启引导」）。
+  //
+  // 宿主侧的 dsh-agent-instructions 会把工作区根的 AGENTS.md 自动注入该工作区的每个会话，
+  // 所以放一份进 Butler 工作区，主会话一开就带着「我是谁 / 何时派活 / 交底带什么」。
+  // 只在文件不存在时写一次：用户改过的版本是权威版本，覆盖它等于替用户做决定。
+  // 同样放在装配末段，且 ensureButlerAgents 内部保证不抛。
+  const workspaceGuide = ensureButlerAgents({
+    workOrderRoot,
+    logger,
+    version: AGENTS_GUIDE_VERSION,
+  })
+  if (workspaceGuide.action === 'wrote') logger.info(`Butler 工作区说明已写：${workspaceGuide.file}`)
+  else if (workspaceGuide.action === 'failed') logger.warn(`Butler 工作区说明没写成（${workspaceGuide.reason}）`)
+
+  // 客户端自证信标（diag/beacon.jsonl）的启动期滚动。
+  //
+  // 只在文件已经超过上限时才改名成 beacon.1.jsonl（只留一份）：装配期做一次就够了，
+  // 装定时器去盯它会把「一个旁路诊断文件」变成常驻任务。**不删文件、不按天数过期**
+  // —— 信标是现场证据，过期不等于没用。滚动失败只 warn，绝不影响装配。
+  const beaconRotation = rotateBeaconIfNeeded({ workOrderRoot })
+  if (beaconRotation.action === 'rotated') logger.info(`客户端信标已滚动：${beaconRotation.rolled}（上一份 ${beaconRotation.size} 字节）`)
+  else if (beaconRotation.action === 'failed') logger.warn(`客户端信标滚动失败（${beaconRotation.reason}）：${beaconRotation.message}`)
 
   const toolsSummary = toolsRegistration && toolsRegistration.ok === true
     ? `${butlerTools.length} 个工具`

@@ -212,6 +212,40 @@ export function toMs(value) {
   return null
 }
 
+/**
+ * 停滞判据的单一真源（t7）：只认三个「本该在动」的状态，`updated_at` 距今超过 24 小时算卡住。
+ *
+ * 为什么放在这里：`listWorkOrders` 派生 `stalled`、仪表盘健康段数「卡住几单」，两处必须是同一套口径；
+ * 各抄一份迟早会漂（一边认 `>` 一边认 `>=`、一边认数字时间一边不认）。时间解析复用上面的 `toMs`。
+ *
+ * 三条已定语义（读数时判，不落盘、不装定时器）：
+ *   - 只用 `>` 不用 `>=`：整 24 小时判不卡，免得刚满一天的单因毫秒抖动被标成卡住；
+ *   - 时间缺失、为空、解析不出来一律判不卡、不抛错 —— 面板不能因为一张单的时间坏了就打不开；
+ *   - 同一批读数必须共用一个 `now`，否则边界会抖。
+ */
+export const STALLED_THRESHOLD_MS = 24 * 60 * 60 * 1000
+
+/** 「本该在动」的三个状态：只有它们能谈「卡住」。 */
+export const STALLED_STATUSES = Object.freeze(['confirmed', 'dispatched', 'running'])
+
+/**
+ * 这张单算不算卡住。
+ *
+ * 时间字段三种形态都认：`updated_at`（工单 store 的投影）、`meta.updated_at`（盘上原样）、
+ * `updatedAt`（仪表盘 fs IO 的驼峰投影）—— 同一张单从两条路读回来必须判成同一个结果。
+ *
+ * @param {{ status?: string, updated_at?: unknown, updatedAt?: unknown, meta?: { updated_at?: unknown } }} item
+ * @param {number} [now] 毫秒时间戳；一批读数只取一次
+ * @returns {boolean}
+ */
+export function isStalledOrder(item, now = Date.now()) {
+  if (!STALLED_STATUSES.includes(item?.status)) return false
+  const at = toMs(item?.updated_at ?? item?.meta?.updated_at ?? item?.updatedAt)
+  if (at === null) return false
+  const nowMs = typeof now === 'number' && Number.isFinite(now) ? now : Date.now()
+  return nowMs - at > STALLED_THRESHOLD_MS
+}
+
 export function lazyStatusOf(record, now = Date.now(), thresholds = {}) {
   const updatedAt = toMs(record && record.meta ? record.meta.updated_at : undefined) ?? NaN
   if (!Number.isFinite(updatedAt)) return { suggested: null, elapsedMs: 0 }

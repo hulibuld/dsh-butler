@@ -19,7 +19,7 @@
  * 不在 package.json 的 files 白名单里，不会被打进包。
  */
 
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -36,8 +36,18 @@ import {
   policyRoute,
   presetsRoute,
   settingsRoute,
+  beaconRoute,
 } from '../src/web/routes.js'
 import { recordAudit } from '../src/core/audit.js'
+import {
+  BEACON_FIELD_MAX,
+  BEACON_FILE_NAME,
+  beaconFile,
+  diagRoot,
+  normalizeBeacon,
+  rotateBeaconIfNeeded,
+} from '../src/core/beacon.js'
+import { BUTLER_SESSION_ID_MAX } from '../src/core/settings.js'
 import { CHANNEL_MODEL_LIMIT } from '../src/model/channels.js'
 import { RATE_WINDOW_MS, createRateTracker } from '../src/host/rate-tracker.js'
 import { attachChangedChannel, emitChanged } from '../src/web/changed.js'
@@ -256,8 +266,8 @@ async function main() {
 
   const routes = createBridgeRoutes({ runtime: makeRuntime(undefined), channel: createEventChannel() })
 
-  ok('桥恰好八条路由', routes.length === 8, `实际 ${routes.length} 条`)
-  ok('八条路由 kind 全部是 exact', routes.every((route) => route.kind === 'exact'), routes.map((route) => route.kind).join(','))
+  ok('桥恰好十条路由（八条读端点 + 语音两条）', routes.length === 10, `实际 ${routes.length} 条`)
+  ok('十条路由 kind 全部是 exact', routes.every((route) => route.kind === 'exact'), routes.map((route) => route.kind).join(','))
   ok('/board 路径逐字', BRIDGE_PATHS.board === '/api/dsh-butler/board', BRIDGE_PATHS.board)
   ok('/dashboard 路径逐字', BRIDGE_PATHS.dashboard === '/api/dsh-butler/dashboard', BRIDGE_PATHS.dashboard)
   ok('/policy 路径逐字', BRIDGE_PATHS.policy === '/api/dsh-butler/policy', BRIDGE_PATHS.policy)
@@ -266,8 +276,14 @@ async function main() {
   ok('/settings 路径逐字', BRIDGE_PATHS.settings === '/api/dsh-butler/settings', BRIDGE_PATHS.settings)
   ok('/presets 路径逐字', BRIDGE_PATHS.presets === '/api/dsh-butler/presets', BRIDGE_PATHS.presets)
   ok('/events 路径逐字', BRIDGE_PATHS.events === '/api/dsh-butler/events', BRIDGE_PATHS.events)
+  ok('/speech 路径逐字', BRIDGE_PATHS.speech === '/api/dsh-butler/speech', BRIDGE_PATHS.speech)
   ok(
-    '路由顺序是 board → dashboard → policy → audit → rate → settings → presets → events',
+    '/speech-capabilities 路径逐字（连字符，不是驼峰）',
+    BRIDGE_PATHS.speechCapabilities === '/api/dsh-butler/speech-capabilities',
+    BRIDGE_PATHS.speechCapabilities,
+  )
+  ok(
+    '路由顺序是 board → dashboard → policy → audit → rate → settings → presets → events → speech → speech-capabilities',
     routes.map((route) => route.path).join(',') === [
       BRIDGE_PATHS.board,
       BRIDGE_PATHS.dashboard,
@@ -277,6 +293,8 @@ async function main() {
       BRIDGE_PATHS.settings,
       BRIDGE_PATHS.presets,
       BRIDGE_PATHS.events,
+      BRIDGE_PATHS.speech,
+      BRIDGE_PATHS.speechCapabilities,
     ].join(','),
     routes.map((route) => route.path).join(','),
   )
@@ -1355,6 +1373,329 @@ async function main() {
     '/presets 宿主 list 抛错时回 500 并带上原因，不静默成空清单',
     presetBoom.status === 500 && String(presetBoom.json?.message ?? '').includes('roster 读不出来'),
     presetBoom.text.slice(0, 140),
+  )
+
+  // ── /settings 的 butlerSessionId 写入口（t13） ─────────────────────────────
+  // 回流落点原来只有读没有写：t6 会把子会话终态结果投给这个会话，可没人能把它写进来。
+  // 这里用一棵干净的临时根，逐条钉住「单写 / 一起写 / 空串算给了 / 没给是纯读 / 非法不落盘」。
+  const t13Root = join(mkdtempSync(join(tmpdir(), 'dsh-butler-bridge-bsid-')), 'butler', 'work_orders')
+  mkdirSync(t13Root, { recursive: true })
+  const t13Runtime = { service: undefined, home, workOrderRoot: t13Root }
+  const t13File = join(dirname(t13Root), 'settings.json')
+
+  const t13Read = makeRes()
+  await settingsRoute({ runtime: t13Runtime })(makeReq({ body: {} }), t13Read)
+  ok(
+    't13 纯读时回 existed / 不带 saved，且 butlerSessionId 是空串',
+    t13Read.status === 200 &&
+      t13Read.json?.data?.ok === true &&
+      !('saved' in (t13Read.json?.data ?? {})) &&
+      t13Read.json?.data?.settings?.butlerSessionId === '' &&
+      t13Read.json?.data?.existed === false,
+    t13Read.text.slice(0, 200),
+  )
+  ok('t13 纯读不产生 settings.json', !existsSync(t13File), t13File)
+
+  const t13Session = makeRes()
+  await settingsRoute({ runtime: t13Runtime })(makeReq({ body: { butlerSessionId: 'sess-abc' } }), t13Session)
+  ok(
+    't13 只给 butlerSessionId 时写盘并回 saved:true，settings 里读得到',
+    t13Session.status === 200 &&
+      t13Session.json?.data?.saved === true &&
+      t13Session.json?.data?.settings?.butlerSessionId === 'sess-abc' &&
+      t13Session.json?.data?.path === t13File,
+    t13Session.text.slice(0, 240),
+  )
+  ok('t13 只给 butlerSessionId 也真的落了盘', existsSync(t13File), t13File)
+
+  const t13Both = makeRes()
+  await settingsRoute({ runtime: t13Runtime })(
+    makeReq({ body: { defaultModel: { provider: 'buddy', model: 'deepseek-v4.1-flash', reasoningEffort: 'high' }, butlerSessionId: 'sess-both' } }),
+    t13Both,
+  )
+  ok(
+    't13 defaultModel 与 butlerSessionId 可以一起给，两个都写进去',
+    t13Both.status === 200 &&
+      t13Both.json?.data?.saved === true &&
+      t13Both.json?.data?.settings?.defaultModel?.provider === 'buddy' &&
+      t13Both.json?.data?.settings?.butlerSessionId === 'sess-both',
+    t13Both.text.slice(0, 240),
+  )
+
+  const t13Merge = makeRes()
+  await settingsRoute({ runtime: t13Runtime })(
+    makeReq({ body: { defaultModel: { provider: 'other', model: 'm2', reasoningEffort: 'low' } } }),
+    t13Merge,
+  )
+  ok(
+    't13 只给 defaultModel 时是合并，butlerSessionId 不被清掉',
+    t13Merge.status === 200 &&
+      t13Merge.json?.data?.settings?.defaultModel?.provider === 'other' &&
+      t13Merge.json?.data?.settings?.butlerSessionId === 'sess-both',
+    t13Merge.text.slice(0, 240),
+  )
+
+  const t13Empty = makeRes()
+  await settingsRoute({ runtime: t13Runtime })(makeReq({ body: { butlerSessionId: '' } }), t13Empty)
+  const t13EmptyDisk = JSON.parse(readFileSync(t13File, 'utf8'))
+  ok(
+    't13 空串算给了：清掉回流落点并落盘，不是当成没给',
+    t13Empty.status === 200 &&
+      t13Empty.json?.data?.saved === true &&
+      t13Empty.json?.data?.settings?.butlerSessionId === '' &&
+      t13EmptyDisk.butlerSessionId === '',
+    t13Empty.text.slice(0, 200),
+  )
+
+  const t13Trim = makeRes()
+  await settingsRoute({ runtime: t13Runtime })(makeReq({ body: { butlerSessionId: '   sess-trim   ' } }), t13Trim)
+  ok(
+    't13 字符串先 trim 再存',
+    t13Trim.json?.data?.settings?.butlerSessionId === 'sess-trim',
+    t13Trim.text.slice(0, 160),
+  )
+
+  const t13Ignored = makeRes()
+  await settingsRoute({ runtime: t13Runtime })(makeReq({ body: { butlerSessionId: 42 } }), t13Ignored)
+  ok(
+    't13 非字符串按没给处理：不写、不报错，回纯读',
+    t13Ignored.status === 200 &&
+      !('saved' in (t13Ignored.json?.data ?? {})) &&
+      t13Ignored.json?.data?.settings?.butlerSessionId === 'sess-trim',
+    t13Ignored.text.slice(0, 200),
+  )
+
+  const t13TooLong = makeRes()
+  await settingsRoute({ runtime: t13Runtime })(makeReq({ body: { butlerSessionId: 'x'.repeat(BUTLER_SESSION_ID_MAX + 1) } }), t13TooLong)
+  const t13LongDisk = JSON.parse(readFileSync(t13File, 'utf8'))
+  ok(
+    't13 超长按非法拒掉：回 400 + 可读原因，不静默截断、不落盘',
+    t13TooLong.status === 400 &&
+      t13TooLong.json?.ok === false &&
+      String(t13TooLong.json?.message ?? '').includes(String(BUTLER_SESSION_ID_MAX)) &&
+      t13LongDisk.butlerSessionId === 'sess-trim',
+    t13TooLong.text.slice(0, 220),
+  )
+
+  const t13Max = makeRes()
+  await settingsRoute({ runtime: t13Runtime })(makeReq({ body: { butlerSessionId: 'y'.repeat(BUTLER_SESSION_ID_MAX) } }), t13Max)
+  ok(
+    't13 正好 200 字符是合法上限，照写',
+    t13Max.status === 200 && t13Max.json?.data?.settings?.butlerSessionId?.length === BUTLER_SESSION_ID_MAX,
+    t13Max.text.slice(0, 160),
+  )
+
+  const t13NoRoot = makeRes()
+  await settingsRoute({ runtime: { workOrderRoot: '' } })(makeReq({ body: { butlerSessionId: 'abc' } }), t13NoRoot)
+  ok(
+    't13 没有落盘根时写 butlerSessionId 也如实回 500',
+    t13NoRoot.status === 500 && t13NoRoot.json?.ok === false,
+    t13NoRoot.text.slice(0, 160),
+  )
+
+  ok(
+    't13 写键仍然不新开路由：路由表十条（八条读端点 + 语音两条），/settings 还是一条',
+    createBridgeRoutes({ runtime, channel: createEventChannel() }).length === 10,
+    String(createBridgeRoutes({ runtime, channel: createEventChannel() }).length),
+  )
+
+
+  // —— t27 客户端自证信标（/beacon）：只追加，上面一条断言都没改 ——
+
+  ok('t27 /beacon 路径逐字', BRIDGE_PATHS.beacon === '/api/dsh-butler/beacon', BRIDGE_PATHS.beacon)
+
+  ok(
+    't27 /beacon 不进 createBridgeRoutes：那张表仍然是十条',
+    createBridgeRoutes({ runtime, channel: createEventChannel() }).length === 10,
+    String(createBridgeRoutes({ runtime, channel: createEventChannel() }).length),
+  )
+
+  const beaconHome = mkdtempSync(join(tmpdir(), 'dsh-butler-beacon-'))
+  const beaconRoot = join(beaconHome, 'butler', 'work_orders')
+  const beaconDir = diagRoot(beaconRoot)
+  const beaconPath = beaconFile(beaconRoot)
+  const beaconHandler = beaconRoute({ runtime: { workOrderRoot: beaconRoot } })
+
+  ok(
+    't27 信标落点与 work_orders 同级：…/butler/diag/beacon.jsonl',
+    beaconDir === join(beaconHome, 'butler', 'diag') && beaconPath === join(beaconDir, BEACON_FILE_NAME),
+    beaconPath,
+  )
+
+  ok('t27 目录还没建时信标文件不存在', !existsSync(beaconPath), beaconPath)
+
+  for (const phase of ['loaded', 'applied', 'apply-error', 'slot-error']) {
+    const phaseRes = makeRes()
+    await beaconHandler(makeReq({ body: { phase, pluginVersion: '0.1.0' } }), phaseRes)
+    ok(
+      `t27 phase「${phase}」被接受：200 + 两层信封`,
+      phaseRes.status === 200 &&
+        phaseRes.json?.ok === true &&
+        phaseRes.json?.data?.entry?.phase === phase &&
+        phaseRes.json?.data?.file === beaconPath,
+      phaseRes.text.slice(0, 220),
+    )
+  }
+
+  const beaconDisk = readFileSync(beaconPath, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+  ok(
+    't27 四个 phase 各落一行（目录自动 mkdir -p），每行补了 serverTime',
+    beaconDisk.length === 4 && beaconDisk.every((row) => typeof row.serverTime === 'string' && row.serverTime !== ''),
+    `行数 ${beaconDisk.length}，首行 ${JSON.stringify(beaconDisk[0] ?? null)}`,
+  )
+
+  const beaconBootRes = makeRes()
+  await beaconHandler(
+    makeReq({ body: { phase: 'loaded', bootId: 'boot-1', hasBootRow: true, slots: { sidebar: 'ok', card: 'missing' } } }),
+    beaconBootRes,
+  )
+  const beaconBootRow = readFileSync(beaconPath, 'utf8').trim().split('\n').map((line) => JSON.parse(line)).pop()
+  ok(
+    't27 合法 body 200 且文件多一行：bootId / hasBootRow / slots 原样保留',
+    beaconBootRes.status === 200 &&
+      beaconBootRow?.bootId === 'boot-1' &&
+      beaconBootRow?.hasBootRow === true &&
+      beaconBootRow?.slots?.sidebar === 'ok' &&
+      beaconBootRow?.slots?.card === 'missing',
+    JSON.stringify(beaconBootRow),
+  )
+
+  const beaconBeforeNoPhase = readFileSync(beaconPath, 'utf8').split('\n').length
+  const beaconNoPhase = makeRes()
+  await beaconHandler(makeReq({ body: { pluginVersion: '0.1.0' } }), beaconNoPhase)
+  ok(
+    't27 缺 phase → 400 + 可读原因，且一行都不写',
+    beaconNoPhase.status === 400 &&
+      beaconNoPhase.json?.ok === false &&
+      beaconNoPhase.json?.code === BRIDGE_CODES.badRequest &&
+      String(beaconNoPhase.json?.message ?? '').includes('phase') &&
+      readFileSync(beaconPath, 'utf8').split('\n').length === beaconBeforeNoPhase,
+    beaconNoPhase.text.slice(0, 220),
+  )
+
+  const beaconBadPhase = makeRes()
+  await beaconHandler(makeReq({ body: { phase: 'bogus' } }), beaconBadPhase)
+  ok(
+    't27 非法 phase → 400，文案里点出收到的是什么、允许哪几个',
+    beaconBadPhase.status === 400 &&
+      beaconBadPhase.json?.code === BRIDGE_CODES.badRequest &&
+      String(beaconBadPhase.json?.message ?? '').includes('bogus') &&
+      String(beaconBadPhase.json?.message ?? '').includes('slot-error'),
+    beaconBadPhase.text.slice(0, 220),
+  )
+
+  const beaconLongRes = makeRes()
+  await beaconHandler(
+    makeReq({ body: { phase: 'apply-error', error: 'e'.repeat(BEACON_FIELD_MAX + 500), stack: 's'.repeat(BEACON_FIELD_MAX + 500) } }),
+    beaconLongRes,
+  )
+  const beaconLongRow = readFileSync(beaconPath, 'utf8').trim().split('\n').map((line) => JSON.parse(line)).pop()
+  ok(
+    't27 超长 error / stack 截断到 2000 字符，不是整个拒掉',
+    beaconLongRes.status === 200 &&
+      beaconLongRow?.error?.length === BEACON_FIELD_MAX &&
+      beaconLongRow?.stack?.length === BEACON_FIELD_MAX,
+    `error=${beaconLongRow?.error?.length} stack=${beaconLongRow?.stack?.length}`,
+  )
+
+  const beaconDropRes = makeRes()
+  await beaconHandler(makeReq({ body: { phase: 'applied', secret: 'should-not-land', extra: { ok: 1, bad: { deep: true } } } }), beaconDropRes)
+  const beaconDropRow = readFileSync(beaconPath, 'utf8').trim().split('\n').map((line) => JSON.parse(line)).pop()
+  ok(
+    't27 白名单外的键不落盘，但在 dropped 里如实列出来',
+    beaconDropRes.status === 200 &&
+      beaconDropRes.json?.data?.dropped?.includes('secret') &&
+      !('secret' in (beaconDropRow ?? {})) &&
+      beaconDropRow?.extra?.ok === 1 &&
+      !('bad' in (beaconDropRow?.extra ?? {})),
+    beaconDropRes.text.slice(0, 260),
+  )
+
+  const beaconBadBody = makeRes()
+  await beaconHandler(makeReq({ body: JSON.stringify(['not', 'an', 'object']) }), beaconBadBody)
+  ok(
+    't27 body 不是 JSON 对象 → 400',
+    beaconBadBody.status === 400 && beaconBadBody.json?.code === BRIDGE_CODES.badRequest,
+    beaconBadBody.text.slice(0, 160),
+  )
+
+  const beaconNoRoot = makeRes()
+  await beaconRoute({ runtime: { workOrderRoot: '' } })(makeReq({ body: { phase: 'loaded' } }), beaconNoRoot)
+  ok(
+    't27 没有落盘根时回 500 说清楚写不进，不是 200 假成功、也不抛',
+    beaconNoRoot.status === 500 &&
+      beaconNoRoot.json?.ok === false &&
+      beaconNoRoot.json?.code === 'beacon-no-root' &&
+      String(beaconNoRoot.json?.message ?? '').includes('其余功能不受影响'),
+    beaconNoRoot.text.slice(0, 220),
+  )
+
+  const blockedHome = mkdtempSync(join(tmpdir(), 'dsh-butler-beacon-bad-'))
+  const blockedRoot = join(blockedHome, 'butler', 'work_orders')
+  // 用普通文件占住 diag 目录的位置：mkdir 必失败，正好测「写不进去」的分支。
+  writeFileSync(join(blockedHome, 'butler'), 'not a directory', 'utf8')
+  let blockedThrew = null
+  const blockedRes = makeRes()
+  try {
+    await beaconRoute({ runtime: { workOrderRoot: blockedRoot } })(makeReq({ body: { phase: 'applied' } }), blockedRes)
+  } catch (error) {
+    blockedThrew = error
+  }
+  ok(
+    't27 目录建不出来时回 500 带路径、不抛异常',
+    blockedThrew === null &&
+      blockedRes.status === 500 &&
+      blockedRes.json?.ok === false &&
+      blockedRes.json?.code === 'beacon-write-failed' &&
+      String(blockedRes.json?.message ?? '').includes('beacon.jsonl'),
+    `threw=${blockedThrew ? String(blockedThrew) : 'no'} ${blockedRes.text.slice(0, 180)}`,
+  )
+
+  const rotateAbsent = rotateBeaconIfNeeded({
+    workOrderRoot: join(mkdtempSync(join(tmpdir(), 'dsh-butler-beacon-rot-')), 'butler', 'work_orders'),
+  })
+  ok(
+    't27 还没有信标文件时滚动是 skipped/absent，不是失败',
+    rotateAbsent.action === 'skipped' && rotateAbsent.reason === 'absent',
+    JSON.stringify(rotateAbsent),
+  )
+
+  const rotateNoRoot = rotateBeaconIfNeeded({ workOrderRoot: '' })
+  ok(
+    't27 没有落盘根时滚动是 skipped/no-root',
+    rotateNoRoot.action === 'skipped' && rotateNoRoot.reason === 'no-root',
+    JSON.stringify(rotateNoRoot),
+  )
+
+  const rotateSmall = rotateBeaconIfNeeded({ workOrderRoot: beaconRoot })
+  ok(
+    't27 文件没超上限时滚动是 skipped/small-enough（1MB 门槛）',
+    rotateSmall.action === 'skipped' && rotateSmall.reason === 'small-enough',
+    JSON.stringify(rotateSmall),
+  )
+
+  const rotateHome = mkdtempSync(join(tmpdir(), 'dsh-butler-beacon-big-'))
+  const rotateRoot = join(rotateHome, 'butler', 'work_orders')
+  const rotateFile = beaconFile(rotateRoot)
+  mkdirSync(dirname(rotateFile), { recursive: true })
+  writeFileSync(rotateFile, 'x'.repeat(2048), 'utf8')
+  const rotated = rotateBeaconIfNeeded({ workOrderRoot: rotateRoot, maxBytes: 1024 })
+  ok(
+    't27 超过上限才滚动成 beacon.1.jsonl（只留一份），原文件让位',
+    rotated.action === 'rotated' &&
+      rotated.rolled === join(dirname(rotateFile), 'beacon.1.jsonl') &&
+      !existsSync(rotateFile) &&
+      existsSync(rotated.rolled),
+    JSON.stringify(rotated),
+  )
+
+  ok(
+    't27 normalizeBeacon 认四个 phase，非法值给出可读原因',
+    normalizeBeacon({ phase: 'loaded' }).ok === true &&
+      normalizeBeacon({ phase: 'slot-error' }).ok === true &&
+      normalizeBeacon({ phase: 'nope' }).ok === false &&
+      normalizeBeacon({}).ok === false,
+    JSON.stringify([normalizeBeacon({ phase: 'loaded' }).ok, normalizeBeacon({ phase: 'nope' }).ok]),
   )
 
   console.log(lines.join('\n'))

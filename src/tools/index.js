@@ -16,6 +16,15 @@
 import { hubHandler } from '../commands/dev-hub.js'
 import { teamHandler } from '../commands/dsh-plugin-team.js'
 import { SERVICE_NAME } from '../services/team-service.js'
+import {
+  buildCatalog,
+  classifyDomain,
+  classifyTaskState,
+  pickBranch,
+  pickLeaf,
+  planTeam,
+} from '../services/router.js'
+import { readSkillsIndex } from '../services/skills-index.js'
 
 /** dev_hub_route 的返回结构。只让模型知道长什么样，不做校验。 */
 const ROUTE_OUTPUT_SCHEMA = {
@@ -87,7 +96,54 @@ export const BOARD_OUTPUT_SCHEMA = {
   required: ['ok'],
 }
 
+/** butler_route 的返回结构。五层共用一份：只声明模型会读到的字段，不做校验。 */
+export const LAYER_OUTPUT_SCHEMA = {
+  type: 'object',
+  properties: {
+    ok: { type: 'boolean' },
+    level: { type: 'string' },
+    message: { type: 'string' },
+    // L0
+    roots: { type: 'array', items: { type: 'object' } },
+    total: { type: 'number' },
+    // L1
+    domain: { type: 'string' },
+    confidence: { type: 'string' },
+    reason: { type: 'string' },
+    needsClarify: { type: 'boolean' },
+    question: { type: 'string' },
+    // L2
+    branchId: { type: 'string' },
+    label: { type: 'string' },
+    candidates: { type: 'array', items: { type: 'string' } },
+    skill: { type: 'string' },
+    title: { type: 'string' },
+    when: { type: 'string' },
+    sideEffect: { type: 'string' },
+    chain: { type: 'string' },
+    needsMoreBranch: { type: 'boolean' },
+    options: { type: 'array', items: { type: 'object' } },
+    // L3
+    kind: { type: 'string' },
+    orderId: { type: 'string' },
+    needsConfirm: { type: 'boolean' },
+    // L4
+    reuse: { type: 'string' },
+    memberRole: { type: 'string' },
+    effortHint: { type: 'string' },
+    dependsOnExisting: { type: 'array', items: { type: 'string' } },
+    // 通用
+    code: { type: 'string' },
+    item: { type: 'string' },
+    alternative: { type: 'string' },
+  },
+  required: ['ok'],
+}
+
 const renderJson = (args, value) => [{ type: 'text', text: JSON.stringify(value, null, 2) }]
+
+/** butler_route 认的六层，顺序即推进顺序。 */
+const LAYER_IDS = ['catalog', 'domain', 'branch', 'leaf', 'taskState', 'teamPlan']
 
 /**
  * @param {{ host: object, config: object, logger: object, service?: object }} runtime
@@ -204,6 +260,103 @@ export function createButlerTools(runtime) {
           return { ok: false, code: 'E_HOST_API_MISSING', message: 'pluginTeam 服务没挂上，面板读不到工单。' }
         }
         return service.listWorkOrders()
+      },
+    },
+    {
+      name: 'butler_route',
+      description: '分层选路：一次只回答一层——catalog 出目录清单（此时先别读任何 SKILL.md）、domain 判这是文学还是非文学、branch/leaf 往里定到具体 skill（needsMoreBranch 为真就按 options 再问一句）、taskState 判这事是接着旧单还是新活、teamPlan 出派活建议。拿不准会给你 needsClarify / needsConfirm 和一句现成的反问，照问即可。只判定，不读正文、不发消息、不建团队、不写工单。',
+      parameters: {
+        type: 'object',
+        properties: {
+          level: {
+            type: 'string',
+            enum: ['catalog', 'domain', 'branch', 'leaf', 'taskState', 'teamPlan'],
+            description: '这次只问哪一层；按 catalog → domain → branch → leaf → taskState → teamPlan 顺序推进',
+          },
+          request: { type: 'string', description: '用户原话，原样传入（catalog 可省略）' },
+          domain: { type: 'string', description: 'branch 层必填：上一层给的两个领域 id 之一' },
+          branchId: { type: 'string', description: 'leaf 层必填：branch 层给的 branchId' },
+          openOrders: {
+            type: 'array',
+            description: 'taskState / teamPlan 用：手上未终态的单，元素含 id、goal',
+            items: { type: 'object' },
+          },
+          roster: {
+            type: 'array',
+            description: 'teamPlan 用：可派的角色名单，元素是角色名或 { role }',
+            items: { type: 'string' },
+          },
+        },
+        required: ['level'],
+        additionalProperties: false,
+      },
+      output: { schema: LAYER_OUTPUT_SCHEMA, render: renderJson },
+      async execute(args) {
+        const level = typeof args?.level === 'string' ? args.level : ''
+        const request = typeof args?.request === 'string' ? args.request : ''
+        const index = await readSkillsIndex()
+
+        /** 五层共用：从目录清单里按 id 取节点。 */
+        const catalog = buildCatalog(index)
+        const nodeOf = (id) => {
+          for (const root of catalog.roots) {
+            if (root.id === id) return root
+            for (const branch of root.children) {
+              if (branch.id === id) return branch
+            }
+          }
+          return null
+        }
+
+        if (level === 'catalog') return catalog
+
+        if (level === 'domain') return classifyDomain(request)
+
+        if (level === 'branch') {
+          const wanted = typeof args?.domain === 'string' && args.domain !== ''
+            ? args.domain
+            : (classifyDomain(request).domain ?? '')
+          const node = nodeOf(wanted)
+          if (!node) {
+            return { ok: false, level: 'branch', code: 'E_ROUTE_UNRESOLVED', message: '没有「' + wanted + '」这棵树：先跑一次 level:"catalog" 看有哪两棵。' }
+          }
+          return pickBranch(request, node)
+        }
+
+        if (level === 'leaf') {
+          const branchId = typeof args?.branchId === 'string' ? args.branchId : ''
+          const node = branchId === '' ? null : nodeOf(branchId)
+          if (!node || !Array.isArray(node.skills)) {
+            return { ok: false, level: 'leaf', code: 'E_ROUTE_UNRESOLVED', message: '「' + (branchId || '（空）') + '」不是一个分支：先跑 level:"branch" 拿到 branchId。' }
+          }
+          return pickLeaf(request, node)
+        }
+
+        if (level === 'taskState') {
+          const state = classifyTaskState({ request, openOrders: args?.openOrders })
+          return state
+        }
+
+        if (level === 'teamPlan') {
+          const taskState = classifyTaskState({ request, openOrders: args?.openOrders })
+          const domainId = classifyDomain(request).domain ?? ''
+          const root = nodeOf(domainId)
+          let leaf = {}
+          if (root) {
+            const branch = pickBranch(request, root)
+            if (branch.ok) {
+              const branchNode = nodeOf(branch.branchId)
+              if (branchNode) leaf = pickLeaf(request, branchNode)
+            }
+          }
+          return planTeam({ request, leaf, taskState, roster: args?.roster })
+        }
+
+        return {
+          ok: false,
+          code: 'E_ROUTE_UNRESOLVED',
+          message: 'level 只认 ' + LAYER_IDS.join(' / ') + '；这次收到的是「' + (level || '（空）') + '」。',
+        }
       },
     },
   ]

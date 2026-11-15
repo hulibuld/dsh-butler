@@ -22,7 +22,7 @@ import { resolveWebServer } from '../lib/host-api.js'
 import { createRateTracker } from '../host/rate-tracker.js'
 import { attachChangedChannel } from './changed.js'
 import { createEventChannel } from './events.js'
-import { BRIDGE_PATHS, createBridgeRoutes } from './routes.js'
+import { BRIDGE_PATHS, advanceRoute, beaconRoute, createBridgeRoutes } from './routes.js'
 
 /** 子 fiber 的名字（出现在宿主日志里，便于定位）。 */
 export const BRIDGE_EFFECT_LABEL = 'dsh-butler: client bridge'
@@ -91,6 +91,14 @@ export function applyClientBridge(host, { runtime, logger }) {
       // 桥卸载时连监听一起回收。
       const rateTracker = runtime?.rateTracker ?? createRateTracker({ host: sctx, logger })
       const routes = createBridgeRoutes({ runtime, channel, rateTracker })
+      // 看板写口（`/advance`）单独注册：`createBridgeRoutes` 里那批端点（八条读路由 +
+      // 语音两条）是契约 §1 逐条写死并与客户端卡片对应的，往里再塞一条写口会把那组
+      // 断言与文档一起带偏。写口只用同样的 registerRouteOnce，因此守卫、重复注册与
+      // 卸载行为完全一致。
+      routes.push({ kind: 'exact', path: BRIDGE_PATHS.advance, handler: advanceRoute({ runtime }) })
+      // 客户端自证信标（/beacon）同理单独注册：它是诊断旁路，不读 store、不派生
+      // 看板字段，也不进上面那张「与客户端卡片逐一对应」的读端点表。
+      routes.push({ kind: 'exact', path: BRIDGE_PATHS.beacon, handler: beaconRoute({ runtime }) })
       const disposers = routes.map((route) => registerRouteOnce(webServer, route, logger))
       // 日志里把 /events 标成 GET，其余是 POST —— 这是六个端点唯一的方法差异。
       const described = routes

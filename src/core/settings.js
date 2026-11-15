@@ -8,13 +8,22 @@
  * 边界（写给下一个改它的人）：
  *   - 只写自己的一个 JSON 文件，不碰宿主的任何配置；
  *   - 读坏了当空设置，不抛 —— 一个坏了的偏好文件不该让插件装不上；
- *   - 三个键都允许缺：缺了就是「继承宿主」，不是「默认某个模型」。
+ *   - 默认模型的三个键都允许缺：缺了就是「继承宿主」，不是「默认某个模型」；
+ *   - `butlerSessionId`（子会话终态结果回流到哪个主会话）现在有且只有一条写路径：
+ *     `POST /api/dsh-butler/settings` 的 `butlerSessionId` 键（见 `src/web/routes.js` 的
+ *     `settingsRoute`），落盘到本文件所管的 `$DSH_HOME/butler/settings.json`。
+ *     它不碰宿主任何会话配置，只是本插件自己的一行「回哪个会话」。
  */
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
+import { normalizeSpeech } from './speech.js'
+
 export const SETTINGS_FILE_NAME = 'settings.json'
+
+/** `butlerSessionId` 最多多少字符（超过按非法拒掉，不静默截断）。 */
+export const BUTLER_SESSION_ID_MAX = 200
 
 /** 设置文件与 work_orders 同级（默认 `$DSH_HOME/butler/settings.json`）。 */
 export function settingsPath(workOrderRoot) {
@@ -22,9 +31,21 @@ export function settingsPath(workOrderRoot) {
   return join(dirname(workOrderRoot), SETTINGS_FILE_NAME)
 }
 
-/** 空设置：三个键都是空串 = 继承宿主。 */
+/**
+ * 空设置：默认模型的三个键都是空串 = 继承宿主；`butlerSessionId` 空 = 不回流。
+ *
+ * `butlerSessionId` 的写入口只有桥的 `/settings`（`POST /api/dsh-butler/settings`，
+ * body 键 `butlerSessionId`）：字符串要 trim、空串 = 清除回流落点（有意义，不是「没给」）、
+ * 超过 `BUTLER_SESSION_ID_MAX` 字符按非法拒掉。写到哪儿只有一处：`$DSH_HOME/butler/settings.json`。
+ */
 export function emptySettings() {
-  return { defaultModel: { provider: '', model: '', reasoningEffort: '' } }
+  return {
+    defaultModel: { provider: '', model: '', reasoningEffort: '' },
+    butlerSessionId: '',
+    // 语音段：默认全关、没有密钥。归一器是 core/speech.js 的 normalizeSpeech（唯一一份），
+    // 别在这里另写一份默认值 —— 两边一旦漂移，「读不到就算没配」这个口径就破了。
+    speech: normalizeSpeech(undefined),
+  }
 }
 
 function text(value) {
@@ -42,7 +63,12 @@ function normalizeDefaultModel(raw) {
 
 function normalize(raw) {
   const source = raw && typeof raw === 'object' ? raw : {}
-  return { defaultModel: normalizeDefaultModel(source.defaultModel) }
+  // butlerSessionId 不在这里校验存在与否：空串就是「没配主会话」，不是坏了。
+  return {
+    defaultModel: normalizeDefaultModel(source.defaultModel),
+    butlerSessionId: text(source.butlerSessionId),
+    speech: normalizeSpeech(source.speech),
+  }
 }
 
 /**
@@ -71,8 +97,11 @@ export async function readSettings(workOrderRoot) {
 /**
  * 写设置（只覆盖传进来的键，其余保持原样）。
  *
+ * 这里不校验 `butlerSessionId` 的长度/类型：校验发生在唯一的写入口
+ * （`src/web/routes.js` 的 `settingsRoute`），本函数只管合并且落盘。
+ *
  * @param {string} workOrderRoot
- * @param {{ defaultModel?: object }} patch
+ * @param {{ defaultModel?: object, butlerSessionId?: string }} patch
  * @returns {Promise<{ ok: true, settings: object, path: string } | { ok: false, message: string, path: string }>}
  */
 export async function writeSettings(workOrderRoot, patch) {
@@ -90,6 +119,16 @@ export async function writeSettings(workOrderRoot, patch) {
   } catch (error) {
     return { ok: false, path, message: error instanceof Error ? error.message : String(error) }
   }
+}
+
+/**
+ * 取出「结果回流到哪个主会话」。空串 = 没配，调用方就不回流。
+ *
+ * @param {object} settings
+ * @returns {string}
+ */
+export function butlerSessionOf(settings) {
+  return text(settings && typeof settings === 'object' ? settings.butlerSessionId : '')
 }
 
 /**

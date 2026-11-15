@@ -92,7 +92,7 @@ async function main() {
   const dispose = apply(host, {})
   ok('commands 注册了 3 条', registered.commands.length === 3, `实际 ${registered.commands.length}`)
   ok('注册名不带斜杠', registered.commands[0]?.name === 'dev-hub', String(registered.commands[0]?.name))
-  ok('tools 注册了 3 个', registered.tools.length === 3, `实际 ${registered.tools.length}`)
+  ok('tools 注册了 4 个', registered.tools.length === 4, `实际 ${registered.tools.length}`)
   ok('effects 注册了 1 个', registered.effects === 2, `实际 ${registered.effects}`)
   ok('工具名正确', registered.tools[0]?.name === 'dev_hub_route', String(registered.tools[0]?.name))
 
@@ -482,6 +482,81 @@ async function main() {
     `${toMs(1794237000000)} / ${toMs('2026-11-09T00:00:00.000Z')} / ${toMs('')}`,
   )
 
+
+  // 16. 工作区健康（t7）：三个字段各自取真源；拿不到就整个键不出现，绝不填 0。
+  ok(
+    'T7 健康段是 metrics 之外的兄弟键，八项指标与 schemaVersion 不变',
+    snapA.health !== undefined && typeof snapA.health === 'object' && snapA.metrics.length === 8 && snapA.schemaVersion === 1,
+    JSON.stringify(snapA.health).slice(0, 240),
+  )
+  ok(
+    'T7 未终结张数与队列积压同一口径',
+    snapA.health.totalActiveOrders === byId(snapA, 'backlog').value.open && snapA.health.totalActiveOrders === 3,
+    `${snapA.health.totalActiveOrders} / ${byId(snapA, 'backlog').value.open}`,
+  )
+  ok(
+    'T7 没有卡住单时给真 0（不是留空）',
+    snapA.health.stalledOrders === 0 && snapA.health.unavailable?.stalledOrders === undefined,
+    JSON.stringify(snapA.health).slice(0, 240),
+  )
+  ok(
+    'T7 没注入会话清单时 runningSessions 整个键不出现且写明原因',
+    snapA.health.runningSessions === undefined &&
+      typeof snapA.health.unavailable?.runningSessions === 'string' &&
+      snapA.health.unavailable.runningSessions.length > 0,
+    JSON.stringify(snapA.health.unavailable ?? {}).slice(0, 240),
+  )
+
+  const ioStalled = makeIo({
+    orders: [
+      { id: 'wo-old', status: 'confirmed', updatedAt: '2026-11-07T00:00:00.000Z' },
+      { id: 'wo-edge', status: 'running', updatedAt: '2026-11-08T15:10:00.000Z' },
+      { id: 'wo-fresh', status: 'dispatched', updatedAt: '2026-11-09T14:00:00.000Z' },
+      { id: 'wo-draft', status: 'draft', updatedAt: '2026-11-01T00:00:00.000Z' },
+    ],
+  })
+  const snapStalled = await collectDashboard({ io: ioStalled, runningSessions: [{ id: 's1' }, { id: 's2' }] })
+  ok(
+    'T7 卡住判定与看板同一函数：只有本该在动的单、且严格超过 24 小时才算',
+    snapStalled.health.stalledOrders === 1,
+    JSON.stringify({ health: snapStalled.health, orders: ioStalled.calls }).slice(0, 240),
+  )
+  ok(
+    'T7 注入在跑会话清单后直接给条数',
+    snapStalled.health.runningSessions === 2 && snapStalled.health.unavailable?.runningSessions === undefined,
+    JSON.stringify(snapStalled.health).slice(0, 240),
+  )
+
+  const snapEmptyHealth = snapEmpty.health
+  ok(
+    'T7 工单目录读不到时卡住数与未终结数都不出现（不填 0）',
+    snapEmptyHealth.totalActiveOrders === undefined &&
+      snapEmptyHealth.stalledOrders === undefined &&
+      typeof snapEmptyHealth.unavailable?.totalActiveOrders === 'string' &&
+      typeof snapEmptyHealth.unavailable?.stalledOrders === 'string',
+    JSON.stringify(snapEmptyHealth).slice(0, 240),
+  )
+
+  const ioNoClock = { ...makeIo({ orders: [{ id: 'wo-x', status: 'running', updatedAt: '2026-11-01T00:00:00.000Z' }] }), now: () => 0 }
+  const snapNoClock = await collectDashboard({ io: ioNoClock })
+  ok(
+    'T7 没有时间基准时卡住数留空并说明，未终结数照常给',
+    snapNoClock.health.stalledOrders === undefined &&
+      typeof snapNoClock.health.unavailable?.stalledOrders === 'string' &&
+      snapNoClock.health.unavailable.stalledOrders.includes('时间基准') &&
+      snapNoClock.health.totalActiveOrders === 1,
+    JSON.stringify(snapNoClock.health).slice(0, 300),
+  )
+  ok(
+    'T7 读错时卡住数留空（0 条不能当作没有工单）',
+    snapBroken.health.stalledOrders === undefined && typeof snapBroken.health.unavailable?.stalledOrders === 'string',
+    JSON.stringify(snapBroken.health ?? {}).slice(0, 240),
+  )
+  ok(
+    'T7 仪表盘文字带工作区健康一行',
+    renderDashboard(snapA).includes('工作区健康'),
+    renderDashboard(snapA).split('\n').find((line) => line.includes('工作区健康')) ?? '(无)',
+  )
   console.log(lines.join('\n'))
   console.log(`\n${lines.length - failed}/${lines.length} 通过${failed ? `，${failed} 条失败` : ''}`)
   process.exit(failed === 0 ? 0 : 1)

@@ -2,6 +2,138 @@
 
 版本号与 `package.json` 的 `version` 保持一致。
 
+### 第 9 批 C：分层选路（L0–L4）（2026-11-15，未发版）
+
+把「一次判定」升级成「一次给一层的选择」。原来 `router.js` 只回答「走哪条链」（六条，只管开发类请求）；现在同一个文件多了五层，调用方按层推进，每层只拿这一层需要的东西，下一层的 skill 正文再按需读：
+
+| 层 | 回答什么 |
+|---|---|
+| `catalog` | 手上有哪些本事：每棵树 / 每个分支 / 每个 skill 一行摘要，**不含任何 SKILL.md 正文** |
+| `domain` | 这是文学还是非文学；判不准时 `needsClarify` + 一句反问，不瞎猜 |
+| `branch` | 落在哪一类 / 哪个分支 |
+| `leaf` | 具体用哪个 skill；拿不准时 `needsMoreBranch` + 下一层选项（a/b/c 里再分支） |
+| `taskState` | 接着旧单还是新活；**拿不准一律偏 `new`** 并给确认问句 |
+| `teamPlan` | 复用现有团队还是另起一支、先派哪个角色、多大劲、依赖哪几张未结的单 |
+
+**A. `src/services/router.js`（仍是纯函数，不读盘）**
+- 新增 `DOMAIN_IDS` / `ROUTE_LEVELS` / `SKILL_SIDE_EFFECTS`（只补 `ROUTES` 覆盖不到的 skill）、`sideEffectOf()`（同一 skill 被两条链引用时取最保守那一档）、`chainHintOf()`、`outOfScopeHit()`。
+- 五个判定函数：`buildCatalog(skillsIndex)`、`classifyDomain(request)`、`pickBranch(request, domainNode)`、`pickLeaf(request, branchNode)`、`classifyTaskState({request, openOrders, closedOrders})`、`planTeam({request, leaf, taskState, roster})`。
+- `CHAIN_IDS` / `ROUTES` / `OUT_OF_SCOPE` / `resolve()` / `routeOf()` **一行没改、行为不变**；八条 `OUT_OF_SCOPE` 仍在 L1 之前先过，命中即拒。
+
+**B. 新增 `src/services/skills-index.js`（唯一的 IO）**
+- 默认根 `$DSH_HOME/skills`，其次 `~/.dsh/skills`；扫 `<A|B>/<类别>/<skill>/SKILL.md` 四层，解析 frontmatter 的 `name` / `description`，产出 `{roots, branches, leaves}`。
+- 模块级缓存 60 秒 + 目录 mtime 失效；扫不到返回空结构加一句人话，**绝不抛**。
+
+**C. 新增第 4 个工具 `butler_route`（`src/tools/index.js`）**
+- 参数：`{level, request?, domain?, branchId?, openOrders?, roster?}`，一次只回答一层；非法 `level` 返回 `E_ROUTE_UNRESOLVED` 并列出六个合法值。
+- 只判定：不读正文、不发消息、不建团队、不写工单。
+
+**测试**：新增 `tests/suite-router.mjs` **65 条**（catalog 只出四字段且不含正文或路径、领域高置信两类与低置信 `needsClarify`、零信号不瞎猜、八条 `OUT_OF_SCOPE` 逐条先于领域判定、六条链老 API 不变、分支定案与再分支的选项形状、`taskState` 六种情形一律偏 `new`、`planTeam` 复用与新建加角色偏好、skills 目录缺失不抛、真目录能压成 catalog）；`tests/smoke.mjs` 的 SUITES 加到 **11 条**、`BASELINE` 仍是 202。因第 4 个工具，五处既有工具数断言同步 3 → 4（`tests/smoke.mjs` 的 register 往返、`tests/suite-hub.mjs`、`tests/suite-team.mjs` 两处、`scripts/verify/verify-real-context.mjs` 一处）。
+**读数**：`check:all` 81 → **85 文件**；`smoke` 872 → **959/959**（基线 202，+757）；`suite-router` **65/65**；`acceptance` 18/18；`verify:layout` 22/22；`verify-real-context` 13/13。
+
+### 第 7 批：语音朗读（云端合成 + 系统语音兜底）（2026-11-15，未发版）
+
+把「管家把话说出来」做成一节可用的设置，落点是**宿主侧合成、浏览器侧只播放**：小米 MiMo 的 `/chat/completions` 在宿主进程里调（密钥也在宿主），客户端拿到的永远只是一段 MP3。没配密钥或云端不通时退回浏览器自带的 `speechSynthesis`，**绝不哑掉**。
+
+**A. 服务端：新增 `src/core/speech.js`（零依赖，只用 `node:buffer` 与全局 `fetch`）**
+- 常量：`SPEECH_TEXT_MAX = 3000`、`SPEECH_INSTRUCTION_MAX = 200`、`SPEECH_MAX_AUDIO_BYTES = 24 MiB`、`SPEECH_MAX_RESPONSE_BYTES = ceil(24MiB*4/3)+64KiB`、`SPEECH_TIMEOUT_MS = 30000`、`SPEECH_DEFAULT_BASE_URL = 'https://api.xiaomimimo.com/v1'`；`SPEECH_VOICES` 8 条（冰糖 / 茉莉 / 苏打 / 白桦 / Mia / Chloe / Milo / Dean）、`SPEECH_MODELS = ['mimo-v2.5-tts','mimo-v2.5-tts-voicedesign']`、`SPEECH_PROVIDERS = ['xiaomi','browser']`。
+- `DEFAULT_SPEECH`：`enabled / autoPlay` 都 false、`provider: 'xiaomi'`、`apiKey: ''`、`voice: '冰糖'`、`rate: 1`、`volume: 1`、`instruction: ''` —— 默认就是「关着、没配」。
+- `normalizeSpeech()` 是唯一的归一器（缺键补默认、`rate` 夹到 0.5..2 / `volume` 0..1 并保留两位、白名单外回默认、`instruction` 截到 200、`baseURL` 空回落默认），**每次返回新对象**（`DEFAULT_SPEECH` 是 frozen 的，直接返回会让调用方改坏常量）。`speechConfigured()` 的判据是「开着 **且** 有密钥」。
+- `publicSpeechCapabilities()` 只回 `hasApiKey` 布尔，**永远不含明文**。
+- `requestMessages()` 里有个反直觉的必须项：**要念的正文放 `assistant`、语气 `instruction` 放 `user` 且在前**。写反了模型会「回答」这段文字而不是把它念出来。
+- `cleanForSpeech()`：整块删代码围栏、删表格行、删 URL，行内反引号 / 井号 / 列表符去掉，Markdown 图片与链接只留文字；`chunkText()` 按 `。！？；` 与换行切、超长硬切；`decodeCompleteAudio()` 严格 base64（字符集 + 长度 4 的倍数 + 声明字节数一致 + 不超 limit）再验魔数（MP3 的 `ID3` / `0xFFEx` 帧同步、WAV 的 `RIFF....WAVE`）；`safeSpeechError()` 把已知密钥替换成 `[redacted]`、再用正则兜 `Bearer` / `Authorization` 形状、超长截到 500 字。
+- `synthesizeSpeech()` 的判定顺序（每条都有独立错误码）：文本空 → `speech-text-required`；超 3000 → `speech-text-too-long`；没开 → `speech-disabled`；provider 不是 `xiaomi` 或密钥空 → `speech-not-configured`；`fetch` 抛 → `speech-provider-failed`；非 2xx → `speech-provider-rejected`（先读 JSON 取 `error.message`）；体积超限 / 非 JSON / 解码失败 → `speech-audio-invalid`。不发 SSE、不落盘、不缓存、不打日志；`fetchImpl` 只为测试注入。
+
+**B. 服务端：设置与桥**
+- `src/core/settings.js` 的 `emptySettings()` 与 `normalize()` 都接上 `speech: normalizeSpeech(...)` —— 归一器只有 `speech.js` 一份，别处不重写。
+- `src/web/routes.js` 的 `BRIDGE_PATHS` 从 9 个键加到 **11 个**：新增 `speech` 与 `speechCapabilities`；`createBridgeRoutes()` 从 8 条加到 **10 条**，两条语音**排在表尾**（往中间插会打乱既有顺序断言与文档）。
+- `POST /speech` 成功**回二进制**（`audio/mpeg` + `content-length` + `cache-control: no-store` + `referrer-policy: no-referrer`），所以它不走 `guardedDataRoute`：自己先 `guard`，再自己收拾异常，并且区分「还没发头」（补失败信封）与「头已发」（只能 `res.end()`，再写 JSON 就是往 MP3 里插一段 JSON）。失败码 → 状态码查 `SPEECH_HTTP_STATUS`（400 / 409 / 502），信封键名与 `writeFailure` 一致。
+- `POST /speech-capabilities` 走 `guardedDataRoute`，只回 `publicSpeechCapabilities()` 的产物。
+- `/settings` 写入扩了 `speech` 段：`collectSpeechPatch()` 里三条 `apiKey` 规则写死在一处 —— 传了非空字符串 → 替换；`clearApiKey === true` → 清空；两个都没给 → **保留旧值**（「没给」和「清空」不是一回事）。其余八字段（`enabled / autoPlay / provider / model / voice / instruction / rate / volume`）深合并后再归一一次；`baseURL` 不在可改清单里。合并必须用**已落盘的设置**做底，所以在 `writeSettings` 之前先 `readSettings`。回包统一过 `publicSettings()`：`speech.apiKey` 恒为空串，另带 `hasApiKey`。
+
+**C. 浏览器侧：`client.js` 的语音段**
+- 常量：`SPEECH_TEXT_MAX = 3000`、`SPEECH_INSTRUCTION_MAX = 200`、`SPEECH_TIMEOUT_MS = 45000`（宿主侧是 30 s，客户端要等网络 + 播放准备）、`SPEECH_MAX_QUEUE = 4`、`SPEECH_RATES = [0.75, 1, 1.25, 1.5]`、`SPEECH_VOLUMES = [0.4, 0.7, 1]`。
+- 能力快照 `refreshSpeech()` 走 `callBridge('speech-capabilities')`，失败只在自己那一行写原因（不弹窗、不播报）；`applySpeechSnapshot()` 对「端没给的字段」一律不动，`autoPlay` 由 false → true 才 `startAutoRead()`、反向才 `stopAutoRead()`。
+- 合成 `sayText()` **不走 `callBridge`**：那条路的超时是 8 s，长文合成在宿主侧要 30 s，共用等于长文必失败 —— 这里自己 `fetch` 且自带 `AbortSignal.timeout(45000)`。`fetch` 抛、非 2xx、blob 读失败，三种情况都先 `announce` 一句原因再退回系统语音。
+- 播放是队列（超 4 段丢最旧）：`createObjectURL` 只在一处创建、也只在 `releaseSpeechUrl()` 释放；`onended` / `onerror` / `play().catch()` 三条出口都先释放再下一段；`playbackRate` / `volume` 取自设置。`stopSpeech()` 清队列 + `pause()` + 释放 URL + `speechSynthesis.cancel()`。
+- 自动朗读的判据是**宿主的 `[data-chat-running]` 属性消失**，不是「界面上有新文字」—— 后者在流式输出时每帧都成立，会把一段话念成几十段。`MutationObserver` 盯 `document.body` 的 `childList + subtree + attributes`，`attributeFilter: ['data-chat-running']`；武装后松开才念最后一条 `[data-chat-flow-kind="assistant"]`，同一段文字不重复念。
+- 系统语音兜底 `speakLocal()`：`lang: 'zh-CN'`，同一句 2 秒内不重念（防回声）。文本先过 `cleanSpeechText()`（去三反引号代码块、压空白）。
+- `saveSpeech()` 只发改动字段，且**端回 `saved === true` 才算存下** —— 界面先跳、盘没写上是用户最难受的一种失败，所以失败时留在原地写红字 + 播报。
+- 设置页在「麦克风」行之后、「Butler 工作区」行之前插入一节「语音朗读」：八行（开关 / 自动朗读 / 音色 / 语速 / 音量 / 朗读风格 / 小米密钥 / 试听停一下）+ 一行状态。密钥框 `type=password`、框里只放本地草稿，存下即清空（免得截图或投屏把它带出去），另一颗「清除」走 `clearApiKey: true`。「试听」念固定的「你好，我是管家。」，开关没开时只播报「先把「语音朗读」打开」。
+- 新增 CSS `.dbw-set-input` 一族（`max-width: 168px`、`radius 6px`、全走 `var(--dsw-alias-*)`），`focus-visible` 选择器组同步补上。**零新增定时器**：`setTimeout` 仍恰好 2 处、`setInterval` 0 处 —— 45 s 超时用的是 `AbortSignal.timeout`，不是定时器。
+
+**测试**：新增 `tests/suite-speech.mjs` **112 条**（常量与白名单、归一器夹紧与白名单回退、`speechConfigured` 四种组合、文本清洗、切块不丢字、MP3 两种魔数与 WAV、base64 严格校验、密钥脱敏、上游错误翻译、`synthesizeSpeech` 全部分支、`createBridgeRoutes` 10 条与末两条顺序、`/speech` 路由的 200 头与 400/409/502 分支、`/speech-capabilities` 不含明文、`/settings` 写 speech 与三条 apiKey 规则）。`suite-bridge` 165 → **167**、`suite-client-widgets` 125 → **133**（设置页八行与密钥不回显）、`tests/smoke.mjs` 的 SUITES 加到 **10 条**；`check:all` 79 → **81 文件**；`smoke` 750 → **872/872**（基线 202，+670）；`verify:layout` 仍 **22/22**；`acceptance` 18/18；`verify-real-context` 13/13（`expected` 补了 speech 与 speech-capabilities 两条 exact）。
+
+**真机没验到的**：云端合成没真调过上游（全部 502 分支只有注入 `fetchImpl` 的断言）、真 MP3 字节流的播放没验、自动朗读的 `data-chat-running` 出现/消失时机没在真宿主观察过、系统语音音质与 2 秒去重手感没测、密钥框的浏览器密码管理器弹窗没验。逐条写在 `README.md` §未取证 的「本轮第 7 批（语音）改动没验到的」。
+
+### 第 6 批：拆卡头 / 时钟便签铺满 + 苹果色 / 侧栏默认收起（2026-11-15，未发版）
+
+三件互不依赖的落点，逐件可回滚。**以下历史各节里凡是提到「卡头」「款式下拉在标题栏」的，都已被本批取代**（原文保留作记录）。
+
+**A. 卡片不再有「头」，交互改成抓取条 + 右键菜单**
+- `.dbutler-head` 及其里的一切（`.dbutler-title` / 款式 `.dbutler-select` / 刷新键 / 关闭键 `.dbutler-close` / `.dbutler-grow`）**整套删除**，连带 `.dbutler-act` / `.dbutler-stylechip` 这些只给卡头用的类一起清掉。`buildCard()` 现在只 append：`body` →（看板卡才有）右上角事件圆点 `span.dbutler-dot[data-event-badge]` → 顶部抓取条 `div.dbutler-grip` → 右下缩放手柄 `div.dbutler-resize`。
+- **拖动改由顶部 12px 透明抓取条承担**（`.dbutler-grip`，top/left/right 0、height 12px、z-index 2、`:active{cursor:grabbing}`）；缩放手柄 14×14 常驻但 `opacity:0`，`.dbutler-card:hover` 或 `:focus-within` 才 `.15s` 淡入 —— 平时不占视觉。
+- **右键菜单**（单例 `div.dbutler-menu[role="menu"]`，挂在 overlay 上，同时只开一个）：六组顺序为 款式（仅 `stylesOf` 非空时出现，带分组标签，当前项打 `check` 图标 + `aria-checked`）→「放到」tl/tr/bl/br →「大小」小/中/大 →「刷新」（仅 `sourceOf` 非空；只刷新本卡数据源）→「置顶」→「移除」（tone danger）。三档大小**都按出厂 `SIZE_OF_TYPE` 算**（小 ×0.72 / 中 ×1 / 大 ×1.45）再夹 `MIN_W`/`MIN_H`，所以反复点不会越缩越小。菜单项是原生 `button`（`role="menuitem"`、`tabindex=-1`）；打开即聚焦第一项，↑↓ 模运算循环、Enter/Space 触发、Escape 关闭并把焦点还给卡片；关闭条件四条：Escape / document `mousedown` 捕获段 / window `resize` / window `scroll` 捕获段。`render()` 与 `dispose()` 开头都先 `closeMenu()`。
+- 卡片 `card.tabIndex = -1`：整卡不再占 Tab 序列（原来卡头里的按钮承担键盘路径，现在键盘路径走右键菜单的「放到」与「大小」）。
+- 外形微调：`.dbutler-card` 的 `border-radius` 9px → **12px**，边框改 `1px solid var(--dsh-line)`，顶部高光用 `::before` 铺 `var(--dsh-rim)`。
+
+**B. 时钟三款与便签铺满整卡，配色对齐苹果**
+- 指针款：`--dbw-pad` 6.5 → **3cqmin**、`--dbw-date-h` 13 → **9cqmin**、gap 2.2 → 1.4cqmin。**盘面从超椭圆改成正圆**：删 `SQUIRCLE_N` / `SQUIRCLE_STEPS` / `squirclePath()`（45 点采样那套）与写死的 `DIAL_RADIUS = 12.2`，改 `DIAL_RADIUS = DIAL_SIZE / 2`，`analogFace()` 画 `<circle class="dbw-dial" r="50">` 抵满 100×100，边线是同心的 `<circle class="dbw-rim" r="49.5">`（`non-scaling-stroke`，无 `path`、无 `translate`）。刻度 CSS 明度：major opacity .88 → **1**、minor .3 → **.42**（粗细 1.5 / .6 不变）。
+- 数字款：`.dbw-hm` `33.5cqmin` → **`min(41cqmin, 27cqw)`**，字重 650 → **520**，`letter-spacing` -.04em → **-.025em**，line-height .92；`.dbw-sec` 11.6 → **`min(13cqmin, 8.6cqw)`**；`.dbw-date-row` 6.4 → **`min(7.2cqmin, 4.8cqw)`**；gap 4.6 → 4.2cqmin；冒号 opacity .42 → .3。改 `min(cqmin, cqw)` 是因为原来只写 `cqmin`，卡片被拉宽后字号跟不上宽度、横向留白越拉越大。
+- 电子款：padding `0 6cqmin` → **`0 3cqmin`**，gap 4.6 → 3.2cqmin，SVG 改 `display:block; flex:1; width:100%; min-height:0` 吃满剩余高度；熄灭段 opacity .075 → **.09**。
+- 便签：铺满度量 `padding: 4.2cqmin 4.6cqw 7cqmin 4.6cqw`、`font-size: min(6.2cqw, 5cqmin)`、字数角标 `min(5cqw, 3.6cqmin)`（right 4.6cqw / bottom 4cqmin / opacity .72）。
+- **四个苹果色 token 进 `.dbutler-root`**：`--dbw-clock-accent` 闹钟橙 `oklch(0.7652 0.1752 62.57)`、`--dbw-notes-accent` 备忘录黄 `oklch(0.8248 0.1622 80.06)`、`--dbw-clock-dial` `oklch(0.9626 0.0066 286.27)`、`--dbw-notes-ink` `oklch(0.3904 0 89.88)`。深色只整组换 dial（`0.2273 0.0038 286.09`）与 ink（`0.8945 0 89.88`）两个，两个强调色明暗同值不重复声明。秒针、秒针尾点、轴心、电子款秒位全走 `--dbw-clock-accent`；时钟/便签正文与光标走 `--dbw-clock-dial` / `--dbw-notes-ink` / `--dbw-notes-accent`。指针款星期与月日比例同时从 `.068` / `.062` 放大到 `.078` / `.070`（圆盘之后同字号看着变小）。
+
+**C. 侧栏启动时默认收起一次**
+- `package.json` 的 `dsh.client.inject` 追加 **`@deepseek-ai/dsh-client-ui-layout`**（现五条），返回对象 `inject` 也补 `'layout'`（现四元素）。
+- `apply()` 里 `mountSlots(ctx)` 之后调一次 `ensureSidebarCollapsedOnce()`：设置项 `autoCollapseSidebar`（默认 true，缺键视为开）关着就直接 return；`sessionStorage` 标记 `dsh.butler.sidebar.collapsed.v1` 已是 `'1'` 就 return（同一标签页只收一次）；否则用 `requestAnimationFrame` 等 `[class*="_frame"]` 骨架，最多 `SIDEBAR_WAIT_MS = 2000`（用 `Date.now()` 判超时，**不引 setTimeout**，守住「零定时轮询」纪律）；骨架在位先读 `[data-sidebar-collapsed]`，已收起就只写标记；拿到 `serviceOf('layout')` 且 `typeof toggleSidebar === 'function'` 才调；拿不到服务或抛错只 `console.warn` 一次，不重试、不弹窗、不播报。`stopSidebarWait()` 防热重载叠帧，`dispose()` 里调。
+- 设置页新增一行「启动时收起侧栏」（开关）；关掉再打开时顺手清掉那个一次性标记，让下次启动能再收一次。
+
+**测试**：`suite-client-widgets` 106 → **125**（+19：buildCard 结构与 tabIndex、右键菜单六组顺序与选中态、三档大小按出厂算、键盘循环与四条关闭条件、抓取条与 resize hover、铺满度量与 `<circle r=50>` 圆盘、侧栏收起开关与一次性标记）；`check:all` 76 → **79 文件**；`smoke` 689 → **750/750**（基线 202，+548）；`verify:layout` 仍 **22/22**（本批没动 `LAYOUT_REV`，仍是 5）；`acceptance` 18/18。新增套件 `tests/suite-workspace-guide.mjs` 42 条与 `scripts/verify/verify-workspace-guide-inject.mjs`（后者单独跑，exit 77 = 本机缺宿主模块则跳过）。
+
+**真机没验到的**：右键菜单没点过；抓取条与缩放手柄的手感没验；三档大小没连点过；时钟圆盘与「铺满整卡」的观感没实拍；启动时收起侧栏完全没验（本机无宿主实例，`@deepseek-ai/dsh-client-ui-layout` 全盘找不到，`toggleSidebar` 是否真存在未取证，最坏情况是静默不生效）。逐条写在 `README.md` §未取证 的「本轮第 6 批改动没验到的」。
+
+### 五批改造：拆浮层 / 还侧栏 / 看板可操作 / Butler 独立工作区 / 观感对齐（2026-11-14，未发版）
+
+按五批推进，每批一个可独立回滚的落点。本节按批次记，不写宣传语。
+
+> **后来被部分取代**：本节的第 1 批（拆浮层）与第 5 批（观感对齐）里关于「卡头」「款式下拉」「`path.dbw-rim` 超椭圆盘面」「`--dbw-pad 6.5cqmin`」的描述已被紧随其后的「第 6 批」取代（卡头整套删除、款式走右键菜单、盘面改正圆、内边距收到 3cqmin）。原文保留作历史记录，现行实现以第 6 批与 `README.md` 为准。
+
+**第 1 批：拆掉重复的设置浮层与右下按钮，便签独立成卡**
+- 删掉插件自造的三套界面元素：右下快捷按钮行 `.dbutler-tools`（刷新 / 麦克风 / 重置布局 / 清空便签四颗）、左下齿轮 `.dbutler-gear` + 设置面板 `.dbutler-panel`、「＋ 小组件」画廊 `.dbutler-gallery`。这些能力全部搬进宿主原生设置页里新增的一节 `settings.section`（id `dsh-butler-settings`，order 140，标题「管家界面」）。界面上不再有第二套设置入口。
+- **便签从时钟卡的第四个款式拆成独立的 `notes` 卡**：`WIDGET_TYPES` 增 `notes`（尺寸 260×200），`clock` 的款式只剩 `digital` / `analog` / `electronic`。旧存档里 `clock` 卡上的 `mode: 'notes'` 由 `loadState()` 迁移成一张 `notes-<n>` 卡，`LAYOUT_REV` 4→5，几何按新版本重排一次。迁移出的卡走 `state.extra` 通道。
+- 一处**遗留**：默认模型（provider / model / reasoningEffort）的三级联动选择器随面板一起删了。`POST /settings` 仍接受 `defaultModel`、`src/core/settings.js` 仍读写落盘、`launcher` 仍消费，但**现在没有 UI 入口**，只能手改 `settings.json`。（该遗留已在同轮由 t16 补回：设置页「派活默认」三行下拉；本条保留作为过程记录。）
+
+**第 2 批：把侧栏还给宿主，插件不再写骨架轨道**
+- `CHROME_HIDE` 13 条 → **11 条**：删掉 `[class*="_sidebarCol"]` 的 `visibility:hidden` 与 `[class*="_heroWorkspaceRow"]` 的 `display:none`。**侧边栏必须回来** —— 它是本插件「管家界面」设置页的唯一入口，藏侧栏等于把自己的设置页一起藏了；工作区行不放开，换了工作区也看不出在哪个。
+- **整段删除** `frameTrackCount()` / `frameColumnsFor()` / `normalizeColumns()` / `applyFrameColumns()`（约 40 行）与它们在 `CHROME_HIDE` 里的 `_frame` 那条。插件**一行 `gridTemplateColumns` 都不写**，三轨（`.sidebarCol` 1 / `.centerCol` 2 / `.rightbarCol` 3）完全交还宿主。
+- 连带消失的是那场死循环（读回值 `minmax(0px, 1fr)` ≠ 写入值 `minmax(0,1fr)` → 再写 → `MutationObserver` → 再写 → renderer 71% CPU）。不写列定义就没有这个循环，`normalizeColumns()` 也随之不需要。
+- `applyChrome()` 开头加早退：宿主还没挂上 `_frame` 就什么都不做；逐条先核对当前 inline 值再写；先清掉已不在文档里的孤儿元素。
+
+**第 3 批：服务端补 advance，看板从只读变可操作**
+- 新端点 `POST /api/dsh-butler/advance`（body `{ workOrderId, to }`，`to` ∈ `confirmed` / `cancelled` / `closed` / `running`）。`ADVANCE_TARGETS` 映射到 `confirmWorkOrder` / `cancelWorkOrder` / `closeWorkOrder` / `resumeWorkOrder`；`team-service.js` 新增后两个方法 + `advanceByUser()`（`SERVICE_METHODS` 12 条）。
+- 这条**不挤进 `createBridgeRoutes` 的八条**，用 `registerRouteOnce` 单独注册（`src/web/index.js:97`），复用同一套 guard 与 `writeFailure` 信封。缺 `workOrderId` / `to` 不合法 → 400（消息里列出四个允许值）；服务或方法缺失 → 500。
+- **思考强度接到新建会话**（必加第 3 项）：`/policy` 的 `effort` 先取 `input.effort` 再取 `input.decision.effort`，`launcher` 用 `EFFORT_TO_HOST` 翻成宿主的 `reasoningEffort`（`medium`→`high`，`inherited`/空不传，野值不抛）。返回体新增 `effortApplied` / `effortSource` / `effortRequested`。
+
+**第 4 批：看板详情展开 + 行尾推进按钮；Butler 独立工作区**
+- 看板按 `statusTone` 三段分组（等你动手 / 正在跑 / 已结束），未知状态单列「状态未知」，归档单另起一段（最多 12 行 + 「另有 N 张未展开」）。
+- 每行一颗「详情 / 收起」（`aria-expanded`，点整行也能开合），详情**只列 `/board` list 投影真有的字段**，没有的字段宁可不画也不画「未知」。展开态只存内存（`boardExpanded` 这个 Set），SSE 刷新不清空。
+- 行尾推进按钮按状态给（`draft`→确认+取消；`reported/expired/failed/abandoned`→收工+取消；`interrupted`→接着干+取消；`confirmed/dispatched/running`→只取消；`closed/cancelled`→无），全走 `POST /advance`。失败把服务端理由红字写回本行，不 alert、不跳走。
+- **Butler 独立工作区**（必加第 4 项）：侧栏底部新增入口 `sidebar.footer.action`（id `dsh-butler-entry`，order 200，label `Butler`，收起只留图标）。点它 `buildButlerWorkspace()` → `createDirectory(home,'butler-workspace')` → `workspaces.create` → `ui.connectWorkspace` → 把会话 id 记进 `settings.json` 的 `butlerSessionId`；下次直接回那个会话。全局键 ⌘/Ctrl+Shift+B 同效。
+- `package.json` 的 `dsh.client.inject` 追加 `@deepseek-ai/dsh-client-ui-workspace` 与 `@deepseek-ai/dsh-api-workspace-controller`；`inject` 改成 `['slots','uiWorkspace','workspaces']`。
+- **通知回路**（必加第 4 项）：`handleTerminalReport()` 在给 `origin_session` 投完之后，再给 `butlerSessionId` 投一次（「工单 <id>：<一句话结论>（succeeded/failed）。要细看回会话。」）。纯附加 `try/catch`，失败只 `logger.warn`，返回新增 `butlerWoken` / `butlerWakeError`。
+- `POST /settings` 新增可选键 `butlerSessionId`（非字符串当没给、`trim`、空串有意义、>200 字符 400 不落盘）。
+
+**第 5 批：观感对齐**
+- 指针款去掉假 3D：删 `defs/linearGradient` 与 `clockSeq`，改平面盘面 + 一条 `path.dbw-rim`（squircle 路径、`translate(.5 .5)`、`non-scaling-stroke`），三针各带 `circle.dbw-hand-tail`（r 1.1），长度 23 / 34.5 / 38.5。刻度保持 60 格两档，CSS 改 major 1.5px / opacity .88、minor .6px / opacity .3；`--dbw-pad` 5cqmin→6.5cqmin。（**随后按 `AlarmClock.usdz` 实测重算**：三针尾部统一 `5.41`、针长 `24.86 / 35.14 / 39.46`、线宽 `3.51 / 2.32 / .97`、刻度整点 `42.57→48.24` 分钟 `45.38→47.59`、轴心 `3.46 / 1.73`。）
+- 灯柱空态不再整条消失：新增 `drawResting(caption)` 画 24 根 `height:3px` 空柱 + `dataset.resting='true'`，`runs.length===0` 写「现在没有在跑的任务」，`phase!=='ready'` 写「正在看有没有任务在跑…」。`defaults()` 的 `lampbar` 从 `false` 改 `true`。
+- 两颗回滚布局按钮进设置页：`restoreFactoryLayout()`（卡片集合回默认三张 + 几何回出厂）与 `resetLayout()`（不增不减，只排回出厂位置），都带行内二次确认（点一次变「确定？」）。
+- **工作区健康检查**（值得加第 5 项）：`collectDashboard` 新增 `health` 段（`metrics` 的兄弟键，`schemaVersion` 仍 1）：`runningSessions`（只认 `runtime.runningSessions` 注入，未注入则键不出现 + `health.unavailable.runningSessions`）、`totalActiveOrders`（取 `aggregateBacklog` 的 `open`）、`stalledOrders`（复用 `isStalledOrder`，24h 阈值，严格 `>`）。**绝不填 0**。设置页 `.dbw-set-health` 一行只在真拿到数字时出现。
+
+**测试**：`suite-client-widgets` 110 → **106**（拆掉画廊/面板/便签款的断言，新增看板详情与推进、设置页四行、静息态灯柱、两颗回滚按钮；随后按 usdz 重算指针款常数又加一条三针尾部与线宽断言，105 → 106）；`suite-bridge` 152 → **165**（+advance、+butlerSessionId）；`suite-team` 157 → **181**（+用户推进四方法、+思考强度透传、+通知回路）；`suite-hub` 78 → **88**（+health 段）；`verify-layout-avoid` 仍 **22/22**（用例⑬改成「便签拆成独立卡」、用例⑭的 `layoutRev` 改成从源码解析）；`check:all` **76 文件**；`smoke` **689/689**；`acceptance` 18/18。
+
+**真机没验到的**：看板详情与推进按钮没点过；放回侧栏后小组件定位没在真宿主确认；时钟/灯柱只推算过 1280×813 一种视口；Butler 工作区没走完「建目录→建工作区→切过去→记会话 id」全链；两颗回滚按钮没点过；通知回路没看到主会话真被叫醒。逐条写在 `README.md` §未取证 的「本轮五批改动没验到的」。
+
 ### 文档统合成一份（2026-11-14，未发版）
 
 `docs/` 从 29 份压到 2 份：`docs/交接.md`（3835 行 / 34 节，唯一一份交接与取证记录）与 `docs/小组件接入.md`（第三方接口约定，会被写进给用户的首次使用说明）。删掉的 27 份是历轮交接（09/11/13/14）、交付报告、五份审计、四份计划书、两份证据、三份 Japlos 报告、契约、架构、能力对齐、管家能力清单、设计规范、视觉规范、superagent 对齐与调研。
@@ -12,11 +144,13 @@
 
 删除前整包备份在 `/tmp/butler-docs-backup-20261114.tar.gz`（30 个条目 / 400 kB）。
 
-基线不变：`check:all` 76 文件、`smoke` 650/650、`acceptance` 18/18、`verify:layout` 22/22、`verify-real-context` 13/13、`suite-client-widgets` 110/110、`suite-bridge` 152/152、`suite-guide` 31/31。
+基线不变：`check:all` 76 文件、`smoke` 650/650、`acceptance` 18/18、`verify:layout` 22/22、`verify-real-context` 13/13、`suite-client-widgets` 110/110、`suite-bridge` 152/152、`suite-guide` 31/31。（这些是当时的值；五批改造之后已变为 `smoke` 689/689 等，见上一节。）
 
 ### 四款时钟重做 + 画廊与设置面板按原型落地 + 三处真机布局缺陷（2026-11-14，未发版）
 
-**一、四款时钟全部重做**（按 `/tmp/clock-proto/` 里先跑通的 HTML 原型移植）。指针款改成真表盘：超椭圆盘面（45 点采样 `squirclePath`）、60 根刻度（整点 47.2→43.8 宽 1.4，分钟 47.9→46.4 宽 .62）、三针（时针 2.6 / 分针 1.55 / 秒针 .72 走强调色），秒针用 `getMilliseconds()` 连续扫动。数字款 `HH:MM` 用 `33.5cqmin / 650 / -.04em`，冒号压到 `.42`，小秒跟在基线右侧。电子款是真七段多边形（`segGeom` 现算，笔画 .152、端缩 .15、宽高比 1.72），每格另叠一套 `opacity:.075` 的熄灭段。便签款铺满 textarea、顶部留 15cqmin 让开款式切换钮。四款共用 `.dbw-face` 骨架、只用 `cqmin/cqw`，240×190 与 360×256 同一套数。
+> **后来被改掉的落点**：本条目里的「画廊」「设置面板」「便签款」在随后五批改造中分别被删除或迁移（便签拆成独立 `notes` 卡；画廊与设置面板整套删除，能力并进宿主原生设置页）。原文保留作历史记录，现行实现以本节之上的「五批改造」与 `README.md` 为准。
+
+**一、四款时钟全部重做**（按 `/tmp/clock-proto/` 里先跑通的 HTML 原型移植）。指针款改成真表盘：超椭圆盘面（45 点采样 `squirclePath`）、60 根刻度（当时整点 47.2→43.8 宽 1.4，分钟 47.9→46.4 宽 .62；**已按 usdz 实测改为** 整点 42.57→48.24、分钟 45.38→47.59，宽 1.5 / .6）、三针（当时时针 2.6 / 分针 1.55 / 秒针 .72 走强调色；**现为** 3.51 / 2.32 / .97，长度 24.86 / 35.14 / 39.46，尾部统一 5.41），秒针用 `getMilliseconds()` 连续扫动。数字款 `HH:MM` 用 `33.5cqmin / 650 / -.04em`，冒号压到 `.42`，小秒跟在基线右侧。电子款是真七段多边形（`segGeom` 现算，笔画 .152、端缩 .15、宽高比 1.72），每格另叠一套 `opacity:.075` 的熄灭段。便签款铺满 textarea、顶部留 15cqmin 让开款式切换钮。四款共用 `.dbw-face` 骨架、只用 `cqmin/cqw`，240×190 与 360×256 同一套数。（**2026-11-14 第 1 批**：便签款已拆成独立 `notes` 卡，时钟只剩数字 / 指针 / 电子三款；指针款的盘面也改成了平面 + `path.dbw-rim`，不再有渐变与假投影。）
 
 **二、画廊与设置面板按原型落地**。画廊：360 宽、搜索框（值存 `galleryQuery` 不写 DOM）、每行 36px 图标 + 款式胶囊 + 一句说明、已添加行灰态「✓ 已添加」（悬停淡出露「移除」）、页脚「随工作区保存」+「完成」、`::after` 20px 渐隐、`[hidden]{display:none!important}`（否则 `.footgrid{display:grid}` 会顶掉 `hidden` 属性）。设置面板：三段（默认模型三连 select / 灯柱开关 / 五个组件开关 + 重置·清空），保存条只在真改过时变亮（`dirty = !picksEqual(settingsPick, savedPick)`，不记 flag），确认用内联 `.dbutler-confirm` 而不是 `window.confirm`。token 层补齐 `--dsh-sp-1..4`（8/12/16/20）、`--dsh-fill-1..4`、`--dsh-line-strong`、`--dsh-rim`、焦点环 `2px + offset 2px`。
 
@@ -48,6 +182,8 @@
 **真机复验**：工单卡显示「当前没有必须打断你的事 / 工单目录里没有单」；`/api/dsh-butler/presets` 200；封板键出现「预设：跟随会话」；`overlaps: []`（时钟被挪到 `[216,329]` 避开审计）。
 
 ### 骨架轨道按宿主数出来 + 修掉自己写出的死循环（2026-11-14，未发版）
+
+> **这一整套补丁已于五批改造的第 2 批整段删除**：`frameTrackCount()` / `frameColumnsFor()` / `normalizeColumns()` / `applyFrameColumns()` 全部移除，`CHROME_HIDE` 里的 `_frame` 那条也删了，插件不再写 `gridTemplateColumns`（三轨交还宿主），侧栏的 `visibility:hidden` 同时撤掉。原文保留，因为它记录了「读回值 ≠ 写入值 → 再写 → MutationObserver → 再写 → 71% CPU」这场事故的完整根因，是本项目最值得记住的一条。
 
 **症状（用户 0.2.2-rc.3）**：「主页进去什么都没了。就看见右下角的小组件标识。整个界面做成了半模糊玻璃效果……除了右下角的几个按键其他什么都不剩了。」用户只能自己去 `cordis.patch.yml` 加 `disabled: true` 把插件停掉。
 

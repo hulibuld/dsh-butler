@@ -71,7 +71,11 @@ check('默认三案例 key 恰为 board/audit/clock',
 check('默认几何未被本轮改动（360×256 / 320×190 / 240×190）',
   fresh !== null && fresh.widgets.map((spec) => spec.w + 'x' + spec.h).join(' ') === '360x256 320x190 240x190',
   fresh ? fresh.widgets.map((spec) => spec.w + 'x' + spec.h).join(' ') : '')
-check('默认灯柱关着（它在设置里，不是默认就占一条底边）', fresh !== null && fresh.lampbar === false)
+// 第 5 批改了默认值：灯柱默认打开，空态画静息态（低亮度空柱 + 一句 muted），
+// 用户一进界面就知道这条是什么；开关仍在设置里，关掉就是彻底不占底边。
+check('默认灯柱开着（空态画静息态，不再是「没有任务就整条消失」）',
+  fresh !== null && fresh.lampbar === true,
+  fresh ? String(fresh.lampbar) : '')
 
 // ── 3. 存档迁移：旧档 / extra / hidden / 第三方 ───────────────────────────
 
@@ -86,8 +90,24 @@ const legacy = load({
 }).plugin.loadState()
 check('旧档（无 layoutRev）几何回默认、偏好保留',
   legacy.widgets[0].anchor === 'tr' && legacy.widgets[0].ox === 16 && legacy.widgets[0].w === 360
-  && legacy.policy.taskType === 'team' && legacy.widgets[2].mode === 'notes' && legacy.lampbar === true,
-  `board ${legacy.widgets[0].anchor}/${legacy.widgets[0].ox}/${legacy.widgets[0].w}、taskType=${legacy.policy.taskType}、clock.mode=${legacy.widgets[2].mode}、lampbar=${legacy.lampbar}`)
+  && legacy.policy.taskType === 'team' && legacy.lampbar === true,
+  `board ${legacy.widgets[0].anchor}/${legacy.widgets[0].ox}/${legacy.widgets[0].w}、taskType=${legacy.policy.taskType}、lampbar=${legacy.lampbar}`)
+check('旧档里的「时钟 / 便签」合体卡迁成独立的 notes 卡（时钟自己回到时间卡）',
+  legacy.extra.length === 1 && legacy.extra[0].type === 'notes'
+  && legacy.widgets.every((spec) => spec.type !== 'notes' && spec.mode === undefined),
+  `extra=${JSON.stringify(legacy.extra.map((spec) => spec.type))}、widgets 还有 notes 吗 ${legacy.widgets.some((spec) => spec.type === 'notes')}`)
+const legacySameRev = load({
+  [KEY]: JSON.stringify({
+    layoutRev: 5,
+    lampbar: false,
+    widgets: [{ key: 'clock', anchor: 'bl', ox: 40, oy: 60, w: 280, h: 220, mode: 'notes' }],
+  }),
+}).plugin.loadState()
+check('同一版布局内迁档保留原来的几何（用户看见的还是原地那块）',
+  legacySameRev.extra.length === 1 && legacySameRev.extra[0].anchor === 'bl'
+  && legacySameRev.extra[0].ox === 40 && legacySameRev.extra[0].oy === 60
+  && legacySameRev.extra[0].w === 280 && legacySameRev.extra[0].h === 220,
+  JSON.stringify(legacySameRev.extra))
 
 // 侧边栏改成常驻隐藏后，可用区从「三栏中的中栏」变成「整窗」，第 3 版的 ox/oy 是按中栏算的。
 // 真机复现：把用户机器上那份 layoutRev:3 存档灌回去，看板被推到 [540,332] 并压住输入区。
@@ -159,8 +179,8 @@ check('第三方组件的几何被夹到下限之上',
 
 // ── 4. 组件注册表：八种 + 时钟三款式 ─────────────────────────────────────
 
-// 收窄到五种：模型路由并进工单卡底部那行，快捷操作改按钮行，灯柱改底部细条 ——
-// 三者都不是可拖方块，留在注册表里只会让「＋」画廊里多三样点了没用或占地方的东西。
+// 收窄到五种：模型路由并进工单卡底部那行，快捷操作的四颗按钮已拆（能力进设置页），
+// 灯柱改底部细条 —— 三者都不是可拖方块，留在注册表里只会多三样点了没用或占地方的东西。
 const types = ['board', 'dashboard', 'audit', 'clock', 'notes']
 check('注册表恰五种小组件', types.every((type) => SOURCE.includes(`\n      ${type}: {`)),
   types.filter((type) => !SOURCE.includes(`\n      ${type}: {`)).join(',') || '五种齐全')
@@ -183,29 +203,60 @@ check('persist() 会写出 widgets[].style',
 
 check('时钟声明了三款式 digital/analog/electronic',
   /clock: \{[^}]*styles: \['digital', 'analog', 'electronic'\]/.test(SOURCE))
-check('时钟四款各有渲染落点（digital/analog/electronic/notes）',
-  SOURCE.includes("if (style === 'notes') return noteFace()")
-  && SOURCE.includes("if (style === 'analog') return analogFace()")
+check('时钟三款各有渲染落点（digital/analog/electronic），便签是独立的卡',
+  SOURCE.includes("if (style === 'analog') return analogFace()")
   && SOURCE.includes("if (style === 'electronic') return electronicFace()")
   && SOURCE.includes('return digitalFace()'))
+check('clock 里不再有便签分支（便签只走 notes 卡）',
+  !SOURCE.includes("style === 'notes'") && !/spec\.mode/.test(SOURCE)
+  && SOURCE.includes('function renderNotesBody(spec)') && SOURCE.includes("body.dataset.notes = '1'"),
+  '一个组件只干一件事：时钟画时间，便签记字')
 check('指针款真画三根针（不是转图片）',
   SOURCE.includes("handLine('dbw-hand-hour'")
   && SOURCE.includes("handLine('dbw-hand-min'")
   && SOURCE.includes("handLine('dbw-hand-sec'")
   && !SOURCE.includes('<img'))
-check('指针款表盘是超椭圆逐点采样，不是 border-radius',
-  /function squirclePath\(w, h, r, n, steps\)/.test(SOURCE)
-  && SOURCE.includes('Math.pow(Math.abs(cos), power)')
-  && SOURCE.includes('const SQUIRCLE_N = 2.7')
-  && SOURCE.includes('squirclePath(DIAL_SIZE, DIAL_SIZE, DIAL_RADIUS, SQUIRCLE_N, SQUIRCLE_STEPS)'))
+// 苹果世界时钟是圆盘：盘面与那圈 1px 边线都是真 <circle>，坐标抵满 viewBox、不靠 border-radius。
+// 超椭圆那套（squirclePath 逐点采样）已经整段删掉，所以这里同时钉住「它不在了」。
+check('指针款表盘是真圆（circle r=50 + 内缩半像素的边线），不是超椭圆也不是 border-radius',
+  /const dial = svgEl\('circle', 'dbw-dial'\)/.test(SOURCE)
+  && /dial\.setAttribute\('r', String\(DIAL_RADIUS\)\)/.test(SOURCE)
+  && /const rim = svgEl\('circle', 'dbw-rim'\)/.test(SOURCE)
+  && SOURCE.includes("rim.setAttribute('r', '49.5')")
+  && SOURCE.includes('const DIAL_RADIUS = DIAL_SIZE / 2')
+  && !SOURCE.includes('squirclePath')
+  && !SOURCE.includes('SQUIRCLE_N'))
 check('指针款刻度是 60 个位置（12 根整点更长更亮）',
   /for \(let tick = 0; tick < 60; tick \+= 1\)/.test(SOURCE)
   && SOURCE.includes('const major = tick % 5 === 0')
   && SOURCE.includes("major ? 'dbw-tick-major' : 'dbw-tick-minor'")
-  && SOURCE.includes('major ? 47.2 : 47.9') && SOURCE.includes('major ? 43.8 : 46.4'))
+  // 内外端是 usdz（Japlos AlarmClock.usdz）实测值换算：major 48.24/42.57、minor 47.59/45.38。
+  && SOURCE.includes('major ? 48.24 : 47.59') && SOURCE.includes('major ? 42.57 : 45.38'))
+check('三根针的尾部长度统一（usdz 实测 0.1 → 5.41），线宽在 CSS 里',
+  SOURCE.includes("handLine('dbw-hand-hour', 5.41, 24.86)")
+  && SOURCE.includes("handLine('dbw-hand-min', 5.41, 35.14)")
+  && SOURCE.includes("handLine('dbw-hand-sec', 5.41, 39.46)")
+  && /stroke-width:3\.51/.test(SOURCE) && /stroke-width:2\.32/.test(SOURCE) && /stroke-width:\.97/.test(SOURCE))
 check('指针款秒针连续扫（getMilliseconds 补亚秒）',
   SOURCE.includes('now.getSeconds() + now.getMilliseconds() / 1000')
   && SOURCE.includes('updateClockHands(now)'))
+// 第 5 批把指针款拉回平面语义：不画表面渐变、不画高光边，盘面就是一块平色 + 1px 边线。
+// 之前那套 linearGradient 每张卡还要拼一个唯一 id，两张卡同时挂载时容易互相改色；
+// 现在一条 rim 就走完，颜色只由 CSS 决定。
+check('指针款不做假 3D：没有渐变栈、没有 url(#… 引用',
+  !CODE_ONLY.includes('linearGradient') && !/url\(#/.test(CODE_ONLY)
+  && !CODE_ONLY.includes('dbw-shade') && !CODE_ONLY.includes('clockSeq'))
+check('指针款边线颜色走 CSS 变量（SVG 默认 stroke:none，不给就看不见）',
+  /\.dbw-rim\{fill:none;stroke:var\(--dsh-line-strong\)/.test(SOURCE))
+check('三针各带一个圆尾点，且秒针的尾点跟随强调色',
+  (CODE_ONLY.match(/svgEl\('circle', 'dbw-hand-tail'\)/g) || []).length === 1
+  && /handLine = \(className, back, tip\)[\s\S]{0,700}dbw-hand-tail/.test(CODE_ONLY)
+  && SOURCE.includes('.dbw-hand-sec .dbw-hand-tail{fill:var(--dbw-clock-accent);}'))
+check('刻度两档粗细差在 CSS 里定，整点更亮',
+  /\.dbw-tick-major\{stroke:var\(--dsh-text\);stroke-width:1\.5/.test(SOURCE)
+  && /\.dbw-tick-minor\{stroke:var\(--dsh-text-muted\);stroke-width:\.6/.test(SOURCE))
+check('表盘只留 3cqmin 边距，盘面吃满卡片',
+  SOURCE.includes('--dbw-pad:3cqmin') && !SOURCE.includes('--dbw-pad:6.5cqmin'))
 check('电子款是七段真多边形（不再用点阵）',
   /const SEG_KEYS = \['A', 'B', 'C', 'D', 'E', 'F', 'G'\]/.test(SOURCE)
   && ['ABCDEF', 'ABGED', 'ABCDEFG', 'ABCDFG'].every((glyph) => SOURCE.includes(`'${glyph}'`))
@@ -216,15 +267,17 @@ check('电子款七个段多边形几何：端头斜切 + 端缩 0.15 + 笔画 0
   SOURCE.includes('const SEG_THICK = 0.152') && SOURCE.includes('const SEG_INSET = 0.15')
   && SOURCE.includes('const SEG_ASPECT = 1.72') && SOURCE.includes('const SEG_SMALL = 0.55')
   && /const inset = thick \* SEG_INSET/.test(SOURCE))
-check('电子款熄灭段留 .075 的底',
-  SOURCE.includes('.dbw-seg-off{fill:var(--dsh-text-muted);opacity:.075;}'))
-check('四款都吃容器尺寸（cqmin/cqw + container-type:size）',
+check('电子款熄灭段留 .09 的底',
+  SOURCE.includes('.dbw-seg-off{fill:var(--dsh-text-muted);opacity:.09;}'))
+// 三款都吃容器尺寸：数字款的大字与小秒改成 min(cqmin, cqw) 双向约束，
+// 窄高卡按宽收敛、宽扁卡按高收敛 —— 单写 cqmin 会在宽卡里显得小一号。
+check('三款都吃容器尺寸（cqmin/cqw + container-type:size）',
   SOURCE.includes('container-type:size')
-  && SOURCE.includes('font-size:33.5cqmin') && SOURCE.includes('font-size:11.6cqmin')
+  && SOURCE.includes('font-size:min(41cqmin,27cqw)') && SOURCE.includes('font-size:min(13cqmin,8.6cqw)')
   && SOURCE.includes('--dbw-dial:min(calc(100cqw - 2*var(--dbw-pad))'))
 check('便签是铺满的 textarea + 字数提示（聚焦 1px 内描边，不用外框）',
   SOURCE.includes("node('textarea', 'dbutler-notes')")
-  && SOURCE.includes('.dbw-note:focus-within::after{border-color:var(--dsh-focus);}')
+  && SOURCE.includes('.dbw-note:focus-within::after{border-color:var(--dbw-notes-accent);}')
   && SOURCE.includes('class="dbw-count"') === false
   && SOURCE.includes("node('span', 'dbw-count')"))
 
@@ -309,16 +362,16 @@ check('思维档位照抄端点给的 id，不硬编码 light/balanced/deep',
 check('dispose 会停掉语音拾取', /function dispose\(\)[\s\S]{0,300}stopVoice\(\)/.test(SOURCE))
 check('dispose 会还原宿主骨架与文字', /function dispose\(\)[\s\S]{0,900}restoreChrome\(\)/.test(SOURCE))
 
-// 骨架轨道的条数必须跟着宿主走，不能写死 —— 这是真机事故的防回退钉子。
+// 骨架轨道归宿主所有，插件一行都不写 —— 这是真机事故的防回退钉子。
 // 2026-11-14：宿主 0.2.2-rc.3 的 AppFrame 是三条轨道（sidebarCol 占 1、centerCol 占 2、
 // rightbarCol 占 3），而我们当时写死两轨 `minmax(0,1fr) minmax(0,0px)`。三轨容器被压成
 // 两轨后，第 3 个子元素掉进隐式第二行（那行是 auto 高），中栏被挤成 0 高，整页只剩覆盖层
-// 残影 —— 用户看到的是「除了右下角几个按钮，界面全空」。
-check('骨架轨道不写死条数（按宿主计算值数出来）',
-  /function frameTrackCount\(frame\)/.test(CODE_ONLY)
-    && /getComputedStyle\(frame\)\.gridTemplateColumns/.test(CODE_ONLY)
-    && !/'minmax\(0,1fr\) minmax\(0,0px\)'/.test(CODE_ONLY),
-  '写死两轨会让三轨宿主的第 3 列掉进隐式第二行，中栏塌成 0 高')
+// 残影 —— 用户看到的是「除了右下角几个按钮，界面全空」。后来改成「数宿主轨道数再归零首轨」，
+// 仍是在替宿主决定布局：首轨归零就是侧栏消失，工作区切换与原生设置入口一起没了。
+// 现在的唯一正确做法是**不碰**：只改挡路元素的 display / visibility。
+check('骨架轨道不许再被插件改写（列定义交还宿主）',
+  !/gridTemplateColumns\s*=/.test(CODE_ONLY) && !/frameColumnsFor/.test(CODE_ONLY),
+  '插件写一次列定义就把宿主的三轨压成自己想象的两轨：首轨归零 = 侧栏没了')
 check('卡片互压有解冲突（placeCard 只避让输入区，两张卡贴底会互相压）',
   /function resolveCardCollisions\(rects, viewport, composer\)/.test(CODE_ONLY)
     && /function intersects\(a, b\)/.test(CODE_ONLY)
@@ -328,10 +381,11 @@ check('解互压时每个候选落点都要重新避开输入区（否则会把 
   /const hitsComposer = \(rect\) => Boolean\(zone\) && intersects\(rect, zone\)/.test(CODE_ONLY)
     && /if \(hitsComposer\(probe\)\) return true/.test(CODE_ONLY),
   '真机踩过：时钟被 placeCard 推到输入区下方，解互压时为躲审计卡又上移回输入区，避让白做')
-check('设置面板高度按可用区算，不用 vh（vh 在矮窗口里会把标题顶出屏幕）',
-  /max-height:calc\(100% - 80px\)/.test(CODE_ONLY)
-    && !/max-height:min\(94vh/.test(CODE_ONLY),
-  '763 高窗口里 min(94vh,780px) 算出 717px，加 bottom:64px 顶到 -18px，面板标题被切掉')
+check('自造浮层与右下四按钮已经拆干净（能力搬进原生设置页）',
+  !/buildGear|buildPanel|buildGallery|buildAddButton|renderToolRow/.test(CODE_ONLY)
+    && !/dbutler-gear|dbutler-tools|dbutler-panel|dbutler-gallery/.test(SOURCE)
+    && !/onFloatingKeyDown|onFloatingPointerDown|panelOpen|galleryOpen/.test(CODE_ONLY),
+  '同一批设置建了两遍、右下还挂着四颗按钮，用户要的是只有一套')
 
 check('输入区量的是输入框本体，不是包住它的容器',
   /function composerRect\(\)/.test(CODE_ONLY)
@@ -359,9 +413,6 @@ check('loading 锁有寿命，过期就当作没占（宁可多发一次也不�
     && !/if \(boardState\.phase === 'loading'\) return/.test(CODE_ONLY),
   '只看相位不看时刻，一次没回来的请求会让界面永远卡在「读取中…」')
 
-check('骨架轨道只读一次宿主计算值（否则读到的是自己被改过的形状）',
-  /if \(saved && saved\.tracks > 0\) return saved\.tracks/.test(CODE_ONLY),
-  '每次重读计算值等于读自己的回声，轨道数会越数越少')
 // 壳元素清单只覆盖空会话态是不够的：有正文之后宿主会换成另一套标题行与输入卡，
 // 「上下文 23% / 缓存命中 98%」那条状态行、面包屑、视图标签、宽度拖拽条都还在。
 // 这组断言钉住「正文态的壳也要清」，并且钉住三条**不能碰**的：
@@ -376,17 +427,19 @@ for (const suffix of ['_header', '_overlayLayer', '_centerCol']) {
   check(`不许隐藏 ${suffix}`, !chromeSelectors.includes(suffix),
     '_header 是窗口拖动区、_overlayLayer 承载全站弹窗、_centerCol 用来定位 root')
 }
-check('侧边栏只隐藏可见性，不退出网格流',
-  /'\[class\*="_sidebarCol"\]', 'visibility', 'hidden'/.test(chromeBlock),
-  '0.2.0 的 CSS 靠自动流，display:none 会让后面的列整体左移一格')
-// 写 style + MutationObserver(attributes) 的组合里，比较基准不能是读回值：
-// 浏览器会把 `minmax(0,1fr)` 规范化成 `minmax(0px, 1fr)`，字符串永不相等 → 判定不一致 →
-// 再写 → 再触发观察者 → 再写。2026-11-14 00:25 真机就是这样把 renderer 顶到 71% CPU、整页假死的。
-check('写 style 前先归一化再比（不做裸字符串比较，否则规范化会骗出死循环）',
-  /function normalizeColumns\(/.test(CODE_ONLY)
-    && /normalizeColumns\(frame\.style\.gridTemplateColumns\) === normalizeColumns\(target\)/.test(CODE_ONLY)
-    && !/frame\.style\.gridTemplateColumns !== target/.test(CODE_ONLY),
-  '裸比较 minmax(0,1fr) 与 minmax(0px, 1fr) 永远不相等，会写进死循环')
+// 侧栏曾经用 visibility:hidden 占位 + 首轨归零补救，代价是把宿主的工作区切换与
+// 原生设置入口一起藏了 —— 而「管家界面」这一节设置正是挂在原生设置页里的，
+// 等于插件把自己的设置页藏了。工作区行（_heroWorkspaceRow）同理：那是切工作区的唯一入口。
+check('侧栏与工作区行都不许再被藏（侧栏是工作区切换与原生设置入口）',
+  !chromeSelectors.includes('_sidebarCol') && !chromeSelectors.includes('_heroWorkspaceRow'),
+  '_sidebarCol 一藏，工作区切不了、插件自己的「管家界面」设置页也点不开')
+// 写 style + MutationObserver(attributes) 的组合里，**只在值真的不同时才写**：
+// 无条件写会「写 style → 触发观察者 → 再进 applyChrome → 再写」，2026-11-14 00:25
+// 真机就是这样把 renderer 顶到 71% CPU、整页假死的。现在剩下的只有 display/visibility
+// 这类字面值，比较前先核对当前值即可（不再需要 normalizeColumns 那套归一化）。
+check('写 style 前先核对当前值（不做无条件写，否则观察者会把自己写成死循环）',
+  /if \(element\.style\[prop\] !== value\) element\.style\[prop\] = value/.test(CODE_ONLY),
+  '无条件写 style 会经 MutationObserver 回到 applyChrome，再写一次 —— 死循环')
 check('dispose 会删掉 window.__DSH_BUTLER__', /function dispose\(\)[\s\S]{0,1200}delete window\.__DSH_BUTLER__/.test(SOURCE))
 // 三处 setTimeout：两处是便签输入的 300ms debounce（时钟卡的便签模式 + 独立便签组件各一份），
 // 一处是桥请求的 8 秒中止器（单次、在 finally 里 clearTimeout）。**都不是轮询**：
@@ -448,6 +501,20 @@ check('只有量化台阶或语音态变了才重画（不每帧重建 32 个节
 check('停止跟随会清掉 observer 与等待计数',
   /voice\.observer = false/.test(CODE_ONLY) && /voice\.observedFrames = 0/.test(CODE_ONLY))
 
+// 灯柱静息态：没有任务跑的时候不许把整条细条藏掉。
+// 藏掉等于这条不存在 —— 用户既不知道它是什么，也不知道它在等任务；
+// 早先 lampbar 默认还关着，两条叠在一起等于永远看不见这盏灯。
+check('没有任务时画静息态（低亮度空柱 + 一句说明），不是整条 return',
+  !/if \(runs\.length === 0\) return/.test(CODE_ONLY)
+  && /const drawResting = \(caption\) => \{[\s\S]{0,400}strip\.dataset\.resting = 'true'/.test(CODE_ONLY)
+  && /if \(runs\.length === 0\) \{\s*drawResting\('现在没有在跑的任务'\)/.test(CODE_ONLY)
+  && CODE_ONLY.includes("bar.style.height = '3px'"),
+  '静息态与任务态列宽位置一致，只有亮度和高度不同')
+check('还没拿到速率时也画静息态（细条不会先空一下再冒出来）',
+  /if \(rateState\.phase !== 'ready'\) \{\s*drawResting\('正在看有没有任务在跑…'\)/.test(CODE_ONLY))
+check('静息态每次重画先清掉标记（切回任务态不残留）',
+  /strip\.textContent = ''[\s\S]{0,80}delete strip\.dataset\.resting/.test(CODE_ONLY))
+
 
 // ── 9. 挂槽：四条都要有，且都包了 guard ─────────────────────────────────
 
@@ -456,11 +523,75 @@ for (const slot of ['shell.overlay', 'conversation.hero.brand.mark', 'conversati
 }
 check('挂槽失败只 warn 不抛（一个挂件失败不连累插件）', SOURCE.includes("console.warn('[dsh-butler] '"))
 
-// ── 10. 小组件画廊（gallery.html 移植）──────────────────────────────────
+// ── 10. 卡片骨架：无头 + 顶部 grip + 右键菜单 ───────────────────────────
 //
-// 这一组钉的是「结构还在、状态是画出来的」：搜索、胶囊、已添加/移除的互换、
-// 空态、全加时的说明、底部渐隐、Esc 与点外关闭。真机观感（间距视觉、渐隐颜色）
-// 仍必须在浏览器里看，这里只保证形态不会在下次改动里悄悄消失。
+// 卡头那一行是旧版唯一的调整入口（款式下拉 / 刷新 / 关闭），它同时把时钟和便签
+// 挤在一行字下面：时钟卡里的表盘因此永远差一截才铺满。现在整块头拆掉，调整动作
+// 全搬进右键菜单，卡片只剩 body，时钟与便签直接吃满整张卡。
+
+const CARD = bodyOf('buildCard')
+const MENU = bodyOf('openMenu')
+check('卡片没有头：整批卡头类名在源码里不再出现',
+  !/dbutler-head|dbutler-title|dbutler-grow|dbutler-actions|dbutler-close|dbutler-act\b|dbutler-select/.test(CODE_ONLY),
+  '卡头、款式下拉、右上动作区三件套一并拆掉，不留死 CSS')
+check('buildCard 只装 body / 角标 / grip / 缩放角',
+  CARD !== '' && !CARD.includes('dbutler-head') && CARD.includes("'dbutler-grip'")
+    && CARD.includes("'dbutler-resize'") && /attachDrag\(card, grip, spec\)/.test(CARD)
+    && /attachResize\(card, handle, spec\)/.test(CARD),
+  '拖拽把手从卡头那条换成贴顶 12px 的透明抓取条')
+check('右键菜单从卡上开，且是 root 里的单例（不在卡里，才不会被 overflow 裁掉）',
+  /card\.addEventListener\('contextmenu'/.test(CARD) && /openMenu\(event, spec\)/.test(CARD)
+    && /menu\.setAttribute\('role', 'menu'\)/.test(MENU) && /overlay\.appendChild\(menu\)/.test(MENU)
+    && MENU.includes('dbutler-menu'),
+  '六组动作：款式 / 放到 / 大小 / 刷新 / 置顶 / 移除')
+check('菜单六组都在：款式 · 放到四角 · 大小三档 · 刷新 · 置顶 · 移除',
+  MENU.includes("menuLabel('款式')") && MENU.includes("menuLabel('放到')")
+    && MENU.includes("menuLabel('大小')") && MENU.includes("menuItem('刷新'")
+    && MENU.includes("menuItem('置顶'") && MENU.includes("menuItem('移除'")
+    && /\['tl', 'tr', 'bl', 'br'\]/.test(MENU),
+  '刷新只在有数据源时出现；移除标 danger、排在最后')
+check('大小三档：小 = 0.72 倍、中 = 出厂尺寸、大 = 1.45 倍，都夹在下限之上',
+  /Math\.round\(factory\.w \* 0\.72\)/.test(MENU) && /Math\.round\(factory\.w \* 1\.45\)/.test(MENU)
+    && /SIZE_OF_TYPE\[typeOfSpec\(spec\)\]/.test(MENU)
+    && /spec\.w = Math\.max\(MIN_W, w\)/.test(MENU) && /spec\.h = Math\.max\(MIN_H, h\)/.test(MENU),
+  '「中」就是注册表里的出厂尺寸，不是另一套魔法数')
+check('置顶 = 挪到集合末尾（DOM 顺序与布局顺序一起变）',
+  /function raiseWidget\(spec\)/.test(CODE_ONLY)
+    && /list\.splice\(list\.indexOf\(spec\), 1\)[\s\S]{0,80}list\.push\(spec\)/.test(bodyOf('raiseWidget')),
+  '放到末尾之后 render() 重建，最后一张卡排最上')
+check('菜单能键盘走：打开聚焦首项，上下移动，Escape 关并把焦点还给卡',
+  /items\[0\]\.focus\(\)/.test(MENU) && /menuEvent\.key === 'ArrowDown'/.test(MENU)
+    && /menuEvent\.key === 'ArrowUp'/.test(MENU) && /menuEvent\.key === 'Escape'/.test(MENU)
+    && /cards\.get\(spec\.key\)[\s\S]{0,80}card\.focus\(\)/.test(MENU),
+  '右键菜单没有 Tab 序列，键盘必须能进出')
+check('点外面 / 滚动 / 改窗口大小都会关菜单',
+  /document\.addEventListener\('mousedown', onMenuOutside, true\)/.test(MENU)
+    && /window\.addEventListener\('resize', closeMenu\)/.test(MENU)
+    && /window\.addEventListener\('scroll', closeMenu, true\)/.test(MENU),
+  '捕获段注册、closeMenu 里逐个摘掉；render() 开头也会先收')
+check('菜单越界翻方向，不出屏',
+  /if \(left \+ menuBox\.width > box\.width\) left = Math\.max\(0, left - menuBox\.width\)/.test(MENU)
+    && /if \(top \+ menuBox\.height > box\.height\) top = Math\.max\(0, top - menuBox\.height\)/.test(MENU),
+  '右下角右键时菜单向左上翻')
+check('事件通道断线改走圆点的 dataset.down，不再往卡头写一句话',
+  !/textContent/.test(bodyOf('updateEventBadge'))
+    && /badge\.dataset\.down = 'true'/.test(bodyOf('updateEventBadge'))
+    && /badge\.removeAttribute\('data-down'\)/.test(bodyOf('updateEventBadge'))
+    && CARD.includes("badge.dataset.eventBadge = '1'"),
+  '卡头没了，那句「事件通道断开，改用手动刷新」没有落点 —— 改成右上角 8px 圆点')
+check('缩放角与菜单的样式都落在同一张表里，且不常驻',
+  /\.dbutler-resize\{position:absolute/.test(SOURCE)
+    && /opacity:0;transition:opacity \.15s;\}/.test(SOURCE)
+    && /\.dbutler-card:hover \.dbutler-resize/.test(SOURCE)
+    && /\.dbutler-card:focus-within \.dbutler-resize/.test(SOURCE)
+    && /\.dbutler-menu\{/.test(SOURCE) && /\.dbutler-menu-item\{/.test(SOURCE)
+    && /\.dbutler-menu-sep\{/.test(SOURCE) && /\.dbutler-menu-label\{/.test(SOURCE),
+  '悬停/聚焦才浮出缩放角；菜单 9px 圆角、30px 行高、180px 起宽')
+
+// ── 11. 管家设置页（settings.section，本插件唯一的设置真源）─────────────
+//
+// 自造的齿轮浮层与「＋」画廊已经拆掉：同一批设置只在宿主设置页里建一套。
+// 组件开关、加第二个同类型、灯柱、重置布局、清空便签、麦克风都必须在那一页上。
 
 /** 从源码里切出一个顶层函数的花括号区间：取第一层的深度归零处，不做贪心匹配。 */
 function bodyOf(name) {
@@ -478,97 +609,31 @@ function bodyOf(name) {
   return ''
 }
 
-const GALLERY = bodyOf('buildGallery')
+const SETTINGS = bodyOf('SettingsPage')
 
-check('画廊：搜索框输入即过滤，词存在状态里而不是 DOM 里',
-  /addEventListener\('input'/.test(GALLERY) && /galleryQuery = input\.value/.test(GALLERY)
-    && /galleryMatches\(/.test(GALLERY) && /let galleryQuery = ''/.test(SOURCE),
-  'render() 整层重建，词放 DOM 里会跟着一起没')
-check('画廊：清空 × 只在有词时出现',
-  /if \(galleryQuery !== ''\)[\s\S]{0,400}dbutler-gal-clear/.test(GALLERY),
-  '空着的时候多一个没东西可清的键')
-check('画廊：每行有图标 + 名称 + 说明',
-  GALLERY.includes('dbutler-row-ico') && GALLERY.includes('dbutler-row-name')
-    && GALLERY.includes('dbutler-row-desc') && SOURCE.includes('const WIDGET_DESC'),
-  '说明文案与搜索匹配共用同一份 WIDGET_DESC')
-check('画廊：款式胶囊用 STYLE_LABELS，点一下轮换',
-  GALLERY.includes('dbutler-stylechip') && /STYLE_LABELS\[selected\]/.test(GALLERY)
-    && /rotateStyle\(type\)/.test(GALLERY) && /function rotateStyle\(type\)/.test(SOURCE),
-  '胶囊文案不许另写一套中文')
-check('画廊：已添加是灰态「已添加」，移除键平时藏着',
-  GALLERY.includes('已添加') && GALLERY.includes('dbutler-added')
-    && GALLERY.includes('dbutler-remove')
-    && /\.dbutler-added[\s\S]{0,400}opacity:0/.test(SOURCE)
-    && /\.dbutler-row:hover \.dbutler-remove/.test(SOURCE),
-  '悬停或键盘聚焦才淡出露出「移除」，所以 focus-within 也要在内')
-check('画廊：五种全在画布上时列表底部有一句说明',
-  GALLERY.includes('dbutler-alladded') && /added >= total/.test(GALLERY),
-  '不然用户会以为是加载失败')
-check('画廊：搜索无结果走专门空态，不留空列表',
-  GALLERY.includes('dbutler-empty') && /visible\.length === 0/.test(GALLERY)
-    && GALLERY.includes('没有匹配的小组件'))
-check('画廊：底部 20px 渐隐，滚到底消失',
-  /fadeRefresh\(list\)|fadeAll\(\)/.test(GALLERY === '' ? SOURCE : GALLERY + SOURCE)
-    && /function fadeRefresh\(/.test(SOURCE) && /data-fade/.test(SOURCE)
-    && /dbutler-gal-list\[data-fade="1"\]::after\{opacity:1/.test(SOURCE),
-  '只在「下面还有内容」时显形')
-
-// ── 11. 管家设置面板（settings.html 移植）───────────────────────────────
-
-const PANEL = bodyOf('buildPanel')
-
-check('面板：三段齐全（默认模型 / 灯柱 / 小组件）',
-  PANEL.includes("'默认模型'") && PANEL.includes("'灯柱'") && PANEL.includes("'小组件'")
-    && PANEL.includes('dbutler-panel-sectiontitle'),
-  '标题用 sectiontitle，不再拿 section 当标题条')
-check('面板：三连下拉仍是原生 select（键盘/输入法交给系统）',
-  /function panelSelect\(/.test(SOURCE) && PANEL.includes('panelSelect(')
-    && PANEL.includes("panelSelect('渠道'") && PANEL.includes("panelSelect('模型'")
-    && PANEL.includes("panelSelect('思考强度'"),
-  '自造下拉要自己实现方向键、长列表滚动、输入法，不值得')
-check('面板：改过才可点「存下来」，状态行标「未保存」',
-  /const dirty = !picksEqual\(settingsPick, savedPick\)/.test(PANEL)
-    && /if \(!dirty \|\| blocked\) save\.disabled = true/.test(PANEL)
-    && PANEL.includes('未保存：') && PANEL.includes('当前：'),
-  '草稿与已存逐字段比对，没有 dirty 标志位就先命中')
-check('面板：存盘成功后把草稿记成「已存」的那份',
-  /savedPick = \{[\s\S]{0,200}reasoningEffort: settingsPick\.reasoningEffort/.test(SOURCE),
-  '不记的话存完还显示未保存')
-check('面板：四种异常态各有专门画法',
-  PANEL.includes('没有可用的渠道') && PANEL.includes('这家渠道没有返回任何模型')
-    && /channelWarning\(/.test(PANEL) && PANEL.includes('这个模型没有可选的思考档位')
-    && PANEL.includes('读不到渠道清单'),
-  '无渠道 / 渠道零模型 / 模型列表加载失败 / 无思考档位')
-check('面板：加载失败那条带「重新加载」，零模型与无档位不带假动作',
-  /hintLine\([\s\S]{0,200}'重新加载', retryPolicyFromPanel/.test(PANEL),
-  '只在真能重试的异常上给键')
-check('面板：两个危险动作都走内联二次确认，不弹原生 confirm',
-  /askConfirm\('reset'\)/.test(PANEL) && /askConfirm\('clear'\)/.test(PANEL)
-    && PANEL.includes('dbutler-confirm') && PANEL.includes('dbutler-btn-danger')
-    && !/window\.confirm/.test(SOURCE) && !/\bconfirm\(['"`]/.test(SOURCE),
+check('设置页：分段标题在（管家界面 / 小组件）',
+  SETTINGS.includes('dbw-set-title') && SETTINGS.includes("'管家界面'")
+    && SETTINGS.includes('dbw-set-section') && SETTINGS.includes("'小组件'")
+    && SETTINGS.includes('dbw-set-row') && SETTINGS.includes('dbw-set-k'),
+  '标题、分段、行三件套都挂在宿主 settings.section 里')
+check('设置页：每个小组件行都有开关与「＋」（同一类型可开多个）',
+  /Object\.keys\(WIDGET_TYPES\)\.map/.test(SETTINGS)
+    && /toggle\(on, \(next\) =>/.test(SETTINGS) && SETTINGS.includes("h('button', {")
+    && SETTINGS.includes('＋') && /addBuiltin\(type\)/.test(SETTINGS)
+    && /removeWidget\(spec\.key\)/.test(SETTINGS),
+  '开关只管有没有开着，右边的＋再要一张')
+check('设置页：灯柱开关 / 重置布局 / 清空便签 / 麦克风都在',
+  SETTINGS.includes("row('灯柱'") && SETTINGS.includes("row('布局'") && SETTINGS.includes("row('便签'")
+    && SETTINGS.includes("row('麦克风'") && /startVoice\(\)/.test(SETTINGS)
+    && /resetLayout\(\)/.test(SETTINGS) && /saveNotes\(''\)/.test(SETTINGS),
+  '这四件事原来分散在浮层面板与右下按钮里，现在只在这一页')
+check('设置页：清空便签不再去刷时钟卡（时钟已没有便签）',
+  !/renderAllOfType\('clock'\)/.test(SETTINGS) && /renderAllOfType\('notes'\)/.test(SETTINGS),
+  '便签只剩独立的 notes 卡')
+check('设置页：没有危险动作就不做二次确认（原生设置页不做批量破坏）',
+  !/window\.confirm/.test(SOURCE) && !/\bconfirm\('["`]/.test(SOURCE),
   '原生弹窗打断键盘流，也跟不上宿主主题')
-check('面板：Escape 撤确认、把焦点还给触发它的键',
-  /function onFloatingKeyDown\(/.test(SOURCE)
-    && /if \(panelConfirm\)[\s\S]{0,300}pendingFocus = back/.test(SOURCE)
-    && /function closeConfirm\(/.test(SOURCE),
-  '撤了确认却把焦点丢到 body 上，键盘用户就不知道自己在哪')
-check('面板：改档位只改草稿，不偷偷写盘',
-  /settingsPick\.reasoningEffort = value[\s\S]{0,80}render\(\)/.test(PANEL)
-    && !/reasoningEffort = value[\s\S]{0,40}saveSettingsPick\(\)/.test(PANEL),
-  '旧实现选完档位直接存，和面板其它控件的行为不一致')
 
-// ── 12. 两块浮层的公共纪律 ──────────────────────────────────────────────
-
-check('Esc 与点外面关掉都挂了 document 级监听，dispose 里成对摘掉',
-  /document\.addEventListener\('keydown', onFloatingKeyDown\)/.test(SOURCE)
-    && /document\.addEventListener\('pointerdown', onFloatingPointerDown, true\)/.test(SOURCE)
-    && /document\.removeEventListener\('keydown', onFloatingKeyDown\)/.test(SOURCE)
-    && /document\.removeEventListener\('pointerdown', onFloatingPointerDown, true\)/.test(SOURCE),
-  '挂上不摘，卸载后每次按键都还在跑旧闭包')
-check('关闭后焦点回到触发它的键（两块浮层各自回落到自己的键）',
-  /function closePanel\(\)[\s\S]{0,200}focusTarget\('panel-gear'\)/.test(SOURCE)
-    && /function closeGallery\(\)[\s\S]{0,200}focusTarget\('gallery-add'\)/.test(SOURCE),
-  '不还回去，Tab 就从页面顶部重新开始')
 check('焦点环统一 2px 描边 + offset 2px，没有残留 3px/4px',
   (SOURCE.match(/outline:2px solid var\(--dsh-focus\);outline-offset:2px;/g) || []).length >= 2
     && !/outline:3px/.test(SOURCE) && !/outline-offset:4px/.test(SOURCE),
@@ -578,11 +643,136 @@ check('间距档只有 --dsh-sp-1..4，字号档只有 11/12/13/15/17/20',
     && /--dsh-sp-1:8px;--dsh-sp-2:12px;--dsh-sp-3:16px;--dsh-sp-4:20px;/.test(SOURCE)
     && [...SOURCE.matchAll(/--dsh-font-([0-9]+):/g)]
       .every((m) => [11, 12, 13, 15, 17, 20].includes(Number(m[1]))),
-  '间距 8/12/16/20，字号 11/12/13/15/17/20（17 只给两块浮层的大标题）')
-check('画廊与面板共用同一套头部与渐隐类名，不各写一份',
-  /\.dbutler-gal-head,\.dbutler-panel-head\{/.test(SOURCE)
-    && /\.dbutler-gal-list::after[\s\S]{0,200}\.dbutler-panel-body::after|\.dbutler-panel-body::after/.test(SOURCE),
-  '两处各写一份，改一处就漏一处')
+  '间距 8/12/16/20，字号 11/12/13/15/17/20（都是调色板里先声明、按需取用的档）')
+// ── 12. 派活默认（渠道 / 模型 / 思考档位）：写的是宿主 settings.json ───────
+//
+// 这三个值真正要它的是 launcher 建子会话那一刻，那时代码在宿主进程里 —— 所以只认
+// /settings 那条桥，不碰 localStorage；也只有端回 saved:true 才算存下。
+
+check('派活默认：读走 /settings 的 settings.defaultModel',
+  /callBridge\('settings', \{\}\)/.test(bodyOf('refreshSettings'))
+    && /data\.settings\.defaultModel/.test(bodyOf('refreshSettings')),
+  '读的是宿主设置里那一份，不是界面状态')
+check('派活默认：写走 callBridge(\'settings\', { defaultModel })，且只认 saved === true',
+  /callBridge\('settings', \{ defaultModel: sent \}\)/.test(bodyOf('saveSettingsPick'))
+    && /data\.saved === true/.test(bodyOf('saveSettingsPick'))
+    && /没存下来/.test(bodyOf('saveSettingsPick')),
+  '端没说存成功就如实报失败，不假装写进去了')
+check('派活默认：换渠道清模型与档位，换模型清档位',
+  /settingsPick = \{ provider: value, model: '', reasoningEffort: '' \}/.test(SETTINGS)
+    && /reasoningEffort: ''/.test(SETTINGS)
+    && /modelsMissing/.test(SETTINGS),
+  '旧渠道的模型 id 在新渠道里没意义；档位是模型自己的表')
+check('派活默认：渠道枚举失败如实画 unavailable，不写「可选 0 个渠道」',
+  SETTINGS.includes('available.unavailable') && SETTINGS.includes("'重新加载'")
+    && /refreshPolicy\(\)/.test(SETTINGS) && !SOURCE.includes('可选 0 个渠道')
+    && !/可选 0/.test(SOURCE),
+  '没配上渠道是一种状态，不是「0 个可选」这种数字')
+check('派活默认：三行下拉 + 保存条 + 状态行都在设置页',
+  SETTINGS.includes("row('渠道'") && SETTINGS.includes("row('模型'")
+    && SETTINGS.includes("row('思考档位'") && SETTINGS.includes('dbw-set-select')
+    && /saveSettingsPick\(\)/.test(SETTINGS) && SETTINGS.includes('dbw-set-status'),
+  '选择落在下拉里，结果落在状态行上')
+
+// ── 13. 启动时收起一次宿主侧栏（第6批C）────────────────────────────────
+//
+// 这条路径的价值全在「只做一次」与「先看状态再动手」两件事上：
+// 每次重挂客户端插件都切一次 = 用户按 ⌘B 打开又给收回去，那不是「默认收起」而是「不许打开」；
+// 不看状态就 toggle = 侧栏本来就收着时反而把它打开，正好是反效果。
+const pkg = JSON.parse(readFileSync(join(here, '..', 'package.json'), 'utf8'))
+const declaredInject = (pkg.dsh && pkg.dsh.client && pkg.dsh.client.inject) || []
+check('inject 声明 layout，包清单也带 dsh-client-ui-layout',
+  first.plugin !== null && Array.isArray(first.plugin.inject) && first.plugin.inject.includes('layout')
+    && declaredInject.includes('@deepseek-ai/dsh-client-ui-layout'),
+  'inject=' + (first.plugin ? JSON.stringify(first.plugin.inject) : '') + '；包清单 ' + declaredInject.length + ' 条')
+
+const sidebarOnce = bodyOf('ensureSidebarCollapsedOnce')
+check('侧栏只收一次：先读 data-sidebar-collapsed 再调 toggleSidebar，一次性标记落 sessionStorage',
+  sidebarOnce !== ''
+    && sidebarOnce.includes('SIDEBAR_ONCE_KEY')
+    && sidebarOnce.indexOf("store.getItem(SIDEBAR_ONCE_KEY) === '1'") > 0
+    && sidebarOnce.indexOf('sidebarCollapsedNow()') >= 0
+    && sidebarOnce.indexOf('sidebarCollapsedNow()') < sidebarOnce.indexOf('toggleSidebar()')
+    && /store\.setItem\(SIDEBAR_ONCE_KEY, '1'\)/.test(sidebarOnce),
+  '已收起就只置标记、不 toggle；状态判完才动宿主服务')
+
+check('侧栏不许再被藏：没有任何对 _sidebarCol 写 visibility/display 的代码',
+  !/_sidebarCol[\s\S]{0,80}style\.(visibility|display)/.test(SOURCE)
+    && !/style\.(visibility|display)[\s\S]{0,80}_sidebarCol/.test(SOURCE),
+  '收起是宿主的事，插件只调一次服务；写样式会跟宿主抢同一份布局')
+
+// ── 14. 语音朗读（浏览器侧）──────────────────────────────────────────────
+//
+// 这一层只断言三件事：合成怎么要、声音怎么放、兜底怎么走。
+// 真机出声（浏览器自动播放策略、蓝牙输出、系统语音有没有装中文嗓子）不在这里。
+
+const ref = bodyOf('refreshSpeech')
+const say = bodyOf('sayText')
+const play = bodyOf('playNextSpeech')
+const stop = bodyOf('stopSpeech')
+const local = bodyOf('speakLocal')
+const autoStart = bodyOf('startAutoRead')
+const autoStop = bodyOf('stopAutoRead')
+const latest = bodyOf('maybeReadLatest')
+const saveSpeechBody = bodyOf('saveSpeech')
+
+check('语音：能力快照走 callBridge，合成自己带 45 秒超时、不走桥',
+  ref.includes("callBridge('speech-capabilities'") && ref.includes("speechState.phase = 'ready'")
+    && say.includes('AbortSignal.timeout(SPEECH_TIMEOUT_MS)')
+    && !say.includes("callBridge('speech")
+    && /const SPEECH_TIMEOUT_MS = 45000/.test(SOURCE),
+  '桥那 8 秒是为只读快照定的，一段长文合成常常十几秒，用桥等于每次判超时')
+
+check('语音：一段音频一个对象地址，创建与释放各一处',
+  (SOURCE.match(/URL\.createObjectURL\(/g) || []).length === 1
+    && (SOURCE.match(/URL\.revokeObjectURL\(/g) || []).length === 1
+    && play.includes('releaseSpeechUrl(url)') && stop.includes('releaseSpeechUrl(audio.src)')
+    && (play.match(/releaseSpeechUrl\(/g) || []).length === 1,
+  '三个出口（播完 / 出错 / 起不来）都汇到同一个 done()，掐断时自己那一份当场放掉')
+
+check('语音：云端没出声就退回系统语音，不留哑火',
+  say.includes('speakLocal(spoken)') && say.includes('!speechConfigured()')
+    && say.includes('res.ok') && say.includes('res.blob()')
+    && local.includes('window.speechSynthesis') && local.includes('window.SpeechSynthesisUtterance')
+    && local.includes("'zh-CN'")
+    && local.includes('announce('),
+  '没配密钥、超时、回包非 2xx、blob 读不出，四条路都落到同一句系统语音')
+
+check('语音：自动朗读盯 [data-chat-running] 消失，判完就拆观察器',
+  autoStart.includes("attributeFilter: ['data-chat-running']")
+    && autoStart.includes('queueMicrotask(') && autoStart.includes('autoReadObserver = new MutationObserver')
+    && autoStop.includes('autoReadObserver.disconnect()') && autoStop.includes('autoReadObserver = null')
+    && latest.includes("document.querySelector('[data-chat-running]')")
+    && latest.includes('speechArmed = true')
+    && latest.includes('[data-chat-flow-kind="assistant"]'),
+  '「有新文字」在流式输出时每帧都成立，会把一段话念成几十段；判据只能是那一轮跑完')
+
+check('语音：本文件没有新增任何定时器',
+  (SOURCE.match(/setInterval\(/g) || []).length === 0
+    && (SOURCE.match(/setTimeout\(/g) || []).length === 2
+    && !/window\.setTimeout/.test(SOURCE),
+  '队列靠 onended/onerror 推进，自动朗读靠 MutationObserver，防重靠时间戳比较')
+
+check('语音：设置页有语音朗读 / 自动朗读 / 音色 / 试听四行',
+  SETTINGS.includes("row('语音朗读'") && SETTINGS.includes("row('自动朗读'")
+    && SETTINGS.includes("row('音色'") && SETTINGS.includes("row('试听'")
+    && SETTINGS.includes("row('语速'") && SETTINGS.includes("row('音量'")
+    && SETTINGS.includes("row('朗读风格'") && SETTINGS.includes("row('小米密钥'")
+    && SETTINGS.includes("'语音朗读'"),
+  '这八行都在「管家界面」里，用的是现成的 row / toggle / selectBox')
+
+check('语音：密钥框是 password 且界面永不回显已存的密钥',
+  SETTINGS.includes("type: 'password'") && SETTINGS.includes("'小米密钥'")
+    && /saveSpeech\(\{ apiKey: key \}\)/.test(SETTINGS)
+    && /saveSpeech\(\{ clearApiKey: true \}\)/.test(SETTINGS)
+    && !/speechSettings\.apiKey/.test(SOURCE)
+    && !/value: .*apiKey/.test(SOURCE),
+  '端上只有 hasApiKey 布尔；输入框的 value 是本地草稿，存下就抹掉')
+
+check('语音：写设置只认 saved === true，失败如实报',
+  saveSpeechBody.includes("data.saved !== true") && saveSpeechBody.includes('speechNotice = { ok: false')
+    && saveSpeechBody.includes("callBridge('settings', { speech: patch })"),
+  '界面先跳、盘没写上是用户最难受的一种失败；这里端不说存成功就当没存')
 
 console.log('')
 // 末行必须是 `N/N 通过`：tests/smoke.mjs 靠这个正则汇总各套件的通过数。

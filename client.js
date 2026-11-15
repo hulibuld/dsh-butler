@@ -49,12 +49,15 @@ window.__ModuleLoader__.load({
     // 布局版本。凡改动 defaults() 里的几何，就必须加一：老用户 localStorage 里存着旧 w/h，
     // 读回来会盖掉新默认值，于是「卡片压住输入区」的 bug 在他们机器上依然在（实测过：
     // 存了 h=340/300 的浏览器，避让两头都放不下只能保持原位，看起来像没修）。
-    // 版本不一致时保留开关/选择/便签模式，几何一次性回到默认。
+    // 版本不一致时保留开关/选择，几何一次性回到默认。
     //
     // 3 → 4（2026-11-13）：侧边栏与 hero 改成常驻隐藏，整个可用区从「三栏中的中栏」变成
     // 「整窗」。第 3 版存下的 ox/oy 是按中栏（x 从 280 起、宽 920）算的，放到整窗坐标系
     // 里就漂到屏幕中间、还会压住输入区 —— 必须让那批几何作废。
-    const LAYOUT_REV = 4
+    //
+    // 4 → 5：时钟的「便签模式」拆成独立的 notes 卡（一个组件只干一件事）。旧档里
+    // clock + mode:'notes' 的那张会迁成 notes 卡，时钟自己回到默认几何。
+    const LAYOUT_REV = 5
 
     // 审计流：向端点要多少条、卡里最多铺多少条。两者都不大 —— 这是一块便签大小的卡，
     // 不是日志查看器；要更多就点刷新，端点自己也会把上限夹在 200。
@@ -62,6 +65,32 @@ window.__ModuleLoader__.load({
     const AUDIT_RENDER_LIMIT = 20
     // 渠道表最多列这么多行：一台机器上可能枚举出几十个模型，全列出来卡片就成了一张长名单。
     const CHANNEL_RENDER_LIMIT = 8
+
+    // ── 语音朗读：常量（与宿主侧同名同值，改一边就得改另一边）─────────────
+    //
+    // 客户端只管「把这段字变成声音」：密钥与合成都在宿主进程里，浏览器这侧放不住密钥。
+    const SPEECH_TEXT_MAX = 3000
+    const SPEECH_INSTRUCTION_MAX = 200
+    // 合成比只读快照慢得多，桥那 8 秒不够用；这一段自己带超时（AbortSignal.timeout）。
+    const SPEECH_TIMEOUT_MS = 45000
+    // 排队上限：用户要听的是「刚说过的这段」，攒一摞十几秒的音频只会越放越旧。
+    const SPEECH_MAX_QUEUE = 4
+    // 音色表：宿主那份拿不到时用这份兜底（名字与小米 MiMo 的发音人对齐）。
+    const SPEECH_VOICES = [
+      { value: '冰糖', label: '冰糖', summary: '活泼少女' },
+      { value: '茉莉', label: '茉莉', summary: '知性女声' },
+      { value: '苏打', label: '苏打', summary: '阳光少年' },
+      { value: '白桦', label: '白桦', summary: '成熟男声' },
+      { value: 'Mia', label: 'Mia', summary: 'Lively girl' },
+      { value: 'Chloe', label: 'Chloe', summary: 'Witty Grace' },
+      { value: 'Milo', label: 'Milo', summary: 'Sunny boy' },
+      { value: 'Dean', label: 'Dean', summary: 'Steady Gentle' }
+    ]
+    const SPEECH_MODELS = ['mimo-v2.5-tts', 'mimo-v2.5-tts-voicedesign']
+    const SPEECH_PROVIDERS = ['xiaomi', 'browser']
+    // 语速与音量各给几档：连续滑块在设置页里既费地方又难对准，档位更好点。
+    const SPEECH_RATES = [0.75, 1, 1.25, 1.5]
+    const SPEECH_VOLUMES = [0.4, 0.7, 1]
 
     const CHAINS = [
       ['checkup', 'checkup 体检'],
@@ -77,18 +106,24 @@ window.__ModuleLoader__.load({
         // `enabled` 不再是开关，只是存档里的一个历史字段（见下面「为什么不再有开关」）。
         // 留着它是因为旧存档里写着 false，读档代码要能认出这个键而不报错。
         enabled: true,
-        // 侧边栏与 hero 文字现在常驻隐藏（见 CHROME_HIDE），不再是一个开关。
-        // 只有「关掉管家界面」时才整体还原 —— 那是唯一该把宿主壳还回去的时刻。
+        // 首页标题组、预览版角标、正文态的壳常驻隐藏（见 CHROME_HIDE），不再是一个开关。
+        // 侧栏与工作区行不在此列 —— 它们是宿主的工作区切换与设置入口。
+        // 插件卸载时整体还原，那是唯一该把宿主壳还回去的时刻。
         policy: { taskType: '', size: '' },
         // 灯柱不是小组件，是一条常驻细条：开关在设置里，位置固定在右下。
-        lampbar: false,
+        // 默认打开：没有任务跑的时候它画静息态（低亮度空柱 + 一句 muted），
+        // 用户一进界面就知道这条是干什么的，而不是等第一次有任务才凭空冒出来。
+        lampbar: true,
+        // 电视场景：管家界面要一屏铺开，所以第一次挂载时把宿主侧栏收起来。
+        // 开关放在设置里（默认开）；用户自己仍随时能 ⌘B 打开，我们只切那一次。
+        autoCollapseSidebar: true,
         widgets: [
           // board 原 h=340 会压住宿主输入区。输入区顶边实测会在 288–308 之间浮动（首屏有/无
           // 引导块时高度不同），故按最紧的 288 反算：可用高度 = 288 - 12(gap) - 16(oy) = 260，
           // 取 256 留余量 —— 顶部 16 起、到 272 收尾，最紧的情况下也不碰输入区。
           { key: 'board', anchor: 'tr', ox: 16, oy: 16, w: 360, h: 256 },
           { key: 'audit', anchor: 'bl', ox: 16, oy: 16, w: 320, h: 190 },
-          { key: 'clock', anchor: 'tl', ox: 16, oy: 52, w: 240, h: 190, mode: 'clock' }
+          { key: 'clock', anchor: 'tl', ox: 16, oy: 52, w: 240, h: 190 }
         ]
       }
     }
@@ -96,15 +131,16 @@ window.__ModuleLoader__.load({
     const TITLES = {
       board: '工单看板',
       audit: '审计流',
-      clock: '时钟 / 便签'
+      clock: '时钟'
     }
 
     // 五种小组件：三种常驻（board/audit/clock）+ 两种随加（dashboard/notes）。
     // `source` 是数据来源的桥端点，null = 纯本地。
     //
     // 「模型路由」不再是小组件（它的结论并进了工单卡底部那行「谁判断 / 谁执行」），
-    // 「快捷操作」也不再是看板（改成右下角一排按钮），灯柱更不是小组件（设置里的开关
-    // 控制一条常驻细条）。这三种都不是数据卡，做成可拖动的方块只会占地方。
+    // 「快捷操作」也不是小组件（那四颗按钮已拆，能力搬进设置页的「管家界面」），
+    // 灯柱更不是小组件（设置里的开关控制一条常驻细条）。这三种都不是数据卡，
+    // 做成可拖动的方块只会占地方。
     const WIDGET_TYPES = {
       board: { title: '工单看板', icon: 'board', source: 'board', styles: null },
       dashboard: { title: '仪表盘', icon: 'gauge', source: 'dashboard', styles: ['compact', 'detail'] },
@@ -124,18 +160,11 @@ window.__ModuleLoader__.load({
       electronic: '电子'
     }
 
-    // 画廊里每种类型一句说明。说的是「加进来是个什么东西」，不是卡片上那句数据标题；
-    // 搜索框也拿它和款式名一起做包含匹配（搜「指针」能搜到时钟）。
-    const WIDGET_DESC = {
-      board: '按状态分列，拖动改优先级',
-      dashboard: '关键指标与趋势，随窗口伸缩',
-      audit: '实时调用记录，可筛到单条',
-      clock: '一块表加三条待办',
-      notes: '随手记一句，不打断当前任务'
-    }
-
     // 新加的小组件按这个顺序找空位：右上 → 右下 → 左下 → 左上，每格步进 24px。
     const ANCHOR_ORDER = ['tr', 'br', 'bl', 'tl']
+
+    // 右键菜单「放到」的四个角，按人读的顺序排（左→右、上→下），不用 ANCHOR_ORDER 的搜索顺序。
+    const ANCHOR_LABELS = { tl: '左上', tr: '右上', bl: '左下', br: '右下' }
 
     // 各类型新加时的出厂尺寸。默认四卡不从这里取（它们的尺寸在 defaults() 里，被 22 条
     // 几何断言钉死），只有用户点「＋」加出来的实例才用这张表。
@@ -200,23 +229,28 @@ window.__ModuleLoader__.load({
           oy: Number.isFinite(item.oy) ? item.oy : 16,
           w: Math.max(MIN_W, Number.isFinite(item.w) ? item.w : 280),
           h: Math.max(MIN_H, Number.isFinite(item.h) ? item.h : 180),
-          style: '',
-          mode: 'clock'
+          style: ''
         }
       }
       if (!WIDGET_TYPES[type]) return null
-      const key = textOf(item.key) || type + '-' + (index + 1)
-      const styles = WIDGET_TYPES[type].styles
+      // 旧档里时钟卡可以带 mode:'notes'（那是便签还没拆出来时的合体卡）。
+      // 现在一个组件只干一件事：这种条目按 notes 卡复原，几何照旧。
+      const asNotes = type === 'clock' && item.mode === 'notes'
+      const resolved = asNotes ? 'notes' : type
+      const rawKey = textOf(item.key)
+      const key = asNotes && /^clock(-\d+)?$/.test(rawKey)
+        ? 'notes-1'
+        : (rawKey || resolved + '-' + (index + 1))
+      const styles = WIDGET_TYPES[resolved].styles
       const spec = {
         key,
-        type,
+        type: resolved,
         anchor: ['tl', 'tr', 'bl', 'br'].includes(item.anchor) ? item.anchor : 'tr',
         ox: Number.isFinite(item.ox) ? Math.max(0, item.ox) : 16,
         oy: Number.isFinite(item.oy) ? Math.max(0, item.oy) : 16,
         w: Number.isFinite(item.w) ? Math.max(MIN_W, item.w) : 300,
         h: Number.isFinite(item.h) ? Math.max(MIN_H, item.h) : 200,
-        style: styles && styles.includes(item.style) ? item.style : (styles ? styles[0] : ''),
-        mode: item.mode === 'notes' ? 'notes' : 'clock'
+        style: styles && styles.includes(item.style) ? item.style : (styles ? styles[0] : '')
       }
       return spec
     }
@@ -243,6 +277,11 @@ window.__ModuleLoader__.load({
         const policy = parsed.policy && typeof parsed.policy === 'object' ? parsed.policy : {}
         // 几何只在同一个布局版本内可信：跨版本一律以新默认值为准（见 LAYOUT_REV 注释）。
         const sameLayout = parsed.layoutRev === LAYOUT_REV
+        // 旧档里的「时钟 / 便签」合体卡：clock 带 mode:'notes'。便签已经拆成独立组件，
+        // 这种条目迁成一张 notes 额外卡 —— 同一版布局内几何照抄（用户看见的还是原地那块），
+        // 跨版本就按新坐标系的出厂位放。时钟自己回到时间卡，位置与款式偏好照旧。
+        const mergedNotes = saved.get('clock') && saved.get('clock').mode === 'notes' ? saved.get('clock') : null
+        if (mergedNotes) saved.delete('clock')
         // 额外小组件（用户自己加的）单独一条通道：它们不进 `widgets`，因为
         // scripts/verify/verify-layout-avoid.mjs 会遍历 widgets 逐张断言不压输入区，
         // 而新加组件的落位是用户定的、不该被那 22 条断言绑架。
@@ -252,6 +291,26 @@ window.__ModuleLoader__.load({
             const spec = restoreExtra(parsed.extra[index], index)
             if (spec) extra.push(spec)
           }
+        }
+        if (mergedNotes) {
+          const taken = new Set(extra.map((spec) => spec.key))
+          let notesKey = 'notes-1'
+          let suffix = 2
+          while (taken.has(notesKey)) {
+            notesKey = 'notes-' + suffix
+            suffix += 1
+          }
+          const box = sameLayout ? mergedNotes : {}
+          extra.push({
+            key: notesKey,
+            type: 'notes',
+            anchor: ['tl', 'tr', 'bl', 'br'].includes(box.anchor) ? box.anchor : 'tl',
+            ox: Number.isFinite(box.ox) ? Math.max(0, box.ox) : 16,
+            oy: Number.isFinite(box.oy) ? Math.max(0, box.oy) : 52,
+            w: Number.isFinite(box.w) ? Math.max(MIN_W, box.w) : SIZE_OF_TYPE.notes.w,
+            h: Number.isFinite(box.h) ? Math.max(MIN_H, box.h) : SIZE_OF_TYPE.notes.h,
+            style: ''
+          })
         }
         // 关掉的组件只记 key（不记款式与几何，重新打开时用默认值）。
         const hidden = new Set()
@@ -264,6 +323,8 @@ window.__ModuleLoader__.load({
           // 管家界面没有「关掉」这个状态：插件在，界面就在（见 applyChrome 上方注释）。
           enabled: true,
           lampbar: parsed.lampbar === true,
+          // 缺键视为开：老存档里没有这一格，用户升级后也该享受「一屏铺开」。
+          autoCollapseSidebar: parsed.autoCollapseSidebar !== false,
           policy: {
             taskType: typeof policy.taskType === 'string' ? policy.taskType : '',
             size: ['小', '中', '大'].includes(policy.size) ? policy.size : ''
@@ -271,12 +332,11 @@ window.__ModuleLoader__.load({
           widgets: base.widgets.map((spec) => {
             const item = saved.get(spec.key)
             if (!item) return spec
-            const mode = item.mode === 'notes' ? 'notes' : 'clock'
             // 款式只在注册表声明过的范围内接受（clock 是 digital/analog/electronic）。
             const styles = stylesOf(spec)
             const style = styles !== null && styles.includes(item.style) ? item.style : ''
-            // 布局版本变了：几何回到默认，但「时钟还是便签」与款式是用户偏好，照旧保留。
-            if (!sameLayout) return { ...spec, mode, ...(style ? { style } : {}) }
+            // 布局版本变了：几何回到默认，但款式是用户偏好，照旧保留。
+            if (!sameLayout) return { ...spec, ...(style ? { style } : {}) }
             return {
               ...spec,
               anchor: ['tl', 'tr', 'bl', 'br'].includes(item.anchor) ? item.anchor : spec.anchor,
@@ -284,7 +344,6 @@ window.__ModuleLoader__.load({
               oy: Number.isFinite(item.oy) ? Math.max(0, item.oy) : spec.oy,
               w: Number.isFinite(item.w) ? Math.max(MIN_W, item.w) : spec.w,
               h: Number.isFinite(item.h) ? Math.max(MIN_H, item.h) : spec.h,
-              mode,
               ...(style ? { style } : {})
             }
           }),
@@ -305,6 +364,7 @@ window.__ModuleLoader__.load({
           // 不再写 enabled：界面常驻，没有「关掉」这个状态。旧存档里残留的 false 由
           // loadState 的 `enabled: true` 覆盖掉，存盘后自然消失。
           lampbar: state.lampbar === true,
+          autoCollapseSidebar: state.autoCollapseSidebar !== false,
           policy: state.policy,
           widgets: state.widgets.map((spec) => ({
             key: spec.key,
@@ -313,7 +373,6 @@ window.__ModuleLoader__.load({
             oy: spec.oy,
             w: spec.w,
             h: spec.h,
-            mode: spec.mode === 'notes' ? 'notes' : 'clock',
             // 款式（数字/指针/电子）是用户偏好，必须跟着存 —— 早先漏了这一格，
             // 真机上表现为「选了指针，刷新又回数字」。
             style: typeof spec.style === 'string' ? spec.style : ''
@@ -327,8 +386,7 @@ window.__ModuleLoader__.load({
             oy: spec.oy,
             w: spec.w,
             h: spec.h,
-            style: spec.style || '',
-            mode: spec.mode === 'notes' ? 'notes' : 'clock'
+            style: spec.style || ''
           })),
           hidden: [...state.hidden]
         }))
@@ -388,7 +446,7 @@ window.__ModuleLoader__.load({
       // 8px / 12px 两档没有落点，仍然声明着，将来加面时可直接跟随宿主的 --dsw-radius-*。
       '--dsh-focus:var(--dsw-alias-state-business-primary,#ad7200);',
       '--dsh-font-11:11px;--dsh-font-12:12px;--dsh-font-13:13px;--dsh-font-15:15px;--dsh-font-17:17px;--dsh-font-20:20px;',
-      // 间距只有四档：面板与画廊里所有 padding / gap 都从 --dsh-sp-* 取，不写字面值。
+      // 间距只有四档：卡片与灯柱里所有 padding / gap 都从 --dsh-sp-* 取，不写字面值。
       // 字号只有 11/12/13/15/17（20 是时钟那张卡的数字，单独一档）。
       '--dsh-sp-1:8px;--dsh-sp-2:12px;--dsh-sp-3:16px;--dsh-sp-4:20px;',
       // 层级靠填充透明度，不自己发明灰阶：照苹果 systemFill 的 9.8 / 7.8 / 4.7 / 2.75，
@@ -405,24 +463,35 @@ window.__ModuleLoader__.load({
       '--dsh-danger:var(--dsw-alias-state-error-primary,#e5756a);',
       '--dsh-danger-soft:color-mix(in srgb,var(--dsh-danger) 14%,transparent);',
       '--dsh-accent-fg:var(--dsw-alias-label-primary-inverted,#101010);',
+      // 时钟与备忘录用苹果两套系统色，不跟宿主的 --dsh-accent（那是 DSH 的青，不是闹钟橙）。
+      // 写 oklch 是为了明暗两侧落在同一感知亮度上：闹钟橙 #FF9500、备忘录黄 #FCB827 各一条。
+      '--dbw-clock-accent:oklch(0.7652 0.1752 62.57);',
+      '--dbw-notes-accent:oklch(0.8248 0.1622 80.06);',
+      // 盘面与便签纸面各一组「纸／墨」，默认取亮色一侧，深色在下面一条选择器里整组换掉。
+      '--dbw-clock-dial:oklch(0.9626 0.0066 286.27);',
+      '--dbw-notes-ink:oklch(0.3904 0.0000 89.88);',
       'font-family:var(--dsw-font-family,-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif);',
       'font-size:var(--dsh-font-13,13px);line-height:1.55;color:var(--dsh-text);}',
+      // 明暗跟宿主走：ThemePresenter 把结果写在 body 上，所以不用问服务、也不用媒体查询。
+      // 只换随明暗自调的两个「纸与墨」；两个强调色明暗同值，不再重复声明。
+      'body[data-ds-dark-theme] .dbutler-root{',
+      '--dbw-clock-dial:oklch(0.2273 0.0038 286.09);',
+      '--dbw-notes-ink:oklch(0.8945 0.0000 89.88);}',
       '.dbutler-card{position:absolute;box-sizing:border-box;pointer-events:auto;display:flex;flex-direction:column;',
-      'border:1px solid var(--dsh-border);border-radius:9px;background:var(--dsh-bg-card);overflow:hidden;}',
-      '.dbutler-head{display:flex;align-items:center;gap:7px;padding:8px 12px;cursor:grab;',
-      'border-bottom:1px solid var(--dsh-border);user-select:none;background:var(--dsh-bg-card);}',
-      '.dbutler-head:active{cursor:grabbing;}',
-      '.dbutler-title{font-weight:600;font-size:var(--dsh-font-12,12px);letter-spacing:.02em;}',
-      '.dbutler-grow{flex:1;}',
+      'border:1px solid var(--dsh-line);border-radius:12px;background:var(--dsh-bg-card);overflow:hidden;}',
+      // 卡面一层 1px 顶部高光（本仓零投影，见 --dsh-rim）。
+      '.dbutler-card::before{content:"";position:absolute;inset:0;border-radius:inherit;',
+      'background:var(--dsh-rim);pointer-events:none;}',
+      // 抓取条：贴在卡顶 12px、透明。卡片不再有头，所有调整动作走右键菜单。
+      '.dbutler-grip{position:absolute;top:0;left:0;right:0;height:12px;cursor:grab;z-index:2;',
+      'pointer-events:auto;}',
+      '.dbutler-grip:active{cursor:grabbing;}',
       '.dbutler-btn{font-size:var(--dsh-font-11,11px);padding:2px 8px;border-radius:5px;',
       'border:1px solid var(--dsh-border);background:transparent;color:var(--dsh-text-muted);',
       'cursor:pointer;transition:background .15s;}',
       '.dbutler-btn:hover{background:var(--dsh-bg-hover);color:var(--dsh-text);}',
       '.dbutler-btn[data-tone="accent"]{background:var(--dsh-accent-strong);',
       'border-color:var(--dsh-accent-strong);color:var(--dsh-text);}',
-      '.dbutler-select{font-size:var(--dsh-font-11,11px);padding:2px 6px;border-radius:5px;',
-      'border:1px solid var(--dsh-border);background:var(--dsh-bg-sunken);',
-      'color:var(--dsh-text);cursor:pointer;transition:background .15s;}',
       '.dbutler-body{flex:1;padding:10px 12px;overflow:auto;font-size:var(--dsh-font-12,12px);}',
       '.dbutler-muted{color:var(--dsh-text-muted);font-size:var(--dsh-font-11,11px);line-height:1.6;}',
       '.dbutler-note{margin-top:8px;padding:6px 8px;border-radius:6px;border:1px solid var(--dsh-border);',
@@ -445,7 +514,27 @@ window.__ModuleLoader__.load({
       '.dbutler-dot[data-tone="waiting"]{background:var(--dsh-accent);}',
       '.dbutler-dot[data-tone="active"]{background:color-mix(in srgb,var(--dsh-accent) 55%,transparent);}',
       '.dbutler-dot[data-tone="ended"]{background:var(--dsh-text-muted);}',
+      // 事件通道角标：卡右上角一颗 8px 圆点，平时完全透明，断线时才亮。
+      // 用 opacity 而不是 display，两态之间就没有布局跳变。
+      // 让开顶部那 12px 抓取条：压在抓取条上的话既点不到也悬停不到，标题提示就没了。
+      '.dbutler-dot[data-event-badge]{position:absolute;top:14px;right:10px;margin:0;',
+      'width:8px;height:8px;border-radius:5px;background:var(--dsh-danger);opacity:0;}',
+      '.dbutler-dot[data-down="true"]{opacity:1;}',
+      // 展开后的行：摘要与目标不再省略号截断（详情里已经有整句，行上这处跟着放开）。
+      '.dbutler-item[data-open="true"]{background:var(--dsh-fill-4);}',
+      '.dbutler-item[data-open="true"] .dbutler-item-digest,',
+      '.dbutler-item[data-open="true"] .dbutler-item-goal{white-space:normal;}',
       '.dbutler-item-main{flex:1;min-width:0;}',
+      // 行尾按钮：详情/收起 + 按状态给的一到两颗推进键，右对齐、换行也不挤出卡片。
+      // 看板行上的这排按钮必须常驻可见：推进键是这张卡的主操作，不能藏到悬停里。
+      '.dbutler-item-actions{display:flex;gap:4px;justify-content:flex-end;flex-wrap:wrap;margin-top:6px;}',
+      '.dbutler-item-actions .dbutler-btn:disabled{opacity:.5;cursor:default;}',
+      // 展开后的详情：字段表自己带间距，和行尾按钮分开。
+      '.dbutler-detail{margin-top:6px;}',
+      // 推进失败的红字留在那一行里：不用 alert 打断，也不静默吞掉服务的理由。
+      '.dbutler-item-error{margin-top:5px;color:var(--dsh-danger);font-size:var(--dsh-font-11,11px);line-height:1.5;}',
+      // 没红字的时候这块不占位（只在失败后才有内容）。
+      '.dbutler-item-error:empty{display:none;}',
       '.dbutler-item-title{font-size:var(--dsh-font-13,13px);line-height:1.45;}',
       '.dbutler-item-digest{color:var(--dsh-text-muted);font-size:var(--dsh-font-12,12px);',
       'line-height:1.55;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
@@ -471,39 +560,50 @@ window.__ModuleLoader__.load({
       // 便签：textarea 铺满、透明底、聚焦只在内部画 1px（父层伪元素，不加外框、不跳版）。
       '.dbw-note{position:relative;flex:1;min-width:0;min-height:0;}',
       '.dbutler-notes{display:block;box-sizing:border-box;width:100%;height:100%;margin:0;',
-      'padding:6cqmin 6.5cqw 9cqmin 6.5cqw;border:0;background:transparent;color:var(--dsh-text);',
-      'font-family:inherit;font-size:5.4cqw;line-height:1.56;letter-spacing:.008em;',
-      'resize:none;outline:none;overflow-y:auto;caret-color:var(--dsh-accent);appearance:none;}',
+      // 便签是「一整张纸」：四边留白压到 4.2/7cqmin，字号吃双向约束（窄卡按宽、扁卡按高），
+      // 备忘录用自家墨色，不跟卡片的 --dsh-text。
+      'padding:4.2cqmin 4.6cqw 7cqmin 4.6cqw;border:0;background:transparent;color:var(--dbw-notes-ink);',
+      'font-family:inherit;font-size:min(6.2cqw,5cqmin);line-height:1.52;letter-spacing:.008em;',
+      'resize:none;outline:none;overflow-y:auto;caret-color:var(--dbw-notes-accent);appearance:none;}',
       '.dbutler-notes::placeholder{color:var(--dsh-text-muted);opacity:.78;letter-spacing:.04em;}',
       '.dbw-note::after{content:"";position:absolute;inset:0;border:1px solid transparent;',
       'border-radius:inherit;pointer-events:none;transition:border-color .15s;}',
-      '.dbw-note:focus-within::after{border-color:var(--dsh-focus);}',
+      '.dbw-note:focus-within::after{border-color:var(--dbw-notes-accent);}',
       // 便签的聚焦描边自己画，不要再叠宿主那圈 3px 焦点环。
       '.dbutler-root .dbutler-notes:focus-visible{outline:none;}',
       '.dbutler-notes::-webkit-scrollbar{width:3px;}',
       '.dbutler-notes::-webkit-scrollbar-track{background:transparent;}',
       '.dbutler-notes::-webkit-scrollbar-thumb{background:var(--dsh-line);border-radius:3px;}',
       '.dbutler-notes::selection{background:var(--dsh-fill-1);}',
-      '.dbw-count{position:absolute;right:6.5cqw;bottom:5cqmin;font-size:4.6cqw;font-weight:500;',
-      'letter-spacing:.09em;color:var(--dsh-text-muted);font-variant-numeric:tabular-nums;line-height:1;',
+      '.dbw-count{position:absolute;right:4.6cqw;bottom:4cqmin;font-size:min(5cqw,3.6cqmin);font-weight:500;',
+      'letter-spacing:.09em;color:var(--dbw-notes-accent);font-variant-numeric:tabular-nums;line-height:1;',
       'pointer-events:none;opacity:.72;}',
       '.dbw-note[data-has-text="true"] .dbw-count{opacity:1;}',
       '.dbw-note[data-has-text="false"] .dbw-count{opacity:0;}',
-      '.dbutler-resize{position:absolute;right:0;bottom:0;width:14px;height:14px;cursor:nwse-resize;}',
+      // 缩放角不常驻：悬停或键盘聚焦时才浮出来，平时不占视觉。
+      '.dbutler-resize{position:absolute;right:0;bottom:0;width:14px;height:14px;cursor:nwse-resize;',
+      'opacity:0;transition:opacity .15s;}',
+      '.dbutler-card:hover .dbutler-resize,.dbutler-card:focus-within .dbutler-resize{opacity:1;}',
       '.dbutler-root :focus-visible{outline:2px solid var(--dsh-focus);outline-offset:2px;}',
-      // ── 卡头图标与动作区 ────────────────────────────────────────────────
-      // 图标一律内联 svg + stroke=currentColor：不引外部资源，颜色跟着标题走。
-      '.dbutler-icon{display:block;flex:none;width:14px;height:14px;color:var(--dsh-text-muted);',
-      'transition:color .15s;}',
-      '.dbutler-card:hover .dbutler-icon{color:var(--dsh-accent);}',
-      '.dbutler-actions{display:flex;align-items:center;gap:5px;opacity:0;transition:opacity .15s;}',
-      '.dbutler-card:hover .dbutler-actions,.dbutler-card:focus-within .dbutler-actions{opacity:1;}',
-      // 关掉的组件与「＋」都要能被键盘摸到，所以动作区只在鼠标悬停时收起、聚焦时展开，
-      // 而不是 display:none —— 后者会让键盘用户永远关不掉组件。
-      '.dbutler-close,.dbutler-act{display:flex;align-items:center;justify-content:center;width:20px;height:20px;',
-      'padding:0;border:1px solid transparent;border-radius:5px;background:transparent;',
-      'color:var(--dsh-text-muted);cursor:pointer;transition:background .15s,color .15s;}',
-      '.dbutler-close:hover,.dbutler-act:hover{background:var(--dsh-bg-hover);color:var(--dsh-text);}',
+      // ── 图标与右键菜单 ──────────────────────────────────────────────────
+      // 图标一律内联 svg + stroke=currentColor：不引外部资源，颜色跟着文字走。
+      '.dbutler-icon{display:block;flex:none;width:14px;height:14px;color:currentColor;}',
+      // 菜单是 root 里的单例，不在任何一张卡里：卡片可以被裁切，菜单不能被裁切。
+      '.dbutler-menu{position:absolute;z-index:3;box-sizing:border-box;padding:5px;min-width:180px;',
+      'border:1px solid var(--dsh-line);border-radius:9px;background:var(--dsh-bg-card);',
+      'pointer-events:auto;}',
+      '.dbutler-menu-item{display:flex;align-items:center;gap:8px;box-sizing:border-box;width:100%;',
+      'height:30px;padding:0 8px;border:0;border-radius:6px;background:transparent;',
+      'color:var(--dsh-text);font-family:inherit;font-size:var(--dsh-font-12,12px);',
+      'text-align:left;cursor:pointer;transition:background .15s;}',
+      '.dbutler-menu-item:hover{background:var(--dsh-bg-hover);}',
+      '.dbutler-menu-item[data-tone="danger"]{color:var(--dsh-danger);}',
+      // 当前生效的那一项：左侧一点强调色细条，行尾一个勾。
+      '.dbutler-menu-item[aria-checked="true"]{color:var(--dsh-accent);}',
+      '.dbutler-menu-item .dbutler-icon{margin-left:auto;}',
+      '.dbutler-menu-sep{height:1px;margin:5px 6px;background:var(--dsh-line);}',
+      '.dbutler-menu-label{padding:4px 8px 3px;color:var(--dsh-text-muted);',
+      'font-size:var(--dsh-font-11,11px);letter-spacing:.08em;}',
       // ── 灯柱 ────────────────────────────────────────────────────────────
       // 不是小组件，是一条常驻细条：贴在输入条正下方的空白处，横着排，最高 34px。
       // 两语义靠明度区分：语音态用强调色（浅），任务态用强调色掺应用底（深）。
@@ -516,61 +616,82 @@ window.__ModuleLoader__.load({
       '.dbutler-lamp-bar{width:100%;border-radius:3px;min-height:3px;',
       'background:var(--dsh-accent);transition:height .15s;}',
       '.dbutler-lamp[data-mode="task"] .dbutler-lamp-bar{background:var(--dsh-accent-strong);}',
+      // 静息态：没有任务跑的时候不藏整条，画一排低亮度空柱 + 一句 muted。
+      // 柱高 3px、亮度 .22，存在感刚好到「这里有一条灯，它在等任务」，
+      // 不足以让人以为有流量；一有任务就无缝换成真柱（位置与高度都不变）。
+      '.dbutler-strip[data-resting="true"]{flex-direction:column;align-items:stretch;gap:4px;}',
+      '.dbutler-strip[data-resting="true"] .dbutler-lamp{flex:0 0 10px;align-items:flex-end;}',
+      '.dbutler-strip[data-resting="true"] .dbutler-lamp-bar{background:var(--dsh-text-muted);opacity:.22;}',
+      '.dbutler-strip[data-resting="true"] .dbutler-muted{font-size:var(--dsh-font-11,11px);',
+      'line-height:1;padding-left:2px;}',
       '.dbutler-lamp-name{font-size:9px;color:var(--dsh-text-muted);',
       'max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
-      // ── 时钟四款 ────────────────────────────────────────────────────────
+      // ── 时钟三款 + 便签 ─────────────────────────────────────────────────
       //
       // 卡身是唯一的尺寸容器：内容只认 cqmin / cqw，240×190 与 360×256 用同一套数。
-      // 四款共用一个 .dbw-face 骨架，切换款式时只换里面的内容。
+      // 三款共用一个 .dbw-face 骨架，切换款式时只换里面的内容。
       '.dbutler-body[data-chrome="clock"],.dbutler-body[data-chrome="note"]{position:relative;',
       'display:flex;padding:0;overflow:hidden;container-type:size;}',
       '.dbw-face{flex:1;min-width:0;min-height:0;box-sizing:border-box;display:flex;}',
-      // 指针款：盘面直径按短边收敛，圆角与描边跟盘面同一条超椭圆曲线。
+      // 指针款：盘面直径按短边收敛（min 的双向约束），圆盘居中，日期排在盘下方。
       // 日期不再压在盘面中间：真机上时针分针正好从「周六 / 11月14日」上穿过去，
       // 两条白线把字切得读不清。改成盘面让出底部一条，日期排在盘下方（Apple Watch 的排法）。
-      '.dbw-analog{--dbw-pad:5cqmin;--dbw-date-h:13cqmin;',
+      '.dbw-analog{--dbw-pad:3cqmin;--dbw-date-h:9cqmin;',
       '--dbw-dial:min(calc(100cqw - 2*var(--dbw-pad)),',
       'calc(100cqh - 2*var(--dbw-pad) - var(--dbw-date-h)));',
-      'flex-direction:column;align-items:center;justify-content:center;gap:2.2cqmin;}',
+      'flex-direction:column;align-items:center;justify-content:center;gap:1.4cqmin;}',
       '.dbw-dial-wrap{position:relative;width:var(--dbw-dial);aspect-ratio:1/1;flex:none;}',
       '.dbw-dial-svg{display:block;width:100%;height:100%;overflow:visible;}',
-      '.dbw-dial{fill:var(--dsh-bg-sunken);}',
-      '.dbw-rim{fill:none;stroke-width:1;vector-effect:non-scaling-stroke;}',
-      '.dbw-tick-major{stroke:var(--dsh-text);stroke-width:1.4;stroke-linecap:round;opacity:.78;}',
-      '.dbw-tick-minor{stroke:var(--dsh-text-muted);stroke-width:.62;stroke-linecap:round;opacity:.32;}',
-      '.dbw-hand-hour{stroke:var(--dsh-text);stroke-width:2.6;stroke-linecap:round;}',
-      '.dbw-hand-min{stroke:var(--dsh-text);stroke-width:1.55;stroke-linecap:round;}',
-      '.dbw-hand-sec{stroke:var(--dsh-accent);stroke-width:.72;stroke-linecap:round;}',
+      '.dbw-dial{fill:var(--dbw-clock-dial);}',
+      // 平色盘面 + 一条 1px 边线：边线用 --dsh-line-strong（文字色 22%），
+      // 比盘面亮一点但不抢眼；SVG 默认不改 stroke 就是 none，所以颜色必须显式给。
+      '.dbw-rim{fill:none;stroke:var(--dsh-line-strong);stroke-width:1;vector-effect:non-scaling-stroke;}',
+      // 60 格刻度的两个档：整点（每 5 格）粗一倍、亮一倍；分钟格退到背景里只作密度。
+      // 内外径的差在 JS 里定（整点 5.67、分钟 2.21），CSS 只管粗细与明度 —— 两档加起来是 60 格。
+      // 粗细 1.5 / .6 与 usdz 实测宽 0.029 / 0.012（×54.054 → 1.57 / 0.65）对齐，别再调。
+      '.dbw-tick-major{stroke:var(--dsh-text);stroke-width:1.5;stroke-linecap:round;opacity:1;}',
+      '.dbw-tick-minor{stroke:var(--dsh-text-muted);stroke-width:.6;stroke-linecap:round;opacity:.42;}',
+      // 三针三档：时针最短最粗、分针居中、秒针最细最长（长度在 JS 的 handLine 里给）。
+      // 线宽取自 usdz 实测（0.065 / 0.043 / 0.018 ×54.054 → 3.51 / 2.32 / 0.97）。
+      // stroke 写在 <g> 上会被子 <line> 继承；圆尾点用 fill 显式跟随，否则默认黑。
+      '.dbw-hand-hour{stroke:var(--dsh-text);stroke-width:3.51;stroke-linecap:round;}',
+      '.dbw-hand-min{stroke:var(--dsh-text);stroke-width:2.32;stroke-linecap:round;}',
+      '.dbw-hand-sec{stroke:var(--dbw-clock-accent);stroke-width:.97;stroke-linecap:round;}',
+      '.dbw-hand-tail{stroke:none;fill:var(--dsh-text);}',
+      '.dbw-hand-sec .dbw-hand-tail{fill:var(--dbw-clock-accent);}',
       '.dbw-hub-ring{fill:none;stroke:var(--dsh-text);stroke-width:.8;opacity:.16;}',
-      '.dbw-hub{fill:var(--dsh-accent);}',
+      '.dbw-hub{fill:var(--dbw-clock-accent);}',
       '.dbw-date{display:flex;align-items:baseline;gap:1.6cqmin;flex:none;}',
-      '.dbw-wd{font-size:calc(var(--dbw-dial)*.068);font-weight:620;letter-spacing:.06em;',
+      '.dbw-wd{font-size:calc(var(--dbw-dial)*.078);font-weight:620;letter-spacing:.06em;',
       'line-height:1;opacity:.88;}',
-      '.dbw-md{font-size:calc(var(--dbw-dial)*.062);font-weight:500;letter-spacing:.02em;',
+      '.dbw-md{font-size:calc(var(--dbw-dial)*.070);font-weight:500;letter-spacing:.02em;',
       'line-height:1;color:var(--dsh-text-muted);font-variant-numeric:tabular-nums;}',
-      // 数字款：HH:MM 撑满短边，冒号压到 .42，秒小一号跟在基线右侧。
+      // 数字款：HH:MM 撑满短边，冒号压到 .3，秒小一号跟在基线右侧。
       '.dbw-digital{flex-direction:column;align-items:center;justify-content:center;',
-      'gap:4.6cqmin;transform:translateY(-1.6cqmin);}',
+      'gap:4.2cqmin;}',
       '.dbw-time{display:flex;align-items:baseline;gap:3.2cqmin;line-height:1;}',
-      '.dbw-hm{font-size:33.5cqmin;font-weight:650;letter-spacing:-.04em;',
+      '.dbw-hm{font-size:min(41cqmin,27cqw);font-weight:520;letter-spacing:-.025em;',
       'font-variant-numeric:tabular-nums;line-height:.92;}',
-      '.dbw-colon{display:inline-block;opacity:.42;margin:0 .005em 0 -.01em;transform:translateY(-.045em);}',
-      '.dbw-sec{font-size:11.6cqmin;font-weight:560;letter-spacing:.012em;line-height:1;',
+      '.dbw-colon{display:inline-block;opacity:.3;margin:0 .005em 0 -.01em;transform:translateY(-.045em);}',
+      '.dbw-sec{font-size:min(13cqmin,8.6cqw);font-weight:560;letter-spacing:.012em;line-height:1;',
       'color:var(--dsh-text-muted);font-variant-numeric:tabular-nums;min-width:2.05ch;text-align:left;}',
-      '.dbw-date-row{display:flex;gap:1.6cqmin;font-size:6.4cqmin;font-weight:500;',
+      '.dbw-date-row{display:flex;gap:1.6cqmin;font-size:min(7.2cqmin,4.8cqw);font-weight:500;',
       'letter-spacing:.085em;line-height:1;color:var(--dsh-text-muted);}',
       '.dbw-sep{opacity:.45;letter-spacing:0;}',
       // 电子款：七段是真多边形，熄灭段留 .075 的底，秒位换强调色。
-      '.dbw-electro{flex-direction:column;align-items:center;justify-content:center;gap:4.6cqmin;',
-      'padding:0 6cqmin;}',
-      '.dbw-electro svg{display:block;width:100%;height:auto;}',
-      '.dbw-seg-off{fill:var(--dsh-text-muted);opacity:.075;}',
+      '.dbw-electro{flex-direction:column;align-items:center;justify-content:center;gap:3.2cqmin;',
+      'padding:0 3cqmin;}',
+      // 七段是宽高比 1.72 的一条横排，只按宽度缩放的话，扁卡里会悬空、窄卡里会溢出。
+      // 改成 flex:1 吃掉日期行剩下的全部高度、宽度也铺满，再由 viewBox 的
+      // preserveAspectRatio=xMidYMid meet 在宽高两个方向上同时收敛（取小的那个）。
+      '.dbw-electro svg{display:block;flex:1;width:100%;min-height:0;}',
+      '.dbw-seg-off{fill:var(--dsh-text-muted);opacity:.09;}',
       '.dbw-seg-on{fill:var(--dsh-text);}',
-      '.dbw-seg-on.dbw-sec-seg{fill:var(--dsh-accent);}',
+      '.dbw-seg-on.dbw-sec-seg{fill:var(--dbw-clock-accent);}',
       '.dbw-dot{fill:var(--dsh-text);}',
       '.dbw-meta{display:flex;gap:1.6cqmin;font-size:6.2cqmin;font-weight:500;',
       'letter-spacing:.085em;line-height:1;color:var(--dsh-text-muted);}',
-      // ── 仪表盘 / 快捷操作 ───────────────────────────────────────────────
+      // ── 仪表盘 ─────────────────────────────────────────────────────────
       '.dbutler-dash{display:flex;flex-direction:column;gap:5px;}',
       '.dbutler-dash-row{display:flex;align-items:baseline;justify-content:space-between;gap:10px;',
       'padding:3px 0;border-bottom:1px solid var(--dsh-border);}',
@@ -578,248 +699,6 @@ window.__ModuleLoader__.load({
       '.dbutler-dash-k{color:var(--dsh-text-muted);font-size:var(--dsh-font-11,11px);}',
       '.dbutler-dash-v{font-size:var(--dsh-font-12,12px);text-align:right;}',
       '.dbutler-dash-v[data-tone="off"]{color:var(--dsh-text-muted);}',
-      // 快捷操作不是看板，是一排小按钮：贴在「＋ 小组件」左边，一行放下。
-      '.dbutler-tools{position:absolute;right:104px;bottom:16px;display:flex;align-items:center;gap:2px;',
-      'pointer-events:auto;}',
-      '.dbutler-tool{padding:5px 9px;border-radius:7px;border:1px solid transparent;background:transparent;',
-      'color:var(--dsh-text-muted);font-size:var(--dsh-font-11,11px);cursor:pointer;',
-      'transition:background .15s,color .15s;}',
-      '.dbutler-tool:hover{background:var(--dsh-bg-hover);color:var(--dsh-text);}',
-      // ── 「＋」与组件画廊 ─────────────────────────────────────────────────
-      '.dbutler-add{position:absolute;right:var(--dsh-sp-3,16px);bottom:var(--dsh-sp-3,16px);',
-      'display:flex;align-items:center;gap:6px;height:36px;padding:0 15px 0 12px;border-radius:18px;',
-      'border:1px solid transparent;background:var(--dsh-accent);color:var(--dsh-accent-fg);',
-      'font-family:inherit;font-size:var(--dsh-font-12,12px);font-weight:640;letter-spacing:-.005em;',
-      'cursor:pointer;pointer-events:auto;transition:background .15s,color .15s;}',
-      '.dbutler-add:hover{background:color-mix(in srgb,var(--dsh-accent) 84%,var(--dsh-text));}',
-      '.dbutler-add[aria-expanded="true"]{background:var(--dsh-accent-strong);color:var(--dsh-text);}',
-      // 画廊：面比底亮一档，顶上一道 1px 高光；不投影、不毛玻璃（这两样都有全文件断言）。
-      '.dbutler-gallery{position:absolute;right:var(--dsh-sp-3,16px);bottom:64px;width:360px;',
-      'max-height:calc(100% - 92px);display:flex;flex-direction:column;overflow:hidden;',
-      'border-radius:18px;border:1px solid var(--dsh-line-strong);background-color:var(--dsh-bg-card);',
-      'background-image:var(--dsh-rim);pointer-events:auto;}',
-      '.dbutler-gal-head,.dbutler-panel-head{display:flex;align-items:flex-start;',
-      'gap:var(--dsh-sp-1,8px);padding:var(--dsh-sp-3,16px) var(--dsh-sp-3,16px) var(--dsh-sp-2,12px);}',
-      '.dbutler-gal-headtext,.dbutler-panel-headtext{flex:1;min-width:0;}',
-      '.dbutler-gal-title{font-size:var(--dsh-font-17,17px);font-weight:640;letter-spacing:-.02em;',
-      'line-height:1.25;color:var(--dsh-text);}',
-      '.dbutler-gal-sub{margin-top:3px;font-size:var(--dsh-font-11,11px);letter-spacing:.02em;',
-      'line-height:1.5;color:var(--dsh-text-muted);font-variant-numeric:tabular-nums;}',
-      '.dbutler-iconbtn{flex:none;display:grid;place-items:center;width:26px;height:26px;padding:0;',
-      'border-radius:8px;border:1px solid transparent;background:transparent;color:var(--dsh-text-muted);',
-      'cursor:pointer;transition:background .15s,color .15s;}',
-      '.dbutler-iconbtn:hover{background:var(--dsh-fill-2);color:var(--dsh-text);}',
-      '.dbutler-gal-search{padding:0 var(--dsh-sp-3,16px) var(--dsh-sp-2,12px);}',
-      '.dbutler-gal-field{display:flex;align-items:center;gap:var(--dsh-sp-1,8px);height:34px;',
-      'padding:0 10px;border-radius:10px;border:1px solid var(--dsh-line);background:var(--dsh-fill-4);',
-      'color:var(--dsh-text-muted);transition:border-color .15s,background .15s;}',
-      '.dbutler-gal-field:hover{border-color:var(--dsh-line-strong);}',
-      '.dbutler-gal-field:focus-within{border-color:var(--dsh-accent);background:var(--dsh-fill-3);}',
-      '.dbutler-gal-input{flex:1;min-width:0;padding:0;border:0;background:transparent;',
-      'color:var(--dsh-text);font-family:inherit;font-size:var(--dsh-font-12,12px);line-height:1;}',
-      '.dbutler-gal-clear{flex:none;display:grid;place-items:center;width:20px;height:20px;padding:0;',
-      'border-radius:6px;border:0;background:transparent;color:var(--dsh-text-muted);cursor:pointer;',
-      'transition:background .15s,color .15s;}',
-      '.dbutler-gal-clear:hover{background:var(--dsh-fill-2);color:var(--dsh-text);}',
-      // 底部 20px 渐隐：滚到底就把 data-fade 摘掉，不靠 JS 算透明度。
-      '.dbutler-gal-list{position:relative;flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;',
-      'padding:2px 0 8px;}',
-      '.dbutler-gal-list::-webkit-scrollbar{width:10px;}',
-      '.dbutler-gal-list::-webkit-scrollbar-thumb{border:3px solid transparent;border-radius:10px;',
-      'background-clip:content-box;background-color:var(--dsh-line-strong);}',
-      '.dbutler-gal-list::after{content:"";position:sticky;bottom:0;display:block;height:20px;',
-      'margin-top:-20px;pointer-events:none;opacity:0;transition:opacity .15s;',
-      'background:linear-gradient(to top,var(--dsh-bg-card),transparent);}',
-      '.dbutler-gal-list[data-fade="1"]::after{opacity:1;}',
-      '.dbutler-row{position:relative;display:flex;align-items:center;gap:var(--dsh-sp-2,12px);',
-      'min-height:54px;padding:var(--dsh-sp-1,8px) var(--dsh-sp-3,16px);}',
-      '.dbutler-row:hover,.dbutler-row:focus-within{background:var(--dsh-fill-4);}',
-      '.dbutler-row::after{content:"";position:absolute;left:var(--dsh-sp-3,16px);right:var(--dsh-sp-3,16px);',
-      'bottom:0;height:1px;background:var(--dsh-line);}',
-      '.dbutler-row:last-of-type::after{display:none;}',
-      '.dbutler-row-ico{flex:none;display:grid;place-items:center;width:36px;height:36px;',
-      'border-radius:10px;border:1px solid var(--dsh-line);background-color:var(--dsh-fill-3);',
-      'background-image:var(--dsh-rim);color:var(--dsh-fg-soft);transition:background-color .15s,color .15s;}',
-      '.dbutler-row:hover .dbutler-row-ico{background-color:var(--dsh-fill-2);color:var(--dsh-text);}',
-      '.dbutler-row-body{flex:1;min-width:0;}',
-      '.dbutler-row-line{display:flex;align-items:center;gap:var(--dsh-sp-1,8px);min-width:0;}',
-      '.dbutler-row-name{font-size:var(--dsh-font-13,13px);font-weight:600;letter-spacing:-.005em;',
-      'line-height:1.4;color:var(--dsh-text);}',
-      '.dbutler-row-desc{margin-top:2px;font-size:var(--dsh-font-12,12px);line-height:1.5;',
-      'color:var(--dsh-text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
-      // 款式胶囊刻意不叫 .dbutler-chip：那个名字 445 行已被卡片内的状态小标签占用。
-      '.dbutler-stylechip{display:inline-flex;align-items:center;gap:3px;height:20px;padding:0 6px;',
-      'border-radius:6px;border:1px solid var(--dsh-line);background:var(--dsh-fill-3);',
-      'color:var(--dsh-text-muted);font-family:inherit;font-size:var(--dsh-font-11,11px);font-weight:600;',
-      'line-height:1;letter-spacing:.02em;white-space:nowrap;cursor:pointer;',
-      'transition:background .15s,color .15s,border-color .15s;}',
-      '.dbutler-stylechip:hover{background:var(--dsh-fill-2);border-color:var(--dsh-line-strong);color:var(--dsh-text);}',
-      '.dbutler-stylechip:active{transform:scale(.97);}',
-      '.dbutler-row-act{position:relative;flex:none;display:flex;align-items:center;justify-content:flex-end;',
-      'width:64px;height:26px;}',
-      '.dbutler-added{display:inline-flex;align-items:center;gap:4px;font-size:var(--dsh-font-11,11px);',
-      'letter-spacing:.02em;color:var(--dsh-text-muted);transition:opacity .15s;}',
-      '.dbutler-row:hover .dbutler-added,.dbutler-row:focus-within .dbutler-added{opacity:0;}',
-      '.dbutler-remove{position:absolute;right:0;top:50%;transform:translateY(-50%);height:24px;',
-      'padding:0 8px;border-radius:6px;border:1px solid transparent;background:transparent;',
-      'color:var(--dsh-danger);font-family:inherit;font-size:var(--dsh-font-12,12px);font-weight:600;',
-      'cursor:pointer;opacity:0;pointer-events:none;transition:opacity .15s,background .15s;}',
-      '.dbutler-row:hover .dbutler-remove,.dbutler-row:focus-within .dbutler-remove{opacity:1;pointer-events:auto;}',
-      '.dbutler-remove:hover{background:var(--dsh-danger-soft);}',
-      '.dbutler-addbtn{height:26px;padding:0 10px;border-radius:8px;border:1px solid var(--dsh-line-strong);',
-      'background:var(--dsh-fill-3);color:var(--dsh-text);font-family:inherit;',
-      'font-size:var(--dsh-font-12,12px);font-weight:600;cursor:pointer;',
-      'transition:background .15s,color .15s,border-color .15s;}',
-      '.dbutler-addbtn:hover{background:color-mix(in srgb,var(--dsh-accent) 16%,transparent);',
-      'border-color:var(--dsh-accent);color:var(--dsh-accent);}',
-      '.dbutler-addbtn:disabled{opacity:.5;background:var(--dsh-fill-4);border-color:var(--dsh-line);',
-      'color:var(--dsh-text-muted);cursor:default;}',
-      '.dbutler-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;',
-      'padding:32px 28px 34px;text-align:center;}',
-      '.dbutler-empty-ico{display:grid;place-items:center;width:40px;height:40px;margin-bottom:var(--dsh-sp-2,12px);',
-      'border-radius:50%;border:1px solid var(--dsh-line);background:var(--dsh-fill-3);color:var(--dsh-text-muted);}',
-      '.dbutler-empty-title{font-size:var(--dsh-font-13,13px);font-weight:600;color:var(--dsh-text);}',
-      '.dbutler-empty-desc{max-width:236px;margin:4px 0 14px;font-size:var(--dsh-font-12,12px);',
-      'line-height:1.6;color:var(--dsh-text-muted);}',
-      '.dbutler-textbtn{display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 8px;',
-      'border-radius:7px;border:1px solid transparent;background:transparent;color:var(--dsh-accent);',
-      'font-family:inherit;font-size:var(--dsh-font-12,12px);font-weight:600;cursor:pointer;',
-      'transition:background .15s;}',
-      '.dbutler-textbtn:hover{background:color-mix(in srgb,var(--dsh-accent) 16%,transparent);}',
-      '.dbutler-alladded{display:flex;gap:10px;margin:var(--dsh-sp-1,8px) var(--dsh-sp-3,16px) var(--dsh-sp-2,12px);',
-      'padding:var(--dsh-sp-2,12px);border-radius:10px;border:1px solid var(--dsh-line);background:var(--dsh-fill-4);}',
-      '.dbutler-alladded-ico{flex:none;margin-top:1px;color:var(--dsh-text-muted);}',
-      '.dbutler-alladded-title{font-size:var(--dsh-font-12,12px);font-weight:600;color:var(--dsh-text);}',
-      '.dbutler-alladded-desc{margin-top:2px;font-size:var(--dsh-font-11,11px);line-height:1.5;',
-      'color:var(--dsh-text-muted);}',
-      '.dbutler-gal-foot{display:flex;align-items:center;justify-content:space-between;gap:var(--dsh-sp-2,12px);',
-      'padding:var(--dsh-sp-1,8px) var(--dsh-sp-3,16px);border-top:1px solid var(--dsh-line);}',
-      '.dbutler-gal-hint{font-size:var(--dsh-font-11,11px);letter-spacing:.03em;color:var(--dsh-text-muted);}',
-      // ── 左下角设置键与它自己的面板 ──────────────────────────────────────
-      //
-      // 不挂在宿主的 settings.section 里：用户要的是「点左下角那颗齿轮就出来」，
-      // 而侧边栏现在是常驻隐藏的，走宿主设置页得先把侧边栏打开，绕远了。
-      '.dbutler-gear{position:absolute;left:var(--dsh-sp-3,16px);bottom:var(--dsh-sp-3,16px);',
-      'display:flex;align-items:center;gap:6px;height:36px;padding:0 13px 0 11px;border-radius:18px;',
-      'border:1px solid var(--dsh-line-strong);background-color:var(--dsh-bg-card);',
-      'background-image:var(--dsh-rim);color:var(--dsh-text-muted);font-family:inherit;',
-      'font-size:var(--dsh-font-12,12px);font-weight:600;letter-spacing:-.005em;cursor:pointer;',
-      'pointer-events:auto;transition:background-color .15s,color .15s;}',
-      '.dbutler-gear:hover{background-color:var(--dsh-fill-2);color:var(--dsh-text);}',
-      '.dbutler-gear[aria-expanded="true"]{color:var(--dsh-text);border-color:var(--dsh-accent);}',
-      // 高度上限必须按「齿轮上方还剩多少」算：早前写的是 min(94vh,780px)，
-      // 在 763 高的窗口里算出 717px，加 bottom:64px 直接顶到 -18px，标题被切掉一半。
-      // overlay 就是可用区（inset:0），所以用百分比算才不会越界。
-      '.dbutler-panel{position:absolute;left:var(--dsh-sp-3,16px);bottom:64px;width:360px;',
-      'max-height:calc(100% - 80px);display:flex;flex-direction:column;overflow:hidden;',
-      'border-radius:18px;border:1px solid var(--dsh-line-strong);background-color:var(--dsh-bg-card);',
-      'background-image:var(--dsh-rim);pointer-events:auto;}',
-      '.dbutler-panel-body{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;}',
-      '.dbutler-panel-body::-webkit-scrollbar{width:10px;}',
-      '.dbutler-panel-body::-webkit-scrollbar-thumb{border:3px solid transparent;border-radius:10px;',
-      'background-clip:content-box;background-color:var(--dsh-line-strong);}',
-      '.dbutler-panel-body::after{content:"";position:sticky;bottom:0;display:block;height:20px;',
-      'margin-top:-20px;pointer-events:none;opacity:0;transition:opacity .15s;',
-      'background:linear-gradient(to top,var(--dsh-bg-card),transparent);}',
-      '.dbutler-panel-body[data-fade="1"]::after{opacity:1;}',
-      '.dbutler-panel-title{font-size:var(--dsh-font-17,17px);font-weight:640;letter-spacing:-.02em;',
-      'line-height:1.25;color:var(--dsh-text);}',
-      '.dbutler-panel-lead{margin-top:3px;font-size:var(--dsh-font-11,11px);letter-spacing:.02em;',
-      'line-height:1.5;color:var(--dsh-text-muted);}',
-      '.dbutler-panel-section{padding:var(--dsh-sp-2,12px) var(--dsh-sp-3,16px) var(--dsh-sp-3,16px);}',
-      '.dbutler-panel-section + .dbutler-panel-section{border-top:1px solid var(--dsh-line);}',
-      '.dbutler-panel-sectiontitle{display:flex;align-items:center;justify-content:space-between;',
-      'gap:var(--dsh-sp-1,8px);margin-bottom:var(--dsh-sp-2,12px);font-size:var(--dsh-font-11,11px);',
-      'font-weight:600;letter-spacing:.06em;color:var(--dsh-text-muted);}',
-      '.dbutler-panel-row{display:flex;align-items:center;gap:var(--dsh-sp-2,12px);',
-      'justify-content:space-between;min-height:32px;}',
-      '.dbutler-panel-row + .dbutler-panel-row{margin-top:var(--dsh-sp-1,8px);}',
-      '.dbutler-panel-label{font-size:var(--dsh-font-12,12px);letter-spacing:.01em;',
-      'color:var(--dsh-fg-soft);}',
-      '.dbutler-panel-k{display:flex;flex-direction:column;gap:3px;min-width:0;}',
-      // 原生 select：不自己造下拉（键盘、输入法、长列表都由系统管），只把它画到和面板同一套
-      // 档位上。禁用态靠虚线边框而不是降透明 —— 降透明会让文字掉到读不清。
-      '.dbutler-panel-select{flex:1;min-width:0;max-width:196px;height:32px;padding:0 8px;',
-      'border-radius:8px;border:1px solid var(--dsh-line);background:var(--dsh-fill-3);',
-      'color:var(--dsh-text);font-family:inherit;font-size:var(--dsh-font-12,12px);',
-      'transition:background .15s,border-color .15s;}',
-      '.dbutler-panel-select:hover:not(:disabled){background:var(--dsh-fill-2);border-color:var(--dsh-line-strong);}',
-      '.dbutler-panel-select:disabled{border-style:dashed;border-color:var(--dsh-line);',
-      'background:var(--dsh-fill-4);color:var(--dsh-text-muted);}',
-      // 提示行：左边图标固定不缩，右边动作键可以跟一行提示并排。
-      '.dbutler-hint{display:flex;align-items:flex-start;gap:6px;margin-top:var(--dsh-sp-2,12px);',
-      'padding:0 2px;font-size:var(--dsh-font-11,11px);line-height:1.6;color:var(--dsh-text-muted);}',
-      '.dbutler-hint-ico{flex:none;margin-top:2px;}',
-      '.dbutler-hint[data-tone="error"]{color:var(--dsh-fg-soft);}',
-      '.dbutler-hint[data-tone="error"] .dbutler-hint-ico{color:var(--dsh-danger);}',
-      '.dbutler-hint-act{flex:none;align-self:center;height:22px;padding:0 7px;border-radius:6px;',
-      'border:1px solid var(--dsh-line-strong);background:var(--dsh-fill-3);color:var(--dsh-text-muted);',
-      'font-family:inherit;font-size:var(--dsh-font-11,11px);font-weight:600;cursor:pointer;',
-      'transition:background .15s,color .15s,border-color .15s;}',
-      '.dbutler-hint-act:hover:not(:disabled){background:var(--dsh-fill-2);border-color:var(--dsh-accent);',
-      'color:var(--dsh-accent);}',
-      '.dbutler-hint-act:disabled{opacity:.55;cursor:default;}',
-      // 保存条：只有真改过才亮，改没改是算出来的（draft 与已存值逐字段比），不是记一个 flag。
-      '.dbutler-savebar{display:flex;align-items:center;gap:var(--dsh-sp-2,12px);',
-      'margin-top:14px;padding-top:var(--dsh-sp-2,12px);border-top:1px solid var(--dsh-line);}',
-      '.dbutler-savestatus{flex:1;min-width:0;font-size:var(--dsh-font-11,11px);line-height:1.6;',
-      'color:var(--dsh-text-muted);}',
-      '.dbutler-savestatus[data-dirty="true"]{color:var(--dsh-fg-soft);}',
-      '.dbutler-savestatus b{font-weight:600;color:var(--dsh-text);}',
-      '.dbutler-btn-primary{flex:none;height:30px;padding:0 13px;border-radius:8px;',
-      'border:1px solid transparent;background:var(--dsh-accent);color:var(--dsh-accent-fg);',
-      'font-family:inherit;font-size:var(--dsh-font-12,12px);font-weight:640;cursor:pointer;',
-      'transition:background .15s,color .15s,border-color .15s;}',
-      '.dbutler-btn-primary:hover:not(:disabled){',
-      'background:color-mix(in srgb,var(--dsh-accent) 84%,var(--dsh-text));}',
-      '.dbutler-btn-primary:disabled{background:var(--dsh-fill-3);color:var(--dsh-text-muted);cursor:default;}',
-      '.dbutler-btn-primary[data-saved="true"]{background:var(--dsh-fill-3);color:var(--dsh-text);}',
-      // 灯柱：说明跟着标题左缩进，六根柱子只是「这个开关打开后长什么样」的暗示，
-      // 不读真实电平（真电平是灯柱自己那 96px 条在画）。
-      '.dbutler-lampline{display:flex;align-items:center;justify-content:space-between;',
-      'gap:var(--dsh-sp-2,12px);}',
-      '.dbutler-lampline-label{display:flex;align-items:center;gap:var(--dsh-sp-1,8px);',
-      'font-size:var(--dsh-font-13,13px);font-weight:600;color:var(--dsh-text);}',
-      '.dbutler-lampline-label .dbutler-icon{color:var(--dsh-text-muted);}',
-      '.dbutler-lampedesc{margin-top:3px;padding-left:23px;font-size:var(--dsh-font-11,11px);',
-      'line-height:1.6;color:var(--dsh-text-muted);text-wrap:pretty;}',
-      '.dbutler-meter{display:flex;align-items:flex-end;gap:3px;height:20px;',
-      'margin:var(--dsh-sp-2,12px) 0 0 23px;}',
-      '.dbutler-meter span{width:3px;border-radius:2px;background:var(--dsh-text-muted);opacity:.45;}',
-      '.dbutler-meter[data-on="true"] span{opacity:.9;}',
-      // 组件开关行：整行可点区域比开关本身大，鼠标不用瞄。
-      '.dbutler-wlist{display:flex;flex-direction:column;}',
-      '.dbutler-wrow{display:flex;align-items:center;justify-content:space-between;',
-      'gap:var(--dsh-sp-2,12px);min-height:34px;padding:4px var(--dsh-sp-1,8px);',
-      'margin:0 calc(var(--dsh-sp-1,8px) * -1);border-radius:8px;border:0;background:transparent;',
-      'color:var(--dsh-text);font-family:inherit;text-align:left;cursor:pointer;',
-      'transition:background .15s;}',
-      '.dbutler-wrow:hover{background:var(--dsh-fill-4);}',
-      '.dbutler-wrow-name{font-size:var(--dsh-font-13,13px);font-weight:550;}',
-      '.dbutler-wrow[data-on="false"] .dbutler-wrow-name{color:var(--dsh-text-muted);}',
-      // 页脚两危险操作：先露一行，点下去原地变成「问一句 + 取消/确定」，不弹宿主 confirm
-      // （宿主那个是原生对话框，会把整个窗口冻住，而且样式完全不受这条路管）。
-      '.dbutler-panel-foot{flex:none;padding:var(--dsh-sp-2,12px) var(--dsh-sp-3,16px) 14px;',
-      'border-top:1px solid var(--dsh-line);}',
-      '.dbutler-footgrid{display:grid;grid-template-columns:1fr 1fr;gap:var(--dsh-sp-1,8px);}',
-      '.dbutler-btn-ghost{display:flex;align-items:center;justify-content:center;gap:6px;height:30px;',
-      'padding:0 10px;border-radius:8px;border:1px solid var(--dsh-line);background:var(--dsh-fill-4);',
-      'color:var(--dsh-fg-soft);font-family:inherit;font-size:var(--dsh-font-12,12px);font-weight:600;',
-      'cursor:pointer;transition:background .15s,color .15s,border-color .15s;}',
-      '.dbutler-btn-ghost:hover:not(:disabled){background:var(--dsh-fill-2);color:var(--dsh-text);',
-      'border-color:var(--dsh-line-strong);}',
-      '.dbutler-btn-ghost:disabled{opacity:.45;cursor:default;}',
-      '.dbutler-btn-ghost[data-danger="true"]:hover:not(:disabled){color:var(--dsh-danger);',
-      'background:var(--dsh-danger-soft);border-color:var(--dsh-danger);}',
-      '.dbutler-confirm{display:flex;align-items:center;gap:var(--dsh-sp-2,12px);}',
-      '.dbutler-confirm-q{flex:1;min-width:0;font-size:var(--dsh-font-12,12px);font-weight:600;',
-      'line-height:1.4;color:var(--dsh-text);}',
-      '.dbutler-confirm-acts{flex:none;display:flex;gap:6px;}',
-      '.dbutler-btn-danger{height:30px;padding:0 11px;border-radius:8px;border:1px solid transparent;',
-      'background:var(--dsh-danger);color:var(--dsh-bg-base);font-family:inherit;',
-      'font-size:var(--dsh-font-12,12px);font-weight:640;cursor:pointer;transition:background .15s;}',
-      '.dbutler-btn-danger:hover{background:color-mix(in srgb,var(--dsh-danger) 84%,var(--dsh-text));}',
-      '.dbutler-btn-danger:disabled{background:var(--dsh-fill-3);color:var(--dsh-text-muted);cursor:default;}',
       // ── React 层：封板键与管家设置页 ────────────────────────────────
       '.dbw-seal{display:flex;align-items:center;gap:7px;flex-wrap:wrap;position:relative;}',
       '.dbw-seal-select{max-width:132px;padding:3px 6px;border-radius:6px;',
@@ -853,9 +732,8 @@ window.__ModuleLoader__.load({
       '.dbw-set-label{font-size:var(--dsh-font-13,13px);font-weight:550;}',
       '.dbw-set-hint{font-size:var(--dsh-font-11,11px);color:var(--dsw-alias-label-tertiary,#8494b0);}',
       '.dbw-set-c{flex:none;display:flex;align-items:center;gap:7px;}',
-      // 开关是「两处共用」的：DOM 面板里的 buildSwitch 与 React 设置页里的 settings.section
-      // 都用 .dbw-switch。后者渲染在宿主 slot 里、不在 .dbutler-root 作用域内，拿不到
-      // --dsh-* 那层别名，所以这里一律直接消费 --dsw-*。
+      // 开关只给 React 设置页（settings.section）用。它渲染在宿主 slot 里、不在
+      // .dbutler-root 作用域内，拿不到 --dsh-* 那层别名，所以这里一律直接消费 --dsw-*。
       // 轨道未开时用一层填充叠在底上（不是灰色阶），开了就用强调色；滑块不投影。
       '.dbw-switch{position:relative;flex:none;width:38px;height:22px;border-radius:999px;padding:0;',
       'border:1px solid var(--dsw-alias-border-l2,#2a2a2a);',
@@ -874,7 +752,34 @@ window.__ModuleLoader__.load({
       'background:var(--dsw-alias-bg-layer-1,#1f1f1f);color:inherit;font-size:var(--dsh-font-11,11px);',
       'font-family:inherit;cursor:pointer;transition:background .15s;}',
       '.dbw-btn:hover{background:var(--dsw-alias-interactive-bg-hover,#363636);}',
-      '.dbw-switch:focus-visible,.dbw-btn:focus-visible,.dbw-seal-btn:focus-visible',
+      // 行内二次确认：第一次点只是把字换成「确定？」并转成警示色，再点才动手。
+      '.dbw-btn[data-armed="true"]{border-color:var(--dsw-alias-state-error-primary,#e5756a);',
+      'color:var(--dsw-alias-state-error-primary,#e5756a);}',
+      // 设置页顶部的工作区健康一行：只在端点真给了数字时出现（拿不到就整行不画）。
+      '.dbw-set-health{font-size:var(--dsh-font-11,11px);color:var(--dsw-alias-label-tertiary,#8494b0);}',
+      // 「派活默认」三行用的下拉：宽度封住，长模型名省略，别把行撑破。
+      '.dbw-set-select{max-width:168px;padding:4px 6px;border-radius:6px;',
+      'border:1px solid var(--dsw-alias-border-l2,#2a2a2a);',
+      'background:var(--dsw-alias-bg-layer-1,#1f1f1f);color:inherit;',
+      'font-size:var(--dsh-font-11,11px);font-family:inherit;cursor:pointer;}',
+      '.dbw-set-select:hover{border-color:var(--dsw-alias-border-l3,#3a3a3a);}',
+      '.dbw-set-select:disabled{opacity:.55;cursor:default;}',
+      // 语音那两行要打字：风格说明与密钥。宽度跟下拉一档，密钥框永远不显示已存的值。
+      '.dbw-set-input{max-width:168px;padding:4px 6px;border-radius:6px;',
+      'border:1px solid var(--dsw-alias-border-l2,#2a2a2a);',
+      'background:var(--dsw-alias-bg-layer-1,#1f1f1f);color:inherit;',
+      'font-size:var(--dsh-font-11,11px);font-family:inherit;}',
+      '.dbw-set-input::placeholder{color:var(--dsw-alias-label-tertiary,#8494b0);}',
+      '.dbw-set-input:hover{border-color:var(--dsw-alias-border-l3,#3a3a3a);}',
+      '.dbw-btn:disabled{opacity:.55;cursor:default;}',
+      '.dbw-btn:disabled:hover{background:var(--dsw-alias-bg-layer-1,#1f1f1f);}',
+      // 保存结果那一行：默认灰，成功走强调色，失败或不可存走警示色。
+      '.dbw-set-status{font-size:var(--dsh-font-11,11px);line-height:1.6;',
+      'color:var(--dsw-alias-label-tertiary,#8494b0);}',
+      '.dbw-set-status[data-tone="ok"]{color:var(--dsw-alias-state-business-primary,#76e1f2);}',
+      '.dbw-set-status[data-tone="warn"]{color:var(--dsw-alias-state-error-primary,#e5756a);}',
+      '.dbw-switch:focus-visible,.dbw-btn:focus-visible,.dbw-set-select:focus-visible,',
+      '.dbw-set-input:focus-visible,.dbw-seal-btn:focus-visible',
       '{outline:2px solid var(--dsh-focus);outline-offset:2px;}',
       '@media (prefers-reduced-motion: reduce){.dbutler-root *{transition:none !important;}',
       '.dbw-whale{animation:none !important;}}',
@@ -895,14 +800,24 @@ window.__ModuleLoader__.load({
       '@keyframes dbw-breathe{0%,100%{transform:scale(1);opacity:.92;}50%{transform:scale(1.05);opacity:1;}}',
       '.dbw-whale{animation:dbw-breathe 3.6s ease-in-out infinite;}',
       '.dbw-icon{display:block;flex:none;color:currentColor;}',
+      // 侧栏底部入口（sidebar.footer.action）：宽着是「图标 + Butler」，收起时只剩圆形图标。
+      // 只消费宿主 --dsw-* 与 --dsh-font-*，颜色一律带兜底 hex（本文件禁裸写十六进制）。
+      '.dbw-entry{display:inline-flex;align-items:center;gap:8px;width:100%;height:36px;',
+      'box-sizing:border-box;margin:0;padding:0 10px;border:none;border-radius:10px;background:transparent;',
+      'color:var(--dsw-alias-label-primary,#e4f0fe);font-family:inherit;',
+      'font-size:var(--dsh-font-13,13px);cursor:pointer;transition:background .15s;}',
+      '.dbw-entry:hover:not([data-blocked="true"]){background:var(--dsw-alias-interactive-bg-hover,#363636);}',
+      '.dbw-entry[data-blocked="true"]{cursor:default;opacity:.55;}',
+      '.dbw-entry[data-wide="false"]{justify-content:center;width:36px;height:36px;padding:0;gap:0;border-radius:50%;}',
+      '.dbw-entry:focus-visible{outline:2px solid var(--dsh-focus);outline-offset:2px;}',
+      '.dbw-entry-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
     ].join('')
 
     let root = null
     let overlay = null
-    // 灯柱细条与快捷操作那一排按钮都不在 overlay 里、也不属于任何一张卡：
-    // 它们是界面底板的一部分，跟着 enabled 走，不跟拖拽走。
+    // 灯柱细条不在 overlay 里、也不属于任何一张卡：它是界面底板的一部分，
+    // 不跟拖拽走。
     let strip = null
-    let tools = null
     let cards = new Map()
     let bodies = new Map()
     let frame = 0
@@ -919,10 +834,39 @@ window.__ModuleLoader__.load({
     // `at` 是进入 loading 的时刻。每个 refresh 用 `phase === 'loading'` 当互斥锁，
     // 只看相位的话一次没回来的请求会把锁永久占住；`at` 让锁自己有寿命。
     const boardState = { phase: 'idle', error: '', data: null, at: 0 }
+    // 看板上哪几张单被展开过。只活在内存里，刷新数据时不清空 ——
+    // 用户正在看的那张不该因为一次 SSE 刷新自己收起来。
+    const boardExpanded = new Set()
     const policyState = { phase: 'idle', error: '', data: null, at: 0 }
+    // 派活默认（渠道 / 模型 / 思考档位）：读的是宿主 settings.json 里那一份，不是 localStorage ——
+    // 真正要它的是 launcher 建子会话那一刻，那时代码在宿主进程里。
+    const settingsState = { phase: 'idle', error: '', data: null, at: 0 }
+    // 草稿与已存的那一份分开：逐字段比对才知道「改过没存」。
+    let settingsPick = { provider: '', model: '', reasoningEffort: '' }
+    let savedPick = { provider: '', model: '', reasoningEffort: '' }
+    // 上一次保存的结果。成功失败都落在设置页那一行小字上（也念给读屏）。
+    let saveNotice = null
     const auditState = { phase: 'idle', error: '', data: null, at: 0 }
     const dashboardState = { phase: 'idle', error: '', data: null, at: 0 }
     const rateState = { phase: 'idle', error: '', data: null, at: 0 }
+    // 语音朗读：能力快照走 /speech-capabilities，合成走 /speech（那条自己带 45s 超时）。
+    const speechState = { phase: 'idle', error: '', data: null, at: 0 }
+    // 设置页上那几个开关的本地镜像。成功写盘之后才改它 —— 界面先跳、盘没写上是假的。
+    let speechSettings = { enabled: false, autoPlay: false, rate: 1, volume: 1, voice: '', instruction: '' }
+    // 播放队列：一句一段音频，最旧的先丢。攒着一堆过时的播报比不出声更烦人。
+    let speechQueue = []
+    let speechAudio = null
+    let speechPlaying = false
+    // 自动朗读的时序：看到 [data-chat-running] 出现就「武装」，它消失才算这一轮说完。
+    let speechArmed = false
+    let speechLastText = ''
+    let speechReadScheduled = false
+    let autoReadObserver = null
+    // 系统语音（speakLocal）的防重：同一句话连着喊两遍是噪音，不是朗读。
+    let speechLocalAt = 0
+    let speechLocalText = ''
+    // 设置页那一行保存反馈（照 saveNotice 的用法：只存最近一次，重新渲染就带出来）。
+    let speechNotice = null
 
     /**
      * 桥请求的超时。没有它的话，一次卡住的请求会让调用方永远停在 loading 相位：
@@ -950,15 +894,6 @@ window.__ModuleLoader__.load({
       state.phase = 'loading'
       state.at = Date.now()
     }
-    const settingsState = { phase: 'idle', error: '', data: null }
-    const eventState = { phase: 'idle', error: '' }
-
-    // 管家自己的偏好（目前只有「默认模型 + 思考档位」）。它不在 localStorage 里，
-    // 而是宿主侧 settings.json —— 因为真正要它的是 src/session/launcher.js 建子会话那一刻，
-    // 那时代码在宿主进程里，读不到浏览器的 localStorage。
-    let settingsPick = { provider: '', model: '', reasoningEffort: '' }
-    let panelOpen = false
-
     // 用户自己注册进来的小组件：id → { spec, render }。第三方接入接口（window.__DSH_BUTLER__）
     // 往这里写，render() 拿到的是真实的 DOM 容器。
     const externalWidgets = new Map()
@@ -1047,11 +982,9 @@ window.__ModuleLoader__.load({
       return entry && entry.styles ? entry.styles : null
     }
 
-    // 时钟的款式选择器与「时钟/便签」合并成一个下拉：四个选项比两个下拉清楚，
-    // 且 mode 仍单独存（用例⑬ 断言迁档后 clock.mode 保留）。
+    // 时钟的款式：数字 / 指针 / 电子。便签是独立的 notes 卡，不是时钟的一款。
     function clockChoice(spec) {
       if (typeOfSpec(spec) !== 'clock') return ''
-      if (spec.mode === 'notes') return 'notes'
       return stylesOf(spec).includes(spec.style) ? spec.style : 'digital'
     }
 
@@ -1109,8 +1042,10 @@ window.__ModuleLoader__.load({
 
     // ── 卡一：工单看板 ───────────────────────────────────────────────────
 
-    async function refreshBoard() {
-      if (isLoading(boardState)) return
+    // force：刚推过一次状态时用。服务端已经是新状态了，这时候再被「正在读」的锁挡回去，
+    // 卡片就会停在旧状态上直到下一次 SSE 帧 —— 那正是用户以为按钮没生效的时刻。
+    async function refreshBoard(force) {
+      if (force !== true && isLoading(boardState)) return
       markLoading(boardState)
       renderAllOfType('board')
       try {
@@ -1127,8 +1062,62 @@ window.__ModuleLoader__.load({
       renderAllOfType('board')
     }
 
+    // 一张单能推到哪些状态：与服务端 advanceRoute 的四个 to 一一对应，别的一个都不猜。
+    // draft 先要你确认；干完 / 过期 / 失败 / 放弃 只剩收工；中途断过的可以接着干；
+    // 正在跑的只能取消。已收工 / 已取消是终态，服务端也不接受从那里再推，所以不给按钮。
+    const ADVANCE_ACTIONS = {
+      draft: [['确认', 'confirmed'], ['取消', 'cancelled']],
+      reported: [['收工', 'closed'], ['取消', 'cancelled']],
+      expired: [['收工', 'closed'], ['取消', 'cancelled']],
+      failed: [['收工', 'closed'], ['取消', 'cancelled']],
+      abandoned: [['收工', 'closed'], ['取消', 'cancelled']],
+      interrupted: [['接着干', 'running'], ['取消', 'cancelled']],
+      confirmed: [['取消', 'cancelled']],
+      dispatched: [['取消', 'cancelled']],
+      running: [['取消', 'cancelled']]
+    }
+
+    // 看板的三段，判据就是行首色块那套 statusTone：等你动手 / 正在跑 / 已结束。
+    // 顺序按「先看要你动手的」，与服务端 rankOf 的意图一致（钉住 > 卡住 > 等你动手 仍由段内排序承担）。
+    const BOARD_SECTIONS = [
+      ['waiting', '等你动手'],
+      ['active', '正在跑'],
+      ['ended', '已结束']
+    ]
+
+    // 详情只列这张单上真有的字段。/board 的 list 投影不带 done_when / verdict / 派发任务 id，
+    // 那几行就干脆不画 —— 画一行「未知」比不画更糟。
+    function boardDetail(item) {
+      const box = node('div', 'dbutler-detail')
+      const add = (label, value) => {
+        const text = textOf(value)
+        if (text !== '') box.appendChild(kvRow(label, text))
+      }
+      const status = textOf(item.status)
+      const human = textOf(item.humanStatus)
+      if (status !== '') add('状态', human !== '' && human !== status ? status + '（' + human + '）' : status)
+      add('目标', item.goal)
+      add('摘要', item.digest)
+      const origin = textOf(item.origin_session)
+      if (origin !== '' && origin !== 'unattributed') add('回到会话', origin)
+      if (isPlainObject(item.completeness)) {
+        const missing = Array.isArray(item.completeness.missing) ? item.completeness.missing : []
+        if (item.completeness.complete === true) add('任务书', '齐备')
+        else if (missing.length > 0) add('任务书缺', missing.join('、'))
+      }
+      if (item.pinned === true) add('钉住', '是')
+      if (item.stalled === true) add('卡住', '超过 24 小时没动')
+      if (item.archived === true) add('归档', shortTime(item.archived_at) || '是')
+      const schema = typeof item.schema_version === 'number' ? 'v' + item.schema_version : textOf(item.schema_version)
+      if (schema !== '') add('任务书版本', schema)
+      add('创建', shortTime(item.created_at))
+      add('更新', shortTime(item.updated_at))
+      return box.childNodes.length > 0 ? box : null
+    }
+
     function boardItem(item) {
       const wrap = node('div', 'dbutler-item')
+      const key = textOf(item.id)
       const dot = node('span', 'dbutler-dot')
       const attention = textOf(item.attention)
       if (attention === 'blocked' || attention === 'done' || attention === 'running') {
@@ -1182,7 +1171,100 @@ window.__ModuleLoader__.load({
       if (updated) chips.appendChild(node('span', 'dbutler-chip', updated))
       if (chips.childNodes.length > 0) main.appendChild(chips)
 
+      // 没有 id 的投影既推不动（服务端要 workOrderId）也展开不出东西，那就只留标题：
+      // 空的行尾按钮区会多占 6px 高，一个空壳比没有按钮更碍眼。
+      const detailSlot = node('div')
+      const actions = node('div', 'dbutler-item-actions')
+      const errorSlot = node('div', 'dbutler-item-error')
+      const toggle = node('button', 'dbutler-btn')
+      toggle.type = 'button'
+      if (key !== '') actions.appendChild(toggle)
+
+      const pushes = key === '' ? [] : (ADVANCE_ACTIONS[textOf(item.status)] || [])
+      const buttons = []
+      for (const [label, to] of pushes) {
+        const btn = node('button', 'dbutler-btn', label)
+        btn.type = 'button'
+        // 推进那颗给主色，「取消」保持静音：两颗都亮就分不出主次了。
+        if (to !== 'cancelled') btn.dataset.tone = 'accent'
+        btn.addEventListener('click', (event) => {
+          // 行本身也能展开，按钮的点击不能再冒泡上去把行收起来。
+          event.stopPropagation()
+          advance(to, label)
+        })
+        buttons.push(btn)
+        actions.appendChild(btn)
+      }
+
+      function setBusy(busy) {
+        toggle.disabled = busy
+        for (const btn of buttons) btn.disabled = busy
+      }
+
+      // 推进：成功整块重画（服务端的顺序与状态才是真源）；失败把服务给的理由留在这一行里。
+      async function advance(to, label) {
+        if (key === '') return
+        errorSlot.textContent = ''
+        setBusy(true)
+        try {
+          await callBridge('advance', { workOrderId: key, to })
+          announce('工单 ' + key + '：' + label)
+          setBusy(false)
+          await refreshBoard(true)
+        } catch (error) {
+          // 不 alert：断线、契约不满足、状态已经变了都要能读到完整理由，且行留在原地不跳。
+          errorSlot.textContent = error instanceof Error ? error.message : String(error)
+          setBusy(false)
+          announce('推进失败：' + errorSlot.textContent)
+        }
+      }
+
+      function paint() {
+        if (key === '') {
+          toggle.hidden = true
+          return
+        }
+        const open = boardExpanded.has(key)
+        toggle.textContent = open ? '收起' : '详情'
+        // 折叠状态要说给读屏听：只改文案「详情 / 收起」不够明确。
+        toggle.setAttribute('aria-expanded', open ? 'true' : 'false')
+        if (open) wrap.dataset.open = 'true'
+        else delete wrap.dataset.open
+        detailSlot.textContent = ''
+        if (open) {
+          const detail = boardDetail(item)
+          if (detail) detailSlot.appendChild(detail)
+        }
+      }
+
+      function flip() {
+        if (key === '') return
+        if (boardExpanded.has(key)) boardExpanded.delete(key)
+        else boardExpanded.add(key)
+        paint()
+      }
+
+      toggle.addEventListener('click', (event) => {
+        event.stopPropagation()
+        flip()
+      })
+      // 点整行也能展开/收起。按钮自己已经拦了冒泡；详情与红字这两块不接管 ——
+      // 点在那儿多半是在读内容或选文字，顺手把卡片收起来最烦人。
+      wrap.addEventListener('click', (event) => {
+        const target = event.target
+        if (!target || typeof target.closest !== 'function') return
+        if (target.closest('button')) return
+        if (target.closest('.dbutler-detail') || target.closest('.dbutler-item-error')) return
+        flip()
+      })
+
+      main.appendChild(detailSlot)
+      if (actions.childNodes.length > 0) {
+        main.appendChild(actions)
+        main.appendChild(errorSlot)
+      }
       wrap.appendChild(main)
+      paint()
       return wrap
     }
 
@@ -1230,18 +1312,32 @@ window.__ModuleLoader__.load({
       if (workOrders === null) {
         body.appendChild(mutedLine('数据源未接入：/board 响应里没有 workOrders 数组'))
       } else {
-        const active = workOrders.filter((item) => item && item.archived !== true)
+        const live = workOrders.filter((item) => item && item.archived !== true)
         const archived = workOrders.filter((item) => item && item.archived === true)
-        const list = node('div', 'dbutler-list')
-        if (active.length === 0) {
+        if (live.length === 0) {
           if (degraded !== null) {
             body.appendChild(mutedLine('未读到工单，且工单目录存在读取失败（见下方提示）'))
           } else {
             body.appendChild(mutedLine('工单目录里没有单'))
           }
         } else {
-          for (const item of active) list.appendChild(boardItem(item))
-          body.appendChild(list)
+          // 三段按状态色分（与服务端的 attention、行首色块同一套判据）：
+          // 等你动手 → 正在跑 → 已结束。空段不画标题，省得满屏空分段。
+          const sections = BOARD_SECTIONS.map(([tone, title]) => ({
+            title,
+            rows: live.filter((item) => statusTone(textOf(item.status)) === tone)
+          }))
+          // 状态字段缺失的单不进任何段就会被悄悄丢掉；宁可归到一段「状态未知」里留着。
+          const known = new Set(BOARD_SECTIONS.map(([tone]) => tone))
+          const unknown = live.filter((item) => !known.has(statusTone(textOf(item.status))))
+          if (unknown.length > 0) sections.push({ title: '状态未知', rows: unknown })
+          for (const section of sections) {
+            if (section.rows.length === 0) continue
+            body.appendChild(node('div', 'dbutler-section', section.title + ' ' + section.rows.length + ' 张'))
+            const list = node('div', 'dbutler-list')
+            for (const item of section.rows) list.appendChild(boardItem(item))
+            body.appendChild(list)
+          }
         }
 
         if (archived.length > 0) {
@@ -1309,6 +1405,9 @@ window.__ModuleLoader__.load({
       renderAllOfType('policy')
       // 工单卡底部要显示「谁判断 / 谁执行」；刚拿到或丢掉了策略结果都得跟着刷一次。
       renderAllOfType('board')
+      // 设置页的「派活默认」三行读的是同一份 /policy 快照（渠道与模型的唯一真源），
+      // 拿到或丢掉结果都得让那一页跟着变，否则它停在「正在读渠道清单…」。
+      renderSettings()
     }
 
     function modelText(model) {
@@ -1316,6 +1415,101 @@ window.__ModuleLoader__.load({
       if (value === 'inherited') return '继承宿主（具体模型不可得）'
       if (value === 'lightest') return '最轻量档'
       return value || '未知'
+    }
+
+    // ── 派活默认：渠道 / 模型 / 思考档位 ────────────────────────────────
+    //
+    // 数据源是 /policy 已经拉回来的 available.providers —— 不新增请求，也不硬编码渠道。
+    // 选中值写到宿主侧 settings.json（不是 localStorage）：真正要它的是 launcher 建子会话
+    // 那一刻，那时代码在宿主进程里。这三个值只是界面上的选择，点「存下来」才写盘。
+
+    /** 真渠道清单。拿不到就返回空数组，调用方按空数组如实画「没有可用渠道」。 */
+    function availableProviders() {
+      const data = policyState.phase === 'ready' ? policyState.data : null
+      const available = data && isPlainObject(data.available) ? data.available : null
+      const providers = available && Array.isArray(available.providers) ? available.providers : []
+      return providers.filter((provider) => isPlainObject(provider) && textOf(provider.id))
+    }
+
+    /** 草稿与已存的那一份逐字段比，才知道「改过没存」。 */
+    function picksEqual(a, b) {
+      return a.provider === b.provider && a.model === b.model && a.reasoningEffort === b.reasoningEffort
+    }
+
+    /** 一句话说清这份选择：跟随宿主 / 渠道 · 未指定模型 / 渠道 / 模型 · 默认档 / 渠道 / 模型 / 档位。 */
+    function pickSummary(pick) {
+      if (pick.provider === '') return '跟随宿主'
+      const chosen = availableProviders().find((provider) => provider.id === pick.provider)
+      const models = chosen && Array.isArray(chosen.models) ? chosen.models : []
+      if (pick.model === '') return pick.provider + ' · 未指定模型'
+      const model = models.find((candidate) => candidate.id === pick.model)
+      const modelName = model && textOf(model.name) ? textOf(model.name) : pick.model
+      if (pick.reasoningEffort === '') return pick.provider + ' / ' + modelName + ' · 默认档'
+      const efforts = model && Array.isArray(model.efforts) ? model.efforts : []
+      const effort = efforts.find((candidate) => candidate.id === pick.reasoningEffort)
+      return pick.provider + ' / ' + modelName + ' / ' +
+        (effort && textOf(effort.name) ? textOf(effort.name) : pick.reasoningEffort)
+    }
+
+    async function refreshSettings() {
+      if (isLoading(settingsState)) return
+      markLoading(settingsState)
+      renderSettings()
+      try {
+        const data = await callBridge('settings', {})
+        const stored = data && isPlainObject(data.settings) && isPlainObject(data.settings.defaultModel)
+          ? data.settings.defaultModel
+          : { provider: '', model: '', reasoningEffort: '' }
+        settingsPick = {
+          provider: textOf(stored.provider),
+          model: textOf(stored.model),
+          reasoningEffort: textOf(stored.reasoningEffort),
+        }
+        savedPick = {
+          provider: settingsPick.provider,
+          model: settingsPick.model,
+          reasoningEffort: settingsPick.reasoningEffort,
+        }
+        settingsState.data = data
+        settingsState.error = ''
+        settingsState.phase = 'ready'
+      } catch (error) {
+        // 读不到就如实画错误行，不假装「跟随宿主」—— 那会让用户以为存的就是空的。
+        settingsState.data = null
+        settingsState.error = messageOf(error)
+        settingsState.phase = 'error'
+      }
+      renderSettings()
+    }
+
+    async function saveSettingsPick() {
+      // 先留一份快照再发：请求回来的路上用户还可能改下拉，savedPick 该记的是「发出去的那份」。
+      const sent = {
+        provider: settingsPick.provider,
+        model: settingsPick.model,
+        reasoningEffort: settingsPick.reasoningEffort,
+      }
+      try {
+        const data = await callBridge('settings', { defaultModel: sent })
+        // 只有端明确回 saved:true 才算成功。写盘失败必须说出来：
+        // 用户以为选好了、下次派活才发现，是最糟的失败方式。
+        if (data && data.saved === true) {
+          savedPick = sent
+          settingsState.data = data
+          settingsState.error = ''
+          settingsState.phase = 'ready'
+          saveNotice = { ok: true, text: '已存下 Butler 默认模型：' + pickSummary(savedPick) }
+        } else {
+          saveNotice = {
+            ok: false,
+            text: '没存下来：' + (data && textOf(data.message) ? textOf(data.message) : '端没说原因'),
+          }
+        }
+      } catch (error) {
+        saveNotice = { ok: false, text: '没存下来：' + messageOf(error) }
+      }
+      announce(saveNotice.text)
+      renderSettings()
     }
 
     // ── 卡三：审计流 ─────────────────────────────────────────────────────
@@ -1433,7 +1627,7 @@ window.__ModuleLoader__.load({
     // 用一个模块级变量会互相覆盖。key → { style, el, paint }
     const clockViews = new Map()
 
-    // ── 时钟四款 ─────────────────────────────────────────────────────────
+    // ── 时钟三款 + 便签 ──────────────────────────────────────────────────
     //
     // 形状与材质照苹果小组件（本机 chronod / Assets.car 取证）：
     // 盘面是**真超椭圆** |x/a|^n + |y/b|^n = 1（n=2.7），不是 border-radius；
@@ -1443,14 +1637,11 @@ window.__ModuleLoader__.load({
     // 宿主切明暗时变量自己变，这里不写任何明暗分支。
 
     const SVG_NS = 'http://www.w3.org/2000/svg'
-    const SQUIRCLE_N = 2.7
-    const SQUIRCLE_STEPS = 10
-    // 苹果实测：组件圆角 20pt / 内容区 164pt ≈ 12.2%；盘面按这个比例取半径。
-    // 单一坐标系：viewBox 100×100，盘面直径 = 短边的 88%，圆角半径 12.2（≈20pt/164pt）。
+    // 单一坐标系：viewBox 100×100，盘面是 <circle r=50> 抵满外接方框，由 CSS 的
+    // --dbw-dial 决定它在卡里多宽 —— 指针款跟苹果世界时钟一样是**圆盘**，不是 squircle。
     const DIAL_SIZE = 100
-    const DIAL_RADIUS = 12.2
+    const DIAL_RADIUS = DIAL_SIZE / 2
     const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
-    let clockSeq = 0
 
     function svgEl(tag, className) {
       const el = document.createElementNS(SVG_NS, tag)
@@ -1458,48 +1649,7 @@ window.__ModuleLoader__.load({
       return el
     }
 
-    // 超椭圆逐点采样：四个角各 steps 段 + 四条边的切点，共约 45 个点，
-    // 拼成一条 path —— `clip-path:path()` 与 SVG <path> 共用同一套坐标，
-    // 所以盘面、内缩 1px 的高光描边是同一条曲线，不会出现「描边比盘面圆一点」。
-    function squirclePath(w, h, r, n, steps) {
-      const power = 2 / n
-      const points = []
-      const push = (x, y) => {
-        const px = Math.round(x * 100) / 100
-        const py = Math.round(y * 100) / 100
-        const last = points[points.length - 1]
-        if (last && last[0] === px && last[1] === py) return
-        points.push([px, py])
-      }
-      const corner = (cx, cy, sx, sy, from, to) => {
-        for (let step = 0; step <= steps; step += 1) {
-          const angle = from + ((to - from) * step) / steps
-          const cos = Math.cos(angle)
-          const sin = Math.sin(angle)
-          push(
-            cx + sx * r * Math.sign(cos) * Math.pow(Math.abs(cos), power),
-            cy + sy * r * Math.sign(sin) * Math.pow(Math.abs(sin), power)
-          )
-        }
-      }
-      const quarter = Math.PI / 2
-      const radius = Math.min(r, Math.min(w, h) / 2)
-      push(radius, 0)
-      corner(w - radius, radius, 1, -1, quarter, 0)
-      push(w, h - radius)
-      corner(w - radius, h - radius, 1, 1, 0, quarter)
-      push(radius, h)
-      corner(radius, h - radius, -1, 1, quarter, 0)
-      push(0, radius)
-      corner(radius, radius, -1, -1, 0, quarter)
-      let d = 'M' + points[0][0] + ' ' + points[0][1]
-      for (let index = 1; index < points.length; index += 1) {
-        d += 'L' + points[index][0] + ' ' + points[index][1]
-      }
-      return d + 'Z'
-    }
-
-    // ── 指针款：超椭圆盘面 + 60 根刻度 + 三根针 + 轴心 + 日期 ──────────────
+    // ── 指针款：圆盘 + 60 根刻度 + 三根针 + 轴心 + 日期 ────────────────────
     // 刻度环照苹果 face-grey-circle：12 个整点位放长刻度（更长更亮），
     // 其余 48 个位置放分钟短线 —— 合计 60 个位置，不是 12 个。
     function analogFace() {
@@ -1509,64 +1659,30 @@ window.__ModuleLoader__.load({
       svg.setAttribute('viewBox', '0 0 ' + DIAL_SIZE + ' ' + DIAL_SIZE)
       svg.setAttribute('aria-hidden', 'true')
 
-      const dialPath = squirclePath(DIAL_SIZE, DIAL_SIZE, DIAL_RADIUS, SQUIRCLE_N, SQUIRCLE_STEPS)
-      const dial = svgEl('path', 'dbw-dial')
-      dial.setAttribute('d', dialPath)
+      // 盘面是一块平色 + 一条 1px 边线：不做表面渐变、不做高光边，指针款只讲平面语义。
+      // 圆是苹果世界时钟的形，盘面直接抵满 viewBox；那圈边线再内缩半个 stroke，
+      // 线心压在 49.5 上 —— non-scaling-stroke 保证卡片缩放时它永远是 1px。
+      const dial = svgEl('circle', 'dbw-dial')
+      dial.setAttribute('cx', String(DIAL_SIZE / 2))
+      dial.setAttribute('cy', String(DIAL_SIZE / 2))
+      dial.setAttribute('r', String(DIAL_RADIUS))
       svg.appendChild(dial)
 
-      // 渐变 id 必须每张卡唯一：同页两张指针卡共用一个 id 会互相改色。
-      clockSeq += 1
-      const shadeId = 'dbw-shade-' + clockSeq
-      const rimId = 'dbw-rim-' + clockSeq
-      const defs = svgEl('defs')
-      // 表面渐变：极短的一档，顶部比底亮一点（照原型的 178° 表面色）。
-      const shadeGrad = svgEl('linearGradient')
-      shadeGrad.setAttribute('id', shadeId)
-      shadeGrad.setAttribute('x1', '0')
-      shadeGrad.setAttribute('y1', '0')
-      shadeGrad.setAttribute('x2', '0')
-      shadeGrad.setAttribute('y2', '1')
-      for (const band of [[0, '.085'], [0.42, '.02'], [1, '0']]) {
-        const stop = svgEl('stop')
-        stop.setAttribute('offset', String(band[0]))
-        stop.setAttribute('style', 'stop-color:var(--dsh-text);stop-opacity:' + band[1])
-        shadeGrad.appendChild(stop)
-      }
-      defs.appendChild(shadeGrad)
-      // 1px 高光描边的竖直渐变：顶亮 / 腰中性 / 底暗（苹果实测的高光边方向）。
-      const rimGrad = svgEl('linearGradient')
-      rimGrad.setAttribute('id', rimId)
-      rimGrad.setAttribute('x1', '0')
-      rimGrad.setAttribute('y1', '0')
-      rimGrad.setAttribute('x2', '0')
-      rimGrad.setAttribute('y2', '1')
-      for (const band of [[0, '.34'], [0.52, '.11'], [1, '.045']]) {
-        const stop = svgEl('stop')
-        stop.setAttribute('offset', String(band[0]))
-        stop.setAttribute('style', 'stop-color:var(--dsh-text);stop-opacity:' + band[1])
-        rimGrad.appendChild(stop)
-      }
-      defs.appendChild(rimGrad)
-      svg.appendChild(defs)
-      const shade = svgEl('path', 'dbw-shade')
-      shade.setAttribute('d', dialPath)
-      shade.setAttribute('fill', 'url(#' + shadeId + ')')
-      svg.appendChild(shade)
-
-      // 1px 高光描边：同一条曲线内缩 1 个单位，再 translate(.5 .5) 让线心落在像素上；
-      // non-scaling-stroke 保证卡片缩放时它永远是 1px。
-      const rim = svgEl('path', 'dbw-rim')
-      rim.setAttribute('d', squirclePath(DIAL_SIZE - 1, DIAL_SIZE - 1, Math.max(DIAL_RADIUS - 0.5, 1), SQUIRCLE_N, SQUIRCLE_STEPS))
-      rim.setAttribute('transform', 'translate(.5 .5)')
-      rim.setAttribute('stroke', 'url(#' + rimId + ')')
+      const rim = svgEl('circle', 'dbw-rim')
+      rim.setAttribute('cx', String(DIAL_SIZE / 2))
+      rim.setAttribute('cy', String(DIAL_SIZE / 2))
+      rim.setAttribute('r', '49.5')
       svg.appendChild(rim)
 
       const center = DIAL_SIZE / 2
       for (let tick = 0; tick < 60; tick += 1) {
         const major = tick % 5 === 0
         const angle = (tick * 6 * Math.PI) / 180
-        const outer = major ? 47.2 : 47.9
-        const inner = major ? 43.8 : 46.4
+        // 两档刻度的内外端取自 Japlos AlarmClock.usdz 的实测几何（盘半径 0.925 → 50，
+        // scale 54.054）：major 是「半径 0.84 处长 0.105」的短棒，minor 是「0.86 处长 0.041」，
+        // 所以 major 反而更靠内、更长 —— 别按「长刻度贴边」的直觉反转这两个数。
+        const outer = major ? 48.24 : 47.59
+        const inner = major ? 42.57 : 45.38
         const line = svgEl('line', major ? 'dbw-tick-major' : 'dbw-tick-minor')
         line.setAttribute('x1', String(Math.round((center + inner * Math.sin(angle)) * 100) / 100))
         line.setAttribute('y1', String(Math.round((center - inner * Math.cos(angle)) * 100) / 100))
@@ -1575,30 +1691,42 @@ window.__ModuleLoader__.load({
         svg.appendChild(line)
       }
 
-      // 三根针：时针短粗（2.6）、分针细（1.55）、秒针最细且走 systemOrange。
-      // 长度与粗细按原型比例（100 坐标系 ×2），角度每秒重算。
+      // 三根针：时针最短最粗、分针居中、秒针最细最长且走强调色。
+      // 长度取自 usdz（盘半径 0.925 → 50，scale 54.054）；粗细在 CSS 的
+      // .dbw-hand-hour / -min / -sec 上（3.51 / 2.32 / 0.97），不写行内 style。
+      // 三根针的「尾部」长度在 usdz 里完全一样，都是 0.1 → 5.41：这根针尾落在轴心
+      // 另一侧的那一小截是对齐过的，早先给的 4.5 / 3 / 7.5 是目测反推的错值。
+      // 每根针是一个 g（角度写在 g 上，线尾和尾巴点一起转）：针尾那一小段圆尾
+      // 是「指针」和「一条直棍」的分界，秒针尤其看得出来。
       const handLine = (className, back, tip) => {
-        const line = svgEl('line', className)
+        const group = svgEl('g', className)
+        const line = svgEl('line', 'dbw-hand-body')
         line.setAttribute('x1', String(center))
         line.setAttribute('y1', String(center + back))
         line.setAttribute('x2', String(center))
         line.setAttribute('y2', String(center - tip))
-        svg.appendChild(line)
-        return line
+        group.appendChild(line)
+        const tail = svgEl('circle', 'dbw-hand-tail')
+        tail.setAttribute('cx', String(center))
+        tail.setAttribute('cy', String(center + back))
+        tail.setAttribute('r', '1.1')
+        group.appendChild(tail)
+        svg.appendChild(group)
+        return group
       }
-      const hourHand = handLine('dbw-hand-hour', 4.5, 23)
-      const minHand = handLine('dbw-hand-min', 3, 34.5)
-      const secHand = handLine('dbw-hand-sec', 7.5, 38.5)
+      const hourHand = handLine('dbw-hand-hour', 5.41, 24.86)
+      const minHand = handLine('dbw-hand-min', 5.41, 35.14)
+      const secHand = handLine('dbw-hand-sec', 5.41, 39.46)
 
       const hubRing = svgEl('circle', 'dbw-hub-ring')
       hubRing.setAttribute('cx', String(center))
       hubRing.setAttribute('cy', String(center))
-      hubRing.setAttribute('r', '3.1')
+      hubRing.setAttribute('r', '3.46')
       svg.appendChild(hubRing)
       const hub = svgEl('circle', 'dbw-hub')
       hub.setAttribute('cx', String(center))
       hub.setAttribute('cy', String(center))
-      hub.setAttribute('r', '1.55')
+      hub.setAttribute('r', '1.73')
       svg.appendChild(hub)
 
       const dateBox = node('div', 'dbw-date')
@@ -1820,7 +1948,7 @@ window.__ModuleLoader__.load({
       return { el: face, paint }
     }
 
-    // ── 便签模式：textarea 铺满、透明底、聚焦 1px 内描边、右下字数 ─────────
+    // ── 便签卡：textarea 铺满、透明底、聚焦 1px 内描边、右下字数 ───────────
     // 聚焦描边不用 outline（会溢出圆角）也不用外投影（全局禁用），
     // 而是让外层恒有 1px 透明边框、聚焦时只换颜色 —— 不跳版。
     function noteFace() {
@@ -1851,7 +1979,6 @@ window.__ModuleLoader__.load({
     }
 
     function buildClockFace(style) {
-      if (style === 'notes') return noteFace()
       if (style === 'analog') return analogFace()
       if (style === 'electronic') return electronicFace()
       return digitalFace()
@@ -1878,7 +2005,7 @@ window.__ModuleLoader__.load({
       view.paint(stamp)
     }
 
-    // 数字 / 电子 / 便签：只在秒变时更新（内部再按 key 去重，连秒变都省一半）。
+    // 数字 / 电子：只在秒变时更新（内部再按 key 去重，连秒变都省一半）。
     function updateClockTexts(now) {
       for (const spec of visibleSpecs()) {
         if (typeOfSpec(spec) !== 'clock' || clockChoice(spec) === 'analog') continue
@@ -1897,14 +2024,14 @@ window.__ModuleLoader__.load({
     }
 
 
-    // ── 便签（独立组件，与时钟卡的便签模式共用同一份本地存储）────────────────
-    // 便签卡与时钟卡的便签模式是同一份东西（同样的 textarea、同样的 300ms 落盘、
-    // 同样的字数），所以只留一个 noteFace()，这里只负责挂到卡身里。
+    // ── 便签卡 ───────────────────────────────────────────────────────────
+    // 所有便签卡共用一份本地存储（同样的 textarea、同样的 300ms 落盘、同样的字数），
+    // noteFace() 只建一次面，这里只负责挂到卡身里。
     function renderNotesBody(spec) {
       const body = bodies.get(bodyKeyOf(spec, 'notes'))
       if (!body) return
-      if (body.dataset.mode === 'notes') return
-      body.dataset.mode = 'notes'
+      if (body.dataset.notes === '1') return
+      body.dataset.notes = '1'
       body.textContent = ''
       body.appendChild(noteFace().el)
     }
@@ -2004,6 +2131,7 @@ window.__ModuleLoader__.load({
     function renderLampStrip() {
       if (!strip) return
       strip.textContent = ''
+      delete strip.dataset.resting
       const mode = voice.active ? 'voice' : 'task'
       strip.dataset.mode = mode
       const holder = node('div', 'dbutler-lamp')
@@ -2028,10 +2156,31 @@ window.__ModuleLoader__.load({
         strip.appendChild(mutedLine(errorText(rateState)))
         return
       }
-      if (rateState.phase !== 'ready') return
+      // 还没有速率数据（首帧 / 正在拉）也画静息态：否则细条会先空一下再冒出来。
+      const drawResting = (caption) => {
+        strip.dataset.resting = 'true'
+        for (let index = 0; index < LAMP_MAX_COLUMNS; index += 1) {
+          const column = node('div', 'dbutler-lamp-col')
+          const bar = node('div', 'dbutler-lamp-bar')
+          bar.style.height = '3px'
+          column.appendChild(bar)
+          holder.appendChild(column)
+        }
+        strip.appendChild(holder)
+        strip.appendChild(mutedLine(caption))
+      }
+      if (rateState.phase !== 'ready') {
+        drawResting('正在看有没有任务在跑…')
+        return
+      }
       const runs = rateState.data && Array.isArray(rateState.data.runs) ? rateState.data.runs : []
-      // 没有任务跑的时候整条细条不显示：空着的灯柱只会让人以为坏了。
-      if (runs.length === 0) return
+      // 没有任务跑的时候不再把整条细条藏掉：藏掉等于这条不存在，用户既不知道它是什么，
+      // 也不知道它在等任务（早先只在有任务时才画，默认关着的情况下等于永远看不见）。
+      // 改成静息态：24 根 3px 空柱 + 一句 muted 说明；位置、列宽都与有任务时一致。
+      if (runs.length === 0) {
+        drawResting('现在没有在跑的任务')
+        return
+      }
       const columns = runs.slice(0, LAMP_MAX_COLUMNS)
       let peak = 0
       for (const run of columns) {
@@ -2143,7 +2292,6 @@ window.__ModuleLoader__.load({
       voicePaintedStep = step
       voicePaintedActive = voice.active
       renderLampStrip()
-      if (activeChanged) renderToolRow()
     }
 
     function stopVoice() {
@@ -2164,7 +2312,6 @@ window.__ModuleLoader__.load({
       voice.level = 0
       voice.active = false
       renderLampStrip()
-      renderToolRow()
     }
 
     // 观察模式：每帧去看官方插件在不在、在什么阶段、波形多高。
@@ -2274,53 +2421,330 @@ window.__ModuleLoader__.load({
       voicePaintedActive = null
       announce('灯柱跟随官方语音输入（在输入框旁按下麦克风键开始说话）')
       renderLampStrip()
-      renderToolRow()
       pumpVoiceObserved()
     }
 
-    // ── 快捷操作：一排小按钮，不是看板 ──────────────────────────────────
+    // ── 语音朗读 ─────────────────────────────────────────────────────────
     //
-    // 用户要的是「按一下就能做」，不是「打开一个卡片看有哪些能做」。所以这四个动作
-    // 直接贴在「＋ 小组件」左边，永远可见、不用先加组件。「占满窗口」那颗删了 ——
-    // 侧边栏现在是常驻隐藏，没有窗口可占。
-    function renderToolRow() {
-      if (!tools) return
-      tools.textContent = ''
-      const add = (label, hint, run) => {
-        const button = node('button', 'dbutler-tool', label)
-        button.type = 'button'
-        button.title = hint
-        button.addEventListener('click', run)
-        tools.appendChild(button)
-      }
+    // 三件事分开：合成（宿主进程里问小米 MiMo，浏览器这侧一次 POST 拿一段 MP3）、
+    // 播放（自己排队，一句一段）、兜底（云端不通就用系统语音，绝不留「点了没声」）。
+    // 密钥永远不进城：设置页只把用户输入的那一串发上去，回包只给 hasApiKey 布尔。
 
-      add('刷新', '工单、审计、仪表盘各拉一次最新快照', () => {
-        refreshBoard()
-        refreshAudit()
-        refreshDashboard()
-        refreshRate()
+    /** 能力快照：开关、有没有配密钥、有哪些音色。拿不到只记错误，不弹窗、不挡别的事。 */
+    async function refreshSpeech() {
+      if (isLoading(speechState)) return
+      markLoading(speechState)
+      renderSettings()
+      try {
+        const data = await callBridge('speech-capabilities', {})
+        speechState.data = data
+        speechState.error = ''
+        speechState.phase = 'ready'
+        applySpeechSnapshot(data)
+      } catch (error) {
+        speechState.data = null
+        speechState.error = messageOf(error)
+        speechState.phase = 'error'
+      }
+      renderSettings()
+    }
+
+    /** 把端回的 speech 段并进本地镜像。端没给的字段一律不动（它是唯一真源）。 */
+    function applySpeechSnapshot(data) {
+      const source = isPlainObject(data) && isPlainObject(data.speech) ? data.speech : data
+      if (!isPlainObject(source)) return
+      if (typeof source.enabled === 'boolean') speechSettings.enabled = source.enabled
+      if (typeof source.autoPlay === 'boolean') speechSettings.autoPlay = source.autoPlay
+      if (typeof source.rate === 'number' && isFinite(source.rate)) speechSettings.rate = source.rate
+      if (typeof source.volume === 'number' && isFinite(source.volume)) speechSettings.volume = source.volume
+      if (typeof source.voice === 'string') speechSettings.voice = source.voice
+      if (typeof source.instruction === 'string') speechSettings.instruction = source.instruction
+      if (speechSettings.autoPlay) startAutoRead()
+      else stopAutoRead()
+    }
+
+    /** 音色清单：端给了就用端的（真源），没给就用本地那份兜底 8 条。 */
+    function speechVoices() {
+      const data = speechState.data
+      const list = data && Array.isArray(data.voices) ? data.voices : []
+      const clean = list
+        .filter((item) => isPlainObject(item) && textOf(item.value))
+        .map((item) => ({
+          value: textOf(item.value),
+          label: textOf(item.label) || textOf(item.value),
+          summary: textOf(item.summary),
+        }))
+      return clean.length > 0 ? clean : SPEECH_VOICES
+    }
+
+    function speechConfigured() {
+      const data = speechState.data
+      if (!isPlainObject(data)) return false
+      return data.configured === true
+    }
+
+    function speechHasKey() {
+      const data = speechState.data
+      return isPlainObject(data) && data.hasApiKey === true
+    }
+
+    /** 念之前先洗一遍：代码块读出来是一串符号噪音，去掉；整段空白也不念。 */
+    function cleanSpeechText(text) {
+      const raw = typeof text === 'string' ? text : String(text === undefined || text === null ? '' : text)
+      return raw.replace(/\u0060{3}[\s\S]*?\u0060{3}/g, ' ').replace(/\s+/g, ' ').trim()
+    }
+
+    /**
+     * 把一段字念出来。
+     *
+     * 合成走自己的 fetch，不走 callBridge：桥那 8 秒是为只读快照定的，一段长文合成
+     * 常常要十几秒，用桥等于每次都判超时。这里自己带 45 秒上限。
+     */
+    async function sayText(text, options) {
+      if (speechSettings.enabled !== true) return
+      const spoken = cleanSpeechText(text)
+      if (!spoken) return
+      const body = { text: spoken }
+      const voice = textOf(options && options.voice) || speechSettings.voice
+      if (voice) body.voice = voice
+      const instruction = textOf(options && options.instruction) || speechSettings.instruction
+      if (instruction) body.instruction = instruction
+      // 没配密钥的机器上，问一次端点只会白等一个 409：直接走系统语音。
+      if (!speechConfigured()) {
+        speakLocal(spoken)
+        return
+      }
+      let res = null
+      try {
+        res = await fetch(new URL('api/dsh-butler/speech', document.baseURI).toString(), {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(SPEECH_TIMEOUT_MS),
+        })
+      } catch (error) {
+        // 超时与断网都走这条：云端没出声，也不能让界面哑掉。
+        announce('语音合成没响应，先用系统语音')
+        speakLocal(spoken)
+        return
+      }
+      if (!res.ok) {
+        let code = ''
+        let message = ''
+        try {
+          const payload = await res.json()
+          code = textOf(payload && payload.code)
+          message = textOf(payload && payload.message)
+        } catch (error) {
+          code = ''
+          message = ''
+        }
+        announce('没念出来：' + (message || code || 'HTTP ' + res.status) + '，先用系统语音')
+        speakLocal(spoken)
+        return
+      }
+      let blob = null
+      try {
+        blob = await res.blob()
+      } catch (error) {
+        announce('语音回包读不出来，先用系统语音')
+        speakLocal(spoken)
+        return
+      }
+      enqueueSpeech(blob)
+    }
+
+    /** 一句一段排队；超过上限先丢最旧的 —— 用户要听的是刚说的那句，不是十分钟前那句。 */
+    function enqueueSpeech(blob) {
+      if (!blob || typeof blob.size !== 'number' || blob.size === 0) return
+      speechQueue.push(blob)
+      while (speechQueue.length > SPEECH_MAX_QUEUE) speechQueue.shift()
+      if (!speechPlaying) playNextSpeech()
+    }
+
+    function speechObjectUrlSupported() {
+      return typeof URL !== 'undefined' && URL && typeof URL.createObjectURL === 'function'
+    }
+
+    /** 交出去的地址必须回来：创建只有一处，释放也只有这一处（两条出口都走它）。 */
+    function releaseSpeechUrl(url) {
+      if (!url) return
+      URL.revokeObjectURL(url)
+    }
+
+    /** 播下一段。每一条出口（播完 / 出错 / 起不来）都要先释放 URL 再往下走。 */
+    function playNextSpeech() {
+      if (speechPlaying) return
+      const blob = speechQueue.shift()
+      if (!blob) return
+      if (!speechObjectUrlSupported() || typeof Audio !== 'function') return
+      const url = URL.createObjectURL(blob)
+      const audio = new Audio(url)
+      speechAudio = audio
+      speechPlaying = true
+      audio.playbackRate = speechSettings.rate
+      audio.volume = speechSettings.volume
+      const done = () => {
+        releaseSpeechUrl(url)
+        if (speechAudio === audio) speechAudio = null
+        speechPlaying = false
+        playNextSpeech()
+      }
+      audio.onended = done
+      audio.onerror = done
+      const started = audio.play()
+      if (started && typeof started.catch === 'function') {
+        started.catch(() => { done() })
+      }
+    }
+
+    /** 停：清队列、停当前、放 URL，系统语音也一起掐掉。 */
+    function stopSpeech() {
+      speechQueue = []
+      if (speechAudio) {
+        const audio = speechAudio
+        speechAudio = null
+        try {
+          audio.pause()
+        } catch (error) {
+          // 已经停了就算了。
+        }
+        // 播完那条路径也会释放；掐断时自己这一份必须当场放掉，不等下一段。
+        releaseSpeechUrl(audio.src)
+      }
+      speechPlaying = false
+      if (typeof window !== 'undefined' && window && window.speechSynthesis &&
+        typeof window.speechSynthesis.cancel === 'function') {
+        window.speechSynthesis.cancel()
+      }
+    }
+
+    /**
+     * 兜底：系统语音。没有合成服务、或者云端这次没回来，就用它把这段念完 ——
+     * 同一句话两秒内不重复念，否则一次重渲染就能把同一段播成一串回声。
+     */
+    function speakLocal(text) {
+      const said = cleanSpeechText(text)
+      if (!said) return
+      const now = Date.now()
+      if (said === speechLocalText && now - speechLocalAt < 2000) return
+      speechLocalText = said
+      speechLocalAt = now
+      const synth = typeof window !== 'undefined' && window ? window.speechSynthesis : null
+      const Utterance = typeof window !== 'undefined' && window ? window.SpeechSynthesisUtterance : null
+      if (!synth || typeof synth.speak !== 'function' || typeof Utterance !== 'function') {
+        announce('这台机器没有可用的系统语音')
+        return
+      }
+      const utterance = new Utterance(said)
+      utterance.lang = 'zh-CN'
+      utterance.rate = speechSettings.rate
+      utterance.volume = speechSettings.volume
+      synth.speak(utterance)
+    }
+
+    /** 自动朗读：盯 [data-chat-running]，它消失的那一刻就是「这一轮助手说完了」。 */
+    function startAutoRead() {
+      if (autoReadObserver) return
+      if (typeof MutationObserver !== 'function' || !document.body) return
+      autoReadObserver = new MutationObserver(() => {
+        if (speechSettings.autoPlay !== true) return
+        if (speechReadScheduled) return
+        speechReadScheduled = true
+        queueMicrotask(() => {
+          speechReadScheduled = false
+          maybeReadLatest()
+        })
       })
-      // 观察模式下 `active` 的含义已经不是「我在录音」，而是「我正跟着官方的录音」，
-      // 所以文案按「跟随中」说；它还没接过手时退回「麦克风」，用户一看就知道没在跟。
-      add(voice.observer && voice.active ? '跟随中' : '麦克风', '灯柱跟随官方语音输入的拾音电平', () => { startVoice() })
-      add('重置布局', '把常驻卡与所有小组件的位置尺寸恢复出厂值', () => { resetLayout() })
-      add('清空便签', '只清本机存的那段文字，不动任何工单', () => {
-        saveNotes('')
-        // 便签可能同时出现在「便签组件」和「时钟卡的便签款」上，两处都要重画 ——
-        // 无参调 renderNotesBody() 只会落回 key 'notes'，那张卡被关着时等于什么也没刷。
-        renderAllOfType('notes')
-        renderAllOfType('clock')
-        announce('便签已清空')
+      autoReadObserver.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['data-chat-running'],
       })
+    }
+
+    function stopAutoRead() {
+      if (autoReadObserver) {
+        autoReadObserver.disconnect()
+        autoReadObserver = null
+      }
+      speechReadScheduled = false
+      speechArmed = false
+    }
+
+    /** 宿主还在跑就只是武装；刚刚跑完（武装过又松开）才念最后一条助手消息。 */
+    function maybeReadLatest() {
+      if (speechSettings.autoPlay !== true) return
+      if (document.querySelector('[data-chat-running]')) {
+        speechArmed = true
+        return
+      }
+      if (!speechArmed) return
+      speechArmed = false
+      const nodes = document.querySelectorAll('[data-chat-flow-kind="assistant"]')
+      const last = nodes.length > 0 ? nodes[nodes.length - 1] : null
+      if (!last) return
+      const text = cleanSpeechText(last.innerText)
+      if (!text || text === speechLastText) return
+      speechLastText = text
+      sayText(text)
+    }
+
+    /**
+     * 写语音设置：只把改动的字段发上去（宿主那边深合并）。
+     *
+     * 只有端明确回 saved === true 才算存下 —— 界面先跳、盘没写上是用户最难受的一种失败：
+     * 他以为配好了，下次重启发现又回到默认。
+     */
+    async function saveSpeech(patch) {
+      try {
+        const data = await callBridge('settings', { speech: patch })
+        if (!isPlainObject(data) || data.saved !== true) {
+          speechNotice = {
+            ok: false,
+            text: '没存下来：' + (data && textOf(data.message) ? textOf(data.message) : '端没说原因'),
+          }
+          announce(speechNotice.text)
+          renderSettings()
+          return speechNotice
+        }
+        const stored = isPlainObject(data.settings) && isPlainObject(data.settings.speech)
+          ? data.settings.speech
+          : (isPlainObject(data.speech) ? data.speech : null)
+        if (stored) {
+          applySpeechSnapshot(stored)
+          // 能力快照（有没有密钥、能不能合成）也跟着这一份走，省一次刷新。
+          const merged = Object.assign({}, isPlainObject(speechState.data) ? speechState.data : {})
+          if (typeof stored.hasApiKey === 'boolean') merged.hasApiKey = stored.hasApiKey
+          if (typeof stored.enabled === 'boolean') merged.enabled = stored.enabled
+          if (typeof stored.configured === 'boolean') merged.configured = stored.configured
+          speechState.data = merged
+          speechState.phase = 'ready'
+        }
+        speechNotice = { ok: true, text: '语音设置已存下' }
+      } catch (error) {
+        speechNotice = { ok: false, text: '没存下来：' + messageOf(error) }
+      }
+      announce(speechNotice.text)
+      renderSettings()
+      return speechNotice
     }
 
     // ── SSE：事件只做失效通知，数据一律回 POST 拉 ─────────────────────────
 
+    // 角标不再是卡头里那行字，而是卡右上角一个 8px 圆点：通道断的时候亮起来。
+    // 一次改全部（同一时刻可能开着两张看板卡），按 dataset 走，不读也不写文本。
     function updateEventBadge() {
-      const badge = document.querySelector('#' + ROOT_ID + ' [data-event-badge]')
-      if (!badge) return
-      if (eventState.phase === 'down') badge.textContent = '事件通道断开，改用手动刷新'
-      else badge.textContent = ''
+      if (!root) return
+      const down = eventState.phase === 'down'
+      const badges = root.querySelectorAll('[data-event-badge]')
+      for (const badge of badges) {
+        if (down) badge.dataset.down = 'true'
+        else badge.removeAttribute('data-down')
+        badge.title = down ? '事件通道断开' : ''
+      }
     }
 
     function connectEvents() {
@@ -2363,17 +2787,9 @@ window.__ModuleLoader__.load({
 
     // ── 卡片骨架：拖拽 / 缩放 / 布局 ─────────────────────────────────────
 
-    // 卡头里有下拉与按钮：在它们身上按下时不能进拖拽逻辑，否则 mousedown 被
-    // preventDefault 吃掉，下拉根本展不开（实测过：点款式下拉没反应，存档里始终没有 style 键）。
-    function isInteractiveTarget(target) {
-      if (!target || typeof target.closest !== 'function') return false
-      return target.closest('select,button,input,textarea,a,[contenteditable="true"]') !== null
-    }
-
     function attachDrag(card, handle, spec) {
       handle.addEventListener('mousedown', (event) => {
         if (event.button !== 0) return
-        if (isInteractiveTarget(event.target)) return
         event.preventDefault()
         const startX = event.clientX
         const startY = event.clientY
@@ -2422,95 +2838,213 @@ window.__ModuleLoader__.load({
       })
     }
 
+    // ── 右键菜单 ─────────────────────────────────────────────────────────
+    // 卡头拆掉之后，款式/放到/大小/刷新/置顶/移除都在这里。
+    // 菜单是 root 里的单例（绝对定位），不挂在卡里：卡有 overflow:hidden，放进去会被裁掉。
+    let menuEl = null
+
+    function closeMenu() {
+      if (!menuEl) return
+      const el = menuEl
+      menuEl = null
+      document.removeEventListener('mousedown', onMenuOutside, true)
+      window.removeEventListener('resize', closeMenu)
+      window.removeEventListener('scroll', closeMenu, true)
+      if (el.parentNode) el.parentNode.removeChild(el)
+    }
+
+    // 菜单项：label 是给人看的那行字，onPick 是选中之后干什么。
+    // checked 为真时行尾加一个勾（当前生效的款式 / 当前所在的角落 / 出厂尺寸）。
+    function menuItem(label, onPick, options) {
+      const config = options || {}
+      const item = node('button', 'dbutler-menu-item')
+      item.type = 'button'
+      item.setAttribute('role', 'menuitem')
+      item.setAttribute('tabindex', '-1')
+      if (config.checked) item.setAttribute('aria-checked', 'true')
+      if (config.tone) item.dataset.tone = config.tone
+      item.appendChild(node('span', '', label))
+      if (config.checked) item.appendChild(svgIcon('check', 13))
+      item.addEventListener('click', () => {
+        closeMenu()
+        onPick()
+      })
+      return item
+    }
+
+    function menuSeparator() {
+      return node('div', 'dbutler-menu-sep')
+    }
+
+    function menuLabel(text) {
+      return node('div', 'dbutler-menu-label', text)
+    }
+
+    // 卡上按下右键：先关掉旧菜单再按新坐标重开（在别的卡上右键 = 重新定位，不是叠两层）。
+    function openMenu(event, spec) {
+      event.preventDefault()
+      event.stopPropagation()
+      closeMenu()
+      if (!overlay) return
+      const menu = node('div', 'dbutler-menu')
+      menu.setAttribute('role', 'menu')
+
+      const styles = stylesOf(spec)
+      if (styles && styles.length > 0) {
+        menu.appendChild(menuLabel('款式'))
+        const current = clockChoice(spec) || (styles.includes(spec.style) ? spec.style : styles[0])
+        for (const value of styles) {
+          menu.appendChild(menuItem(STYLE_LABELS[value] || value, () => { setWidgetStyle(spec, value) },
+            { checked: value === current }))
+        }
+        menu.appendChild(menuSeparator())
+      }
+
+      menu.appendChild(menuLabel('放到'))
+      for (const anchorKey of ['tl', 'tr', 'bl', 'br']) {
+        menu.appendChild(menuItem(ANCHOR_LABELS[anchorKey], () => { moveWidget(spec, anchorKey) },
+          { checked: spec.anchor === anchorKey }))
+      }
+      menu.appendChild(menuSeparator())
+
+      // 三档都按出厂尺寸算，不按当前尺寸算：否则连点两次「小」会一路缩到下限，
+      // 用户想回到「中」还得自己找。这样三档是三个确定的预设，点几次都一样。
+      menu.appendChild(menuLabel('大小'))
+      const factory = SIZE_OF_TYPE[typeOfSpec(spec)] || { w: spec.w, h: spec.h }
+      const sizes = [
+        ['小', Math.round(factory.w * 0.72), Math.round(factory.h * 0.72)],
+        ['中', factory.w, factory.h],
+        ['大', Math.round(factory.w * 1.45), Math.round(factory.h * 1.45)]
+      ]
+      for (const [label, w, h] of sizes) {
+        menu.appendChild(menuItem(label, () => {
+          spec.w = Math.max(MIN_W, w)
+          spec.h = Math.max(MIN_H, h)
+          const card = cards.get(spec.key)
+          if (card) layoutCard(card, spec)
+          persist()
+        }, { checked: label === '中' && spec.w === factory.w && spec.h === factory.h }))
+      }
+
+      if (sourceOf(spec)) {
+        menu.appendChild(menuSeparator())
+        menu.appendChild(menuItem('刷新', () => { refreshSource(sourceOf(spec)) }))
+      }
+
+      menu.appendChild(menuSeparator())
+      menu.appendChild(menuItem('置顶', () => { raiseWidget(spec) }))
+      menu.appendChild(menuItem('移除', () => { removeWidget(spec.key) }, { tone: 'danger' }))
+
+      overlay.appendChild(menu)
+      menuEl = menu
+
+      // 定位：先落在右键点（换算成 overlay 内坐标）上，右/下越界就翻到反方向。
+      const box = overlay.getBoundingClientRect()
+      const menuBox = menu.getBoundingClientRect()
+      let left = event.clientX - box.left
+      let top = event.clientY - box.top
+      if (left + menuBox.width > box.width) left = Math.max(0, left - menuBox.width)
+      if (top + menuBox.height > box.height) top = Math.max(0, top - menuBox.height)
+      menu.style.left = Math.round(left) + 'px'
+      menu.style.top = Math.round(top) + 'px'
+
+      const items = [...menu.querySelectorAll('.dbutler-menu-item')]
+      if (items.length > 0) items[0].focus()
+      menu.addEventListener('keydown', (menuEvent) => {
+        const list = [...menu.querySelectorAll('.dbutler-menu-item')]
+        if (list.length === 0) return
+        const at = list.indexOf(document.activeElement)
+        if (menuEvent.key === 'ArrowDown') {
+          menuEvent.preventDefault()
+          list[(at + 1) % list.length].focus()
+        } else if (menuEvent.key === 'ArrowUp') {
+          menuEvent.preventDefault()
+          list[(at - 1 + list.length) % list.length].focus()
+        } else if (menuEvent.key === 'Escape') {
+          menuEvent.preventDefault()
+          const card = cards.get(spec.key)
+          closeMenu()
+          if (card) card.focus()
+        }
+      })
+      // 点菜单外面 / 滚动 / 改窗口大小：关掉。捕获段，免得卡片自己的监听先把事件吃掉。
+      document.addEventListener('mousedown', onMenuOutside, true)
+      window.addEventListener('resize', closeMenu)
+      window.addEventListener('scroll', closeMenu, true)
+    }
+
+    function onMenuOutside(event) {
+      if (!menuEl) return
+      if (menuEl.contains(event.target)) return
+      closeMenu()
+    }
+
+    // 换款式：写 spec → 卡上的 dataset → 存档 → 重画这一格。
+    function setWidgetStyle(spec, style) {
+      spec.style = style
+      const card = cards.get(spec.key)
+      if (card) card.dataset.style = style || ''
+      persist()
+      renderBody(spec)
+    }
+
+    // 换角落：ox/oy 是相对那个角的偏移，整体挪角时归零重算，否则卡片会跳出去。
+    function moveWidget(spec, anchor) {
+      if (spec.anchor === anchor) return
+      spec.anchor = anchor
+      spec.ox = 16
+      spec.oy = 16
+      scheduleLayout()
+      persist()
+    }
+
+    // 置顶 = 挪到集合末尾：DOM 顺序与布局顺序都跟着它走。
+    function raiseWidget(spec) {
+      const list = state.widgets.indexOf(spec) !== -1 ? state.widgets
+        : (state.extra.indexOf(spec) !== -1 ? state.extra : null)
+      if (!list) return
+      list.splice(list.indexOf(spec), 1)
+      list.push(spec)
+      persist()
+      render()
+    }
+    // 卡片没有「头」：整块只留 body，时钟与便签因此吃满整张卡。
+    // 原来头里的四件事（款式 / 刷新 / 关闭 / 事件角标）分别去了右键菜单与右上角圆点。
     function buildCard(spec) {
       const type = typeOfSpec(spec)
-      const entry = WIDGET_TYPES[type] || WIDGET_TYPES.board
       const card = node('div', 'dbutler-card')
       card.dataset.key = spec.key
       card.dataset.type = type
-      if (type === 'clock') card.dataset.mode = spec.mode === 'notes' ? 'notes' : 'clock'
+      // 菜单关闭后把焦点还给卡；tabindex=-1 只接受程序聚焦，不占 Tab 序列。
+      card.tabIndex = -1
       if (spec.style) card.dataset.style = spec.style
-
-      const head = node('div', 'dbutler-head')
-      head.appendChild(svgIcon(entry.icon))
-      head.appendChild(node('span', 'dbutler-title', titleOfSpec(spec)))
-      head.appendChild(node('span', 'dbutler-grow'))
-
-      // 款式切换：只有注册表里声明了 styles 的类型才有；其它类型这块完全不出现。
-      const styles = stylesOf(spec)
-      if (styles) {
-        const select = node('select', 'dbutler-select')
-        const choices = type === 'clock'
-          ? [['digital', STYLE_LABELS.digital], ['analog', STYLE_LABELS.analog],
-            ['electronic', STYLE_LABELS.electronic], ['notes', '便签']]
-          : styles.map((value) => [value, STYLE_LABELS[value] || value])
-        const current = type === 'clock' ? clockChoice(spec) : (styles.includes(spec.style) ? spec.style : styles[0])
-        for (const [value, label] of choices) {
-          const option = document.createElement('option')
-          option.value = value
-          option.textContent = label
-          if (current === value) option.selected = true
-          select.appendChild(option)
-        }
-        select.addEventListener('change', () => {
-          if (type === 'clock' && select.value === 'notes') {
-            spec.mode = 'notes'
-          } else {
-            if (type === 'clock') spec.mode = 'clock'
-            spec.style = select.value
-          }
-          card.dataset.mode = spec.mode === 'notes' ? 'notes' : 'clock'
-          card.dataset.style = spec.style || ''
-          persist()
-          renderBody(spec)
-        })
-        head.appendChild(select)
-      }
-
-      // 动作区：鼠标悬停或键盘聚焦时出现。刷新只在有数据源的组件上出现。
-      const actions = node('div', 'dbutler-actions')
-      if (sourceOf(spec)) {
-        // 动作用的类名必须与关闭键分开：两者样式一样，但结构上要能分别定位，
-        // 否则 querySelector('.dbutler-close') 命中的永远是刷新键，× 点不到。
-        const refresh = node('button', 'dbutler-act')
-        refresh.type = 'button'
-        refresh.title = '刷新'
-        refresh.setAttribute('aria-label', '刷新')
-        refresh.appendChild(svgIcon('refresh', 13))
-        refresh.addEventListener('click', () => { refreshSource(sourceOf(spec)) })
-        actions.appendChild(refresh)
-        if (sourceOf(spec) === 'board') {
-          const badge = node('span', 'dbutler-muted')
-          badge.dataset.eventBadge = '1'
-          // 角标重启后要还原「当时就是断的」，否则会短暂显示成健康状态。
-          if (eventState.phase === 'down') badge.textContent = '事件通道断开'
-          head.appendChild(badge)
-        }
-      }
-      const close = node('button', 'dbutler-close')
-      close.type = 'button'
-      close.title = '关掉这个小组件'
-      close.setAttribute('aria-label', '关掉' + titleOfSpec(spec))
-      close.appendChild(svgIcon('close', 13))
-      close.addEventListener('click', () => { removeWidget(spec.key) })
-      actions.appendChild(close)
-      head.appendChild(actions)
 
       const body = node('div', 'dbutler-body')
       body.dataset.body = '1'
-      // 时钟（含它的便签模式）与便签卡要当尺寸容器：里面所有尺寸都是 cqmin/cqw，
+      // 时钟与便签卡要当尺寸容器：里面所有尺寸都是 cqmin/cqw，
       // 没有 container-type 的话卡缩小内容不会跟着缩，会溢出。
       if (type === 'clock') body.dataset.chrome = 'clock'
       else if (type === 'notes') body.dataset.chrome = 'note'
 
+      // 拖动改用顶部 12px 的透明抓取条：body 里的文字可以正常选中，不会一拖就整卡跑。
+      const grip = node('div', 'dbutler-grip')
       const handle = node('div', 'dbutler-resize')
 
-      card.appendChild(head)
       card.appendChild(body)
+      if (sourceOf(spec) === 'board') {
+        // 事件通道断了的提示落在这颗圆点上（updateEventBadge 写 dataset.down）。
+        const badge = node('span', 'dbutler-dot')
+        badge.dataset.eventBadge = '1'
+        if (eventState.phase === 'down') badge.dataset.down = 'true'
+        badge.title = eventState.phase === 'down' ? '事件通道断开' : ''
+        card.appendChild(badge)
+      }
+      card.appendChild(grip)
       card.appendChild(handle)
 
-      attachDrag(card, head, spec)
+      attachDrag(card, grip, spec)
       attachResize(card, handle, spec)
+      card.addEventListener('contextmenu', (event) => { openMenu(event, spec) })
 
       bodies.set(spec.key, body)
       return card
@@ -2580,7 +3114,7 @@ window.__ModuleLoader__.load({
 
     // 卡片与输入区之间留的缝（像素）。
     const AVOID_GAP = 12
-    // 底部底板占的竖向空间（齿轮/快捷键/「＋」都是 bottom:16、高 28）＝ 28 + 12 留白。
+    // 底部底板占的竖向空间（灯柱细条是 bottom:16、高 28）＝ 28 + 12 留白。
     const CHROME_FOOTPRINT = 40
 
     // 纯函数：给定窗口尺寸、输入区矩形、卡片规格，算出卡片左上角坐标。
@@ -2672,11 +3206,11 @@ window.__ModuleLoader__.load({
       return rect
     }
 
-    /** 卡片的可用视口：底部那排底板（齿轮 / 快捷按钮 / ＋ 小组件）的高度先扣掉。 */
+    /** 卡片的可用视口：底部那条常驻灯柱的高度先扣掉。 */
     function layoutViewport() {
-      // 底板是常驻的，会盖住贴底的卡。它的高度由 CHROME_FOOTPRINT 占掉：不是改 placeCard
-      // （它是纯函数、有 22 条断言钉着），而是把可用高度缩小一档再交给它 —— 贴底的卡
-      // 自然上移到那排按钮之上。
+      // 贴底那条灯柱是常驻的，会盖住贴底的卡。它的高度由 CHROME_FOOTPRINT 占掉：不是改
+      // placeCard（它是纯函数、有 22 条断言钉着），而是把可用高度缩小一档再交给它 ——
+      // 贴底的卡自然上移到灯柱之上。
       return { w: overlay.clientWidth, h: Math.max(MIN_H, overlay.clientHeight - CHROME_FOOTPRINT) }
     }
 
@@ -2833,7 +3367,7 @@ window.__ModuleLoader__.load({
       if (state.hidden.indexOf(key) === -1) state.hidden.push(key)
       persist()
       render()
-      announce('已关掉「' + titleOfSpec(spec) + '」，点「＋」可以加回来')
+      announce('已关掉「' + titleOfSpec(spec) + '」，要加回来去设置的「管家界面」里点「＋」')
     }
 
     function nextKey(type) {
@@ -2940,13 +3474,8 @@ window.__ModuleLoader__.load({
     function addBuiltin(type) {
       const entry = WIDGET_TYPES[type]
       if (!entry) return
-      // 同类型已经有一张开着，就不再新建第二张 —— 用户点的是「加这个组件」，
-      // 不是「再来一份一模一样的数据」。界面上已经有的，说了也不再加。
-      const already = visibleSpecs().find((item) => typeOfSpec(item) === type)
-      if (already) {
-        announce('「' + entry.title + '」已经在界面上了')
-        return
-      }
+      // 同类型可以开多张（设置页每行右侧的「＋」）：每张有自己的 key 和自己的落点，
+      // 数据共享同一份快照，不必为第二张再拉一遍。
       // 默认卡被关掉的话，再点「＋」直接把它打开（不新建第二个同类型实例，免得 key 冲突）。
       // 这一步必须在找落点之前：加回一张本来就有关掉前位置的卡，不需要新位置。
       const fallback = state.widgets.find((item) => typeOfSpec(item) === type && state.hidden.indexOf(item.key) !== -1)
@@ -2977,8 +3506,7 @@ window.__ModuleLoader__.load({
         oy: spot.oy,
         w: spot.w,
         h: spot.h,
-        style: entry.styles ? entry.styles[0] : '',
-        mode: 'clock'
+        style: entry.styles ? entry.styles[0] : ''
       }
       state.hidden = state.hidden.filter((item) => item !== key)
       state.extra.push(spec)
@@ -2987,41 +3515,108 @@ window.__ModuleLoader__.load({
       announce('已加上「' + entry.title + '」' + (spot.shrunk ? '（屏幕有点满，缩小了一档才放进来）' : ''))
     }
 
+    // 「只排当前这些卡」：卡片集合与开关状态一个都不动，只把位置尺寸排回出厂值。
+    // 默认三卡照 defaults() 里的几何（看板右上、审计左下、时钟左上偏下 52）；
+    // 用户自己加的卡没有出厂位置，按 tr → br → bl → tl 依次找空角，四个角都满了
+    // 就都叠到左上并按序号各让 24px（能看、能拖，不会盖成一张）。
+    //
+    // 早先这个函数顺手把 extra 清空、hidden 清零 —— 那其实是「恢复出厂」的语义，
+    // 和「重排」是两件事。拆开之后按钮上的字才和它真做的事对得上。
     function resetLayout() {
+      const base = defaults()
+      const factory = new Map(base.widgets.map((spec) => [spec.key, spec]))
+      const used = new Set()
+      for (const spec of state.widgets) {
+        const fixed = factory.get(spec.key)
+        if (fixed) used.add(fixed.anchor)
+      }
+      let overflow = 0
+      const reflow = (spec) => {
+        const fixed = factory.get(spec.key)
+        if (fixed) {
+          return {
+            key: spec.key,
+            anchor: fixed.anchor,
+            ox: fixed.ox,
+            oy: fixed.oy,
+            w: fixed.w,
+            h: fixed.h,
+            style: spec.style || ''
+          }
+        }
+        const size = SIZE_OF_TYPE[typeOfSpec(spec)] || { w: 300, h: 200 }
+        const free = ANCHOR_ORDER.find((item) => !used.has(item))
+        const step = overflow
+        if (free) used.add(free)
+        else overflow += 1
+        // 没有空角时统一走左上，靠 step 递推错开，保证不重叠。
+        return {
+          key: spec.key,
+          anchor: free || 'tl',
+          ox: free ? 16 : 16 + step * 24,
+          oy: free ? 16 : 52 + step * 24,
+          w: size.w,
+          h: size.h,
+          style: spec.style || ''
+        }
+      }
+      state.widgets = state.widgets.map(reflow)
+      state.extra = state.extra.map(reflow)
+      persist()
+      render()
+      announce('已按出厂位置重排当前这些卡')
+    }
+
+    // 「恢复出厂三卡」：卡片集合回到 defaults() 那三张，关掉的重新打开，自己加的移除，
+    // 几何全部回出厂值。LAYOUT_REV 不跟着动 —— 它管的是「跨版本几何作废」，
+    // 与用户主动重置无关；persist() 照旧写当前的 LAYOUT_REV，下次读档仍按同版本可信处理。
+    function restoreFactoryLayout() {
       const base = defaults()
       state.widgets = base.widgets
       state.extra = []
       state.hidden = []
       persist()
       render()
-      announce('布局已恢复默认')
+      announce('布局已恢复出厂：三张默认卡，自己加的组件已移除')
     }
 
-    // 清掉宿主自己的界面壳：侧边栏、拖拽把手、首页标题组、预览版角标、工作区/模式这两个
-    // 下拉。用户要的是「主页只留鲸鱼」，所以这不是开关，是常驻状态 —— 只有整个管家界面
-    // 关掉（或插件卸载）时才还原。
+    // 设置页顶部那行「正在跑 N 个会话 · 卡住 N 张单」。
+    // 只写端点真给了数字的项：T7 的 health 段拿不到某一项时那个键整个不出现，
+    // 这里就少写一段；两项都没有（或整段不存在）时返回空串，整行不画 —— 绝不填 0。
+    function healthLine(health) {
+      if (!isPlainObject(health)) return ''
+      const parts = []
+      if (typeof health.runningSessions === 'number') parts.push('正在跑 ' + health.runningSessions + ' 个会话')
+      if (typeof health.stalledOrders === 'number') parts.push('卡住 ' + health.stalledOrders + ' 张单')
+      return parts.join(' · ')
+    }
+
+    // 清掉宿主自己的界面壳：拖拽把手、首页标题组、预览版角标。用户要的是「主页只留鲸鱼」，
+    // 所以这不是开关，是常驻状态 —— 只有插件卸载时才还原。
+    //
+    // 侧边栏与输入框上方的「默认工作区 / 标准模式」行**不藏**（见 CHROME_HIDE 头注释）：
+    // 侧栏是工作区切换与原生设置入口，藏掉它等于把这插件唯一的那节设置也藏了。
     //
     // 可逆性靠**先记原值再改**：每一项都记下改之前的 inline 值（哪怕是空串），
     // 还原时逐项写回，不删 className、不猜宿主本来是什么。
     const framePatches = new Map()
 
-    // 侧边栏与骨架：除骨架轨道外的元素直接不显示。
+    // 只改这些元素的 display / visibility，**一行列定义都不写**。
     //
-    // 骨架轨道（`_frame` 的 gridTemplateColumns）**不在这里**，见 frameColumnsFor()：
-    // 宿主不同版本的轨道与定位方式不同，写死会把主内容整列压塌（真机事故）。
+    // 骨架轨道（`_frame` 的 gridTemplateColumns）归宿主所有：它自己就是三轨
+    // （`.sidebarCol` / `.centerCol` / `.rightbarCol`，见 AppFrame.tsx:295 与
+    // AppFrame.module.css:60/:69/:265）。插件只要写一次列定义，就会把宿主的三轨压成
+    // 自己想象的两轨 —— 那正是「界面全空只剩右下角按钮」那场事故的根。
     const CHROME_HIDE = [
-      // 侧边栏**不能 `display:none`**。它一退出网格流，后面靠自动排布的子元素就整体左移
-      // 一格，主栏被挤进 0 宽的第一条轨道 —— 这正是「界面全空、只剩右下角按钮」的另一半原因
-      // （0.2.0 的 CSS 里 `.centerCol` / `.rightbarCol` 没有 grid-column，是自动流）。
-      // 它占的那条轨道由 frameColumnsFor() 归零，所以这里只要让它自己不可见即可，
-      // 位置与占位都还在，两种版本都不会错位。
-      ['[class*="_sidebarCol"]', 'visibility', 'hidden'],
+      // 侧边栏**不在这里**（曾经是 `visibility:hidden`，再把首轨写成 0px 来补偿）。
+      // 那套的代价是把宿主的工作区切换与原生设置入口一起藏了 —— 侧栏是本插件
+      // 「管家界面」设置页的唯一入口，藏它等于把自己的设置页也藏了。宿主的三条轨道原样保留。
       ['[class*="_handle"]', 'display', 'none'],
       // 首页标题「探索未至之境」+「预览版」角标：整组都不显示，只留 slot 里的鲸鱼。
       ['[class*="_titleGroup"]', 'display', 'none'],
       ['[class*="_previewBadge"]', 'display', 'none'],
-      // 输入框上方的「默认工作区」与「标准模式」两枚按钮所在的行。
-      ['[class*="_heroWorkspaceRow"]', 'display', 'none'],
+      // 输入框上方的「默认工作区」与「标准模式」那行**不藏**：工作区选择必须能点，
+      // 否则换了工作区也看不出来当前在哪个。
       // 空白会话顶部那条「DeepSeek · 新会话」标题行：主页只留鲸鱼，
       // 这行既不是内容也没法点（`_headerBlank` 只在没有会话内容时出现，有正文时它变成真标题，得留着）。
       ['[class*="_headerBlank"]', 'display', 'none'],
@@ -3045,68 +3640,10 @@ window.__ModuleLoader__.load({
       ['[class*="_tabs"]', 'display', 'none']
     ]
 
-    // 骨架的列定义必须**照着宿主的轨道数**写，不能自己定几条。
-    //
-    // 事故记录（2026-11-14，用户机器 0.2.2-rc.3）：这里原本写死
-    // `minmax(0,1fr) minmax(0,0px)` —— 两条轨道。而宿主的 AppFrame.tsx:295 是
-    // `${sidebar}px minmax(CENTER_MIN,1fr) minmax(0, rightbarMax)` —— **三条**：
-    // `.sidebarCol` 占 grid-column 1、`.centerCol` 占 2、`.rightbarCol` 占 3
-    // （AppFrame.module.css:60 / :69 / :265）。三轨容器被压成两轨后，第 3 个子元素
-    // 掉进隐式的第二行，而且该行高度是 `auto` —— 中栏（真正的对话区）被挤成 0 高，
-    // 整页只剩下跨列铺开的覆盖层残影。用户看到的就是「除了右下角几个按钮，界面全空，
-    // 还带半透明玻璃感」。
-    //
-    // 所以现在从宿主的计算值里数轨道数，只把首条（侧栏）归零、第二条（中栏）吃满、
-    // 其余归零。宿主以后加减轨道，这里自动跟上。
-    //
-    // 条数只在**第一次**读到（那时的计算值还是宿主自己的）；之后一直用记下的那个数。
-    // 不能每次都读计算值 —— 读过一次就已经被我们改成自己的形状了，再读只会读到自己的回声。
-    function frameTrackCount(frame) {
-      const saved = framePatches.get(frame)
-      if (saved && saved.tracks > 0) return saved.tracks
-      const computed = (getComputedStyle(frame).gridTemplateColumns || '').trim()
-      // 计算值是逐条轨道展开的，例如 "280px 1448px 0px"。拿不到就按三条（当前宿主的形状）兜底。
-      const parsed = computed && computed !== 'none' ? computed.split(/\s+/).filter(Boolean).length : 0
-      return Math.max(2, parsed || 3)
-    }
-
-    function frameColumnsFor(frame) {
-      const count = frameTrackCount(frame)
-      const tracks = ['0px', 'minmax(0,1fr)']
-      for (let index = 2; index < count; index += 1) tracks.push('0px')
-      return tracks.join(' ')
-    }
-
-    // 把一段 grid-template-columns 归一到可比较的形状。
-    // 浏览器读回来的值会被规范化：「minmax(0,1fr)」→「minmax(0px, 1fr)」、逗号后加空格。
-    // 直接字符串比较永远不相等 —— 那就是死循环的入口。
-    // 做法：去掉所有空白，再把 `0px` 记成 `0`。只差这两点，别的单位不碰。
-    function normalizeColumns(text) {
-      return String(text || '').replace(/\s+/g, '').replace(/0px/g, '0')
-    }
-
-    function applyFrameColumns(frame) {
-      if (!framePatches.has(frame)) {
-        framePatches.set(frame, {
-          prop: 'gridTemplateColumns',
-          value: frame.style.gridTemplateColumns || '',
-          tracks: frameTrackCount(frame)
-        })
-      }
-      const target = frameColumnsFor(frame)
-      // **不能拿读回值和目标值直接比**：浏览器会把 `minmax(0,1fr)` 规范化成
-      // `minmax(0px, 1fr)`，字符串永远不相等 → 每次都判定「不一致 → 再写一次」→
-      // 写 style 触发下面的 MutationObserver（attributes/style）→ 再进 applyChrome →
-      // 再写 —— 整页 71% CPU 卡死。真机踩到过（2026-11-14 00:25）。
-      // 归一后再比：既不会被规范化骗到死循环，也能发现宿主重渲染把我们的值抹掉（那时要补写）。
-      if (normalizeColumns(frame.style.gridTemplateColumns) === normalizeColumns(target)) return
-      frame.style.gridTemplateColumns = target
-    }
-
     function restoreChrome() {
       for (const [element, saved] of framePatches) {
-        // 属性名统一转成 CSS 写法（camelCase → kebab-case）：framePatches 里现在有
-        // gridTemplateColumns / display / visibility 三种，不能再按 prop 名二分。
+        // 属性名统一转成 CSS 写法（camelCase → kebab-case）：表里现在是 display 与
+        // visibility 两种，将来再加别的属性也不用回来改这段。
         const cssProp = saved.prop.replace(/[A-Z]/g, (ch) => '-' + ch.toLowerCase())
         if (saved.value === '') element.style.removeProperty(cssProp)
         else element.style[saved.prop] = saved.value
@@ -3118,11 +3655,11 @@ window.__ModuleLoader__.load({
     // relayout=false 给「已经在重排流程里」的调用点用：那里紧接着就 layoutAll()，
     // 再 scheduleLayout 一次会变成 rAF 自激循环（每帧都重排，白白吃 CPU）。
     function applyChrome(relayout) {
-      const frame = document.querySelector('[class*="_frame"]')
-      if (!frame) return
+      // 宿主还没挂上骨架就什么都不做：壳都在骨架里面，没骨架时改了也白改。
+      if (!document.querySelector('[class*="_frame"]')) return
       // 以前这里有个 `if (state.enabled !== true) { restoreChrome(); return }`：管家界面关着时
-      // 把宿主壳原样还回去。那个开关已经拆了 —— 用户要的是「侧边栏直接消失」，不是「可以开关」。
-      // 现在只要插件活着就常驻清场，卸载（dispose）时 restoreChrome() 一次性还原。
+      // 把宿主壳原样还回去。那个开关已经拆了 —— 现在只要插件活着就常驻清场，
+      // 卸载（dispose）时 restoreChrome() 一次性还原。
       // 换会话时宿主的 React 会把整块 hero 卸了重挂，旧节点成了脱离文档的孤儿：
       // 它们永远还不了原（也不该还，本来就不在页面上了），留着只是让 Map 越长越大。
       for (const [element] of framePatches) {
@@ -3142,8 +3679,6 @@ window.__ModuleLoader__.load({
           if (element.style[prop] !== value) element.style[prop] = value
         }
       }
-      // 骨架轨道单独处理：条数由宿主当前的计算值决定，不能写死（见 frameColumnsFor）。
-      applyFrameColumns(frame)
       if (relayout !== false) scheduleLayout()
     }
 
@@ -3170,12 +3705,13 @@ window.__ModuleLoader__.load({
 
     function render() {
       if (!root) return
+      // 重建界面会把菜单节点一起抹掉，先按正常路径收掉（同时摘掉挂在 document/window 上的监听）。
+      closeMenu()
       root.textContent = ''
       cards = new Map()
       bodies = new Map()
       overlay = null
       strip = null
-      tools = null
       clockViews.clear()
       liveRegion = null
       clockSecond = -1
@@ -3196,811 +3732,18 @@ window.__ModuleLoader__.load({
         overlay.appendChild(card)
       }
 
-      // 灯柱细条与快捷按钮不属于任何一张卡：一个贴在底部横贯，一个贴在右下。
-      // 两者都在 overlay 里（要跟着中心的矩形走），但都不是可拖动的卡片。
+      // 灯柱细条不属于任何一张卡：它贴在底部横贯，在 overlay 里（要跟着中心的
+      // 矩形走），但不是可拖动的卡片。
       strip = node('div', 'dbutler-strip')
       strip.hidden = state.lampbar !== true
       overlay.appendChild(strip)
 
-      tools = node('div', 'dbutler-tools')
-      overlay.appendChild(tools)
-
-      // 左下角齿轮 + 它自己的面板：这两个是「界面底板」，不属于任何一张卡，
-      // 也不跟着拖拽走 —— 用户要的是「点左下角就能改设置」。
-      overlay.appendChild(buildGear())
-      if (panelOpen) overlay.appendChild(buildPanel())
-
-      if (galleryOpen) overlay.appendChild(buildGallery())
-      overlay.appendChild(buildAddButton())
       applyChrome()
 
       layoutAll()
       for (const spec of visibleSpecs()) renderBody(spec)
       renderLampStrip()
-      renderToolRow()
       startClock()
-      // 重绘后收尾：把光标放回该在的控件，再量一次两块浮层的渐隐
-      // （高度要等布局写完才有数，所以放在最后）。
-      restoreFocus()
-      fadeAll()
-    }
-
-    // 「＋」浮动键与它展开的组件画廊：点开列出全部五种，已开的标出来、点一下关掉，
-    // 没开的点一下加上。被关掉的默认卡也在这里，所以「关掉」是永远可逆的。
-    let galleryOpen = false
-    // 画廊的搜索词存在这里而不是 input 里：render() 会把整个 root 重建，
-    // 搜索词跟着 DOM 一起消失的话，加完一个组件回来搜索就白打了。
-    let galleryQuery = ''
-    // 面板里那两次危险操作要二次确认，确认态也得活过重绘。
-    let panelConfirm = ''
-    // 重绘之后光标该落回哪个控件。值对应元素上的 data-focus，重绘结束时兑现一次就清掉。
-    // 不用 setTimeout：两处预算已经花在便签 debounce 与桥超时上了，而且延时聚焦本身也不稳。
-    let pendingFocus = ''
-    // 已存下来的那份选择。settingsPick 是草稿，两者逐字段比对才知道「改过没存」。
-    let savedPick = { provider: '', model: '', reasoningEffort: '' }
-
-    function picksEqual(a, b) {
-      return a.provider === b.provider && a.model === b.model && a.reasoningEffort === b.reasoningEffort
-    }
-
-    function pickSummary(pick) {
-      if (pick.provider === '') return '跟随宿主'
-      if (pick.model === '') return pick.provider + ' · 未指定模型'
-      const chosen = availableProviders().find((provider) => provider.id === pick.provider)
-      const models = chosen && Array.isArray(chosen.models) ? chosen.models : []
-      const model = models.find((candidate) => candidate.id === pick.model)
-      return pick.provider + ' / ' + (model && textOf(model.name) ? textOf(model.name) : pick.model)
-    }
-
-    function focusTarget(key) {
-      if (!root) return null
-      return root.querySelector('[data-focus="' + key + '"]')
-    }
-
-    function restoreFocus() {
-      if (!root || !pendingFocus) return
-      const key = pendingFocus
-      pendingFocus = ''
-      const target = focusTarget(key)
-      if (target && typeof target.focus === 'function') target.focus()
-    }
-
-    // ── 管家偏好（默认模型 / 思考档位）────────────────────────────────────
-    //
-    // 存的是宿主侧 settings.json，不是 localStorage —— 真正要它的是
-    // `src/session/launcher.js` 建子会话那一刻，那时代码在宿主进程里。
-    // 这里的三个值只是界面上的选择，点「存下来」才写盘。
-    function availableProviders() {
-      const data = policyState.phase === 'ready' ? policyState.data : null
-      const available = data && isPlainObject(data.available) ? data.available : null
-      const providers = available && Array.isArray(available.providers) ? available.providers : []
-      return providers.filter((provider) => isPlainObject(provider) && textOf(provider.id))
-    }
-
-    async function refreshSettings() {
-      settingsState.phase = 'loading'
-      try {
-        const data = await callBridge('settings', {})
-        const pick = data && isPlainObject(data.settings) && isPlainObject(data.settings.defaultModel)
-          ? data.settings.defaultModel
-          : { provider: '', model: '', reasoningEffort: '' }
-        settingsPick = {
-          provider: textOf(pick.provider),
-          model: textOf(pick.model),
-          reasoningEffort: textOf(pick.reasoningEffort),
-        }
-        savedPick = {
-          provider: settingsPick.provider,
-          model: settingsPick.model,
-          reasoningEffort: settingsPick.reasoningEffort,
-        }
-        settingsState.data = data
-        settingsState.error = ''
-        settingsState.phase = 'ready'
-      } catch (error) {
-        settingsState.data = null
-        settingsState.error = error instanceof Error ? error.message : String(error)
-        settingsState.phase = 'error'
-      }
-    }
-
-    async function saveSettingsPick() {
-      try {
-        const data = await callBridge('settings', { defaultModel: settingsPick })
-        if (data && data.saved === true) {
-          savedPick = {
-            provider: settingsPick.provider,
-            model: settingsPick.model,
-            reasoningEffort: settingsPick.reasoningEffort,
-          }
-          announce('已存下 Butler 默认模型：' + pickSummary(savedPick))
-          settingsState.phase = 'ready'
-          settingsState.data = data
-          render()
-          return
-        }
-        announce('没存下来：' + (data && data.message ? data.message : '端没说原因'))
-      } catch (error) {
-        // 写盘失败必须说出来：用户以为选好了、下次派活才发现，是最糟的失败方式。
-        announce('没存下来：' + (error instanceof Error ? error.message : String(error)))
-      }
-      render()
-    }
-
-    // ── 左下角设置键与面板 ──────────────────────────────────────────────
-    //
-    // 设置为什么自己做一套而不用宿主 settings.section：用户的原话是「设置按钮直接在左下角」，
-    // 而侧边栏现在是常驻隐藏的 —— 走宿主设置页要先打开侧边栏，等于把刚藏起来的壳又调回来。
-    // 所以这里的面板只放管家自己的事，不重复宿主已有的设置项。
-    function buildGear() {
-      const button = node('button', 'dbutler-gear')
-      button.type = 'button'
-      button.title = '管家设置'
-      button.dataset.focus = 'panel-gear'
-      button.setAttribute('aria-expanded', panelOpen ? 'true' : 'false')
-      button.appendChild(svgIcon('gear', 13))
-      button.appendChild(node('span', '', '设置'))
-      button.addEventListener('click', () => {
-        if (panelOpen) {
-          closePanel()
-          return
-        }
-        // 两块浮层不并排开着：面板在左下、画廊在右下，窄窗口里会叠在一起。
-        galleryOpen = false
-        panelOpen = true
-        panelConfirm = ''
-        render()
-      })
-      return button
-    }
-
-    // 关面板 / 关画廊都要把光标还回触发它的那个键，不然焦点会掉到 body 上，
-    // 键盘用户就丢了位置（两块浮层都是纯键盘可达的）。
-    function closePanel() {
-      if (!panelOpen) return
-      panelOpen = false
-      panelConfirm = ''
-      render()
-      const gear = focusTarget('panel-gear')
-      if (gear && typeof gear.focus === 'function') gear.focus()
-    }
-
-    function closeGallery() {
-      if (!galleryOpen) return
-      galleryOpen = false
-      galleryQuery = ''
-      render()
-      const add = focusTarget('gallery-add')
-      if (add && typeof add.focus === 'function') add.focus()
-    }
-
-    // 二次确认的开关：只改状态再重绘，确认条与按钮都在同一次 render 里换形。
-    function askConfirm(kind) {
-      panelConfirm = kind
-      pendingFocus = kind === 'clear' ? 'confirm-clear' : 'confirm-reset'
-      render()
-      restoreFocus()
-    }
-
-    function closeConfirm(focusKey) {
-      panelConfirm = ''
-      pendingFocus = focusKey
-      render()
-      restoreFocus()
-    }
-
-    // Esc 与「点外面关掉」：两块浮层共用一个 document 级监听，dispose 里摘。
-    function onFloatingKeyDown(event) {
-      if (event.key !== 'Escape') return
-      if (panelConfirm) {
-        const back = panelConfirm === 'clear' ? 'foot-clear' : 'foot-reset'
-        panelConfirm = ''
-        pendingFocus = back
-        render()
-        restoreFocus()
-        return
-      }
-      if (galleryOpen) {
-        closeGallery()
-        return
-      }
-      if (panelOpen) closePanel()
-    }
-
-    function onFloatingPointerDown(event) {
-      const target = event.target
-      if (!target || typeof target.closest !== 'function') return
-      // 两个开关键按下去什么也不做：它们自己的 click 里会互斥地关掉另一块浮层。
-      // 若在这里先把浮层关掉，那个键会在 click 之前被移出 DOM，click 就落空了。
-      if (target.closest('.dbutler-add') || target.closest('.dbutler-gear')) return
-      if (galleryOpen && !target.closest('.dbutler-gallery')) {
-        galleryOpen = false
-        galleryQuery = ''
-        render()
-      }
-      if (panelOpen && !target.closest('.dbutler-panel')) {
-        panelOpen = false
-        panelConfirm = ''
-        render()
-      }
-    }
-
-    // `/policy` 里每条渠道的枚举告警（channels.js 用「渠道id：listModels 失败（…）」的写法）。
-    // 有这条就说明「零模型」是加载失败，不是这家真的没有模型 —— 两种异常态的画法不一样。
-    function channelWarning(id) {
-      const data = policyState.phase === 'ready' ? policyState.data : null
-      const available = data && isPlainObject(data.available) ? data.available : null
-      const warnings = available && Array.isArray(available.warnings) ? available.warnings : []
-      const prefix = String(id) + '：'
-      for (const line of warnings) {
-        if (typeof line === 'string' && line.indexOf(prefix) === 0) return line
-      }
-      return ''
-    }
-
-    // 一行提示：图标 + 文字 + 可选的动作键（「重新加载」这种）。
-    // 异常态一律用它画，不放空下拉让人以为还在加载。
-    function hintLine(text, tone, actionLabel, onAction, focusKey) {
-      const line = node('div', 'dbutler-hint')
-      if (tone) line.dataset.tone = tone
-      const icon = svgIcon(tone === 'error' ? 'fail' : 'policy', 12)
-      icon.classList.add('dbutler-hint-ico')
-      line.appendChild(icon)
-      line.appendChild(node('span', '', text))
-      if (actionLabel) {
-        const action = node('button', 'dbutler-hint-act', actionLabel)
-        action.type = 'button'
-        if (focusKey) action.dataset.focus = focusKey
-        action.addEventListener('click', onAction)
-        line.appendChild(action)
-      }
-      return line
-    }
-
-    // 三连下拉是同一种结构，抽出来只为让 buildPanel 读得下去（每行：左标签 + 右下拉）。
-    function panelSelect(labelText, options, value, onPick, focusKey) {
-      const row = node('div', 'dbutler-panel-row')
-      row.appendChild(node('span', 'dbutler-panel-label', labelText))
-      const select = node('select', 'dbutler-panel-select')
-      select.dataset.focus = focusKey
-      for (const item of options) {
-        const option = document.createElement('option')
-        option.value = item.value
-        option.textContent = item.text
-        if (item.value === value) option.selected = true
-        select.appendChild(option)
-      }
-      select.addEventListener('change', () => { onPick(select.value) })
-      row.appendChild(select)
-      return row
-    }
-
-    function retryPolicyFromPanel() {
-      refreshPolicy().then(() => { if (panelOpen) render() })
-    }
-
-    function retrySettingsFromPanel() {
-      refreshSettings().then(() => { if (panelOpen) render() })
-    }
-
-    // 设置面板里的下拉：数据源是 `/policy` 的 available.providers（真实渠道，不硬编码），
-    // 选中值写到宿主侧 settings.json（`POST /settings`），由 launcher 建子会话时兑现。
-    function buildPanel() {
-      const panel = node('div', 'dbutler-panel')
-      panel.setAttribute('role', 'dialog')
-      panel.setAttribute('aria-modal', 'false')
-      panel.setAttribute('aria-label', '管家设置')
-      const head = node('div', 'dbutler-panel-head')
-      const headText = node('div', 'dbutler-panel-headtext')
-      headText.appendChild(node('div', 'dbutler-panel-title', '管家设置'))
-      headText.appendChild(node('div', 'dbutler-panel-lead',
-        '这里只管管家自己的事。宿主已有的设置（模型、权限、主题）在宿主自己的设置里，这里不重复。'))
-      head.appendChild(headText)
-      const headClose = node('button', 'dbutler-iconbtn')
-      headClose.type = 'button'
-      headClose.title = '关闭（Esc）'
-      headClose.setAttribute('aria-label', '关闭管家设置')
-      headClose.dataset.focus = 'panel-close'
-      headClose.appendChild(svgIcon('close', 13))
-      headClose.addEventListener('click', () => { closePanel() })
-      head.appendChild(headClose)
-      panel.appendChild(head)
-      const body = node('div', 'dbutler-panel-body')
-      panel.appendChild(body)
-
-      // ① 默认模型 + 思考档位。四种异常态都在这里如实画出来，不放空下拉冒充加载中：
-      //    无可用渠道 / 渠道零模型 / 模型列表加载失败 / 无思考档位。
-      const modelSection = node('div', 'dbutler-panel-section')
-      modelSection.appendChild(node('div', 'dbutler-panel-sectiontitle', '默认模型'))
-      body.appendChild(modelSection)
-      const providers = availableProviders()
-      const current = settingsPick
-      const chosen = providers.find((provider) => provider.id === current.provider)
-      const models = chosen && Array.isArray(chosen.models) ? chosen.models : []
-      if (providers.length === 0) {
-        if (policyState.phase === 'error') {
-          modelSection.appendChild(hintLine(
-            '读不到渠道清单：' + (policyState.error || '未知原因') + '。',
-            'error', '重新加载', retryPolicyFromPanel, 'model-retry'))
-        } else if (policyState.phase === 'loading') {
-          modelSection.appendChild(hintLine('正在读渠道清单…', ''))
-        } else {
-          modelSection.appendChild(hintLine(
-            '没有可用的渠道。宿主那边一个渠道都没配上，或者全都没连上。',
-            'error', '重新加载', retryPolicyFromPanel, 'model-retry'))
-        }
-      } else {
-        const providerOptions = [{ value: '', text: '继承宿主（不改）' }]
-        for (const provider of providers) {
-          providerOptions.push({ value: provider.id, text: provider.name || provider.id })
-        }
-        modelSection.appendChild(panelSelect('渠道', providerOptions, current.provider, (value) => {
-          settingsPick.provider = value
-          // 换渠道就把模型清掉：不同渠道的模型 id 不通用，留着会变成「渠道 A + 渠道 B 的模型」。
-          settingsPick.model = ''
-          settingsPick.reasoningEffort = ''
-          render()
-        }, 'pick-provider'))
-
-        if (current.provider !== '' && models.length === 0) {
-          const warning = channelWarning(current.provider)
-          if (warning) {
-            // 「零模型」有两种成因：这家的模型列表没拉回来，或者这家的确一个模型都没有。
-            // 前者有 `/policy` 的 warning（channels.js 写「渠道id：listModels 失败（…）」）。
-            modelSection.appendChild(hintLine(
-              warning + '。换一家渠道，或者重新加载一次。',
-              'error', '重新加载', retryPolicyFromPanel, 'model-retry'))
-          } else {
-            modelSection.appendChild(hintLine(
-              '这家渠道没有返回任何模型。换一家渠道，或者为它补上模型映射。', 'error'))
-          }
-        } else if (current.provider !== '' && models.length > 0) {
-          const modelOptions = [{ value: '', text: '不指定' }]
-          for (const model of models) {
-            modelOptions.push({ value: model.id, text: model.name || model.id })
-          }
-          modelSection.appendChild(panelSelect('模型', modelOptions, current.model, (value) => {
-            settingsPick.model = value
-            settingsPick.reasoningEffort = ''
-            render()
-          }, 'pick-model'))
-
-          const picked = models.find((model) => model.id === current.model)
-          const efforts = picked && Array.isArray(picked.efforts) ? picked.efforts : []
-          if (current.model !== '' && efforts.length === 0) {
-            // 模型不支持选档位时如实说，不放一个空下拉让人以为没加载完。
-            modelSection.appendChild(hintLine(
-              '这个模型没有可选的思考档位，保存后按它的默认档跑。', ''))
-          } else if (current.model !== '' && efforts.length > 0) {
-            const effortOptions = [{ value: '', text: '用这个模型的默认档' }]
-            for (const effort of efforts) {
-              effortOptions.push({ value: effort.id, text: effort.name || effort.id })
-            }
-            modelSection.appendChild(panelSelect('思考强度', effortOptions, current.reasoningEffort,
-              (value) => {
-                settingsPick.reasoningEffort = value
-                render()
-              }, 'pick-effort'))
-          }
-        }
-
-        // 保存条：改过才可点。渠道选得出来但一个模型都没有时也禁用 —— 那样的组合存下去
-        // 只会在派活时炸，不如在这里挡住。
-        const dirty = !picksEqual(settingsPick, savedPick)
-        const blocked = current.provider !== '' && models.length === 0
-        const savebar = node('div', 'dbutler-savebar')
-        const status = node('span', 'dbutler-savestatus')
-        if (dirty) status.dataset.dirty = 'true'
-        status.appendChild(document.createTextNode(dirty ? '未保存：' : '当前：'))
-        status.appendChild(node('b', '', pickSummary(settingsPick)))
-        savebar.appendChild(status)
-        const save = node('button', 'dbutler-btn-primary', '存下来')
-        save.type = 'button'
-        save.dataset.focus = 'model-save'
-        if (!dirty || blocked) save.disabled = true
-        save.addEventListener('click', () => { saveSettingsPick() })
-        savebar.appendChild(save)
-        modelSection.appendChild(savebar)
-      }
-
-      // ② 灯柱开关（灯柱不是小组件，它在设置里）
-      const stripSection = node('div', 'dbutler-panel-section')
-      stripSection.appendChild(node('div', 'dbutler-panel-sectiontitle', '灯柱'))
-      const stripRow = node('div', 'dbutler-lampline')
-      const stripText = node('div', 'dbutler-panel-k')
-      const stripLabel = node('div', 'dbutler-lampline-label')
-      stripLabel.appendChild(svgIcon('running', 13))
-      stripLabel.appendChild(node('span', '', '显示灯柱'))
-      stripText.appendChild(stripLabel)
-      stripText.appendChild(node('div', 'dbutler-lampedesc',
-        '一条贴在底部的细条：开语音时是拾音灯，有任务在跑时是 token 速率。'))
-      const meter = node('div', 'dbutler-meter')
-      if (state.lampbar === true) meter.dataset.on = 'true'
-      for (let index = 0; index < 6; index += 1) meter.appendChild(node('span'))
-      stripText.appendChild(meter)
-      stripRow.appendChild(stripText)
-      stripRow.appendChild(buildSwitch(state.lampbar === true, (next) => {
-        state.lampbar = next
-        persist()
-        render()
-        if (next) refreshRate()
-      }, 'lampbar'))
-      stripSection.appendChild(stripRow)
-      body.appendChild(stripSection)
-
-      // ③ 组件开关。开着的名字亮、关着的一档灰，状态是画出来的，不用说明文字。
-      const widgetSection = node('div', 'dbutler-panel-section')
-      widgetSection.appendChild(node('div', 'dbutler-panel-sectiontitle', '小组件'))
-      const opened = new Set(visibleSpecs().map((spec) => typeOfSpec(spec)))
-      const widgetList = node('div', 'dbutler-wlist')
-      for (const type of Object.keys(WIDGET_TYPES)) {
-        const entry = WIDGET_TYPES[type]
-        const on = opened.has(type)
-        const row = node('div', 'dbutler-wrow')
-        row.dataset.on = on ? 'true' : 'false'
-        row.appendChild(node('span', 'dbutler-wrow-name', entry.title))
-        row.appendChild(buildSwitch(on, (next) => {
-          if (next) addBuiltin(type)
-          else {
-            const spec = visibleSpecs().find((candidate) => typeOfSpec(candidate) === type)
-            if (spec) removeWidget(spec.key)
-          }
-        }, 'widget-' + type))
-        widgetList.appendChild(row)
-      }
-      widgetSection.appendChild(widgetList)
-      body.appendChild(widgetSection)
-
-      // ④ 页脚两个危险动作：都走内联二次确认，不弹原生 confirm（原生弹窗会打断
-      // 键盘流，也没法按宿主主题画）。
-      const foot = node('div', 'dbutler-panel-foot')
-      const notes = loadNotes()
-      const clearCount = notes ? notes.split('\n').filter((line) => line.trim() !== '').length : 0
-      if (panelConfirm === 'reset' || panelConfirm === 'clear') {
-        const confirmRow = node('div', 'dbutler-confirm')
-        confirmRow.appendChild(node('span', 'dbutler-confirm-q',
-          panelConfirm === 'clear' ? '清空全部 ' + clearCount + ' 条便签？' : '把布局恢复成默认？'))
-        const acts = node('div', 'dbutler-confirm-acts')
-        const cancel = node('button', 'dbutler-btn-ghost', '取消')
-        cancel.type = 'button'
-        cancel.dataset.focus = 'confirm-cancel'
-        cancel.addEventListener('click', () => {
-          closeConfirm(panelConfirm === 'clear' ? 'foot-clear' : 'foot-reset')
-        })
-        const confirm = node('button', 'dbutler-btn-danger',
-          panelConfirm === 'clear' ? '清空' : '恢复')
-        confirm.type = 'button'
-        confirm.dataset.focus = panelConfirm === 'clear' ? 'confirm-clear' : 'confirm-reset'
-        if (panelConfirm === 'clear' && clearCount === 0) confirm.disabled = true
-        confirm.addEventListener('click', () => {
-          if (panelConfirm === 'clear') {
-            saveNotes('')
-            // 便签可能同时出现在「便签组件」和「时钟卡的便签款」上，两处都要重画 ——
-            // 无参调 renderNotesBody() 只会落回 key 'notes'，那张卡被关着时等于什么也没刷。
-            renderAllOfType('notes')
-            renderAllOfType('clock')
-            panelConfirm = ''
-            render()
-            announce('便签已清空')
-            return
-          }
-          panelConfirm = ''
-          resetLayout()
-        })
-        acts.appendChild(cancel)
-        acts.appendChild(confirm)
-        confirmRow.appendChild(acts)
-        foot.appendChild(confirmRow)
-      } else {
-        const grid = node('div', 'dbutler-footgrid')
-        const reset = node('button', 'dbutler-btn-ghost')
-        reset.type = 'button'
-        reset.dataset.danger = 'true'
-        reset.dataset.focus = 'foot-reset'
-        reset.appendChild(svgIcon('refresh', 12))
-        reset.appendChild(node('span', '', '重置布局'))
-        reset.addEventListener('click', () => { askConfirm('reset') })
-        const clear = node('button', 'dbutler-btn-ghost')
-        clear.type = 'button'
-        clear.dataset.danger = 'true'
-        clear.dataset.focus = 'foot-clear'
-        clear.appendChild(svgIcon('notes', 12))
-        clear.appendChild(node('span', '', '清空便签'))
-        clear.addEventListener('click', () => {
-          if (clearCount === 0) {
-            announce('没有便签可清空')
-            return
-          }
-          askConfirm('clear')
-        })
-        grid.appendChild(reset)
-        grid.appendChild(clear)
-        foot.appendChild(grid)
-      }
-      panel.appendChild(foot)
-
-      return panel
-    }
-
-    // 开关控件（DOM 版，与设置页的 React 版同名不同实现：那边是 React 组件，
-    // 这边要能在不跑 React 的路径上用）。样式复用 .dbw-switch。
-    function buildSwitch(on, onChange, key) {
-      const button = node('button', 'dbw-switch')
-      button.type = 'button'
-      button.dataset.on = on ? 'true' : 'false'
-      button.dataset.key = String(key || '')
-      button.setAttribute('aria-pressed', on ? 'true' : 'false')
-      button.appendChild(node('span', 'dbw-switch-knob'))
-      button.addEventListener('click', () => onChange(!on))
-      return button
-    }
-
-    function buildAddButton() {
-      const button = node('button', 'dbutler-add')
-      button.type = 'button'
-      button.title = '加一个小组件'
-      button.setAttribute('aria-expanded', galleryOpen ? 'true' : 'false')
-      button.setAttribute('aria-controls', 'dbutler-gallery')
-      button.dataset.focus = 'gallery-add'
-      button.appendChild(svgIcon('plus', 13))
-      button.appendChild(node('span', '', '小组件'))
-      button.addEventListener('click', () => {
-        if (galleryOpen) {
-          closeGallery()
-          return
-        }
-        // 两块浮层互斥：面板开着时点这里，先收面板再开画廊。
-        panelOpen = false
-        panelConfirm = ''
-        galleryOpen = true
-        pendingFocus = 'gallery-search'
-        render()
-        focusGallerySearch()
-        fadeAll()
-      })
-      return button
-    }
-
-    // 底部 20px 渐隐：只在「下面还有内容」时显形，滚到底就消失（数据在 dataset 上，
-    // 样式里只认 [data-fade="1"]，所以状态是画出来的不是声明的）。
-    function fadeRefresh(element) {
-      if (!element || typeof element.scrollHeight !== 'number') return
-      const room = element.scrollHeight - element.clientHeight
-      const more = room > 4 && element.scrollTop < room - 4
-      element.dataset.fade = more ? '1' : '0'
-    }
-
-    function fadeAll() {
-      if (!root) return
-      const lists = root.querySelectorAll('.dbutler-gal-list, .dbutler-panel-body')
-      for (const element of lists) fadeRefresh(element)
-    }
-
-    // 搜索框在 render 里整层重建，光标要手动送回框尾，否则每敲一个字跳回行首。
-    function focusGallerySearch() {
-      const input = root ? root.querySelector('[data-focus="gallery-search"]') : null
-      if (!input) return
-      if (typeof input.focus === 'function') input.focus()
-      if (typeof input.setSelectionRange === 'function') {
-        const end = input.value.length
-        input.setSelectionRange(end, end)
-      }
-    }
-
-    // 画廊按「名称 + 说明 + 款式名」一起搜：输「电子」能搜到时钟，输「time」不会。
-    function galleryMatches(type, needle) {
-      if (needle === '') return true
-      const entry = WIDGET_TYPES[type]
-      const labels = (entry.styles || []).map((value) => STYLE_LABELS[value] || value)
-      const haystack = [entry.title, WIDGET_DESC[type] || ''].concat(labels).join(' ').toLowerCase()
-      return haystack.indexOf(needle) >= 0
-    }
-
-    function buildGallery() {
-      const gallery = node('div', 'dbutler-gallery')
-      gallery.id = 'dbutler-gallery'
-      gallery.setAttribute('role', 'dialog')
-      gallery.setAttribute('aria-modal', 'false')
-      gallery.setAttribute('aria-label', '小组件画廊')
-      const opened = new Set(visibleSpecs().map((spec) => typeOfSpec(spec)))
-      const total = Object.keys(WIDGET_TYPES).length
-      const added = opened.size
-      const needle = galleryQuery.trim().toLowerCase()
-      const visible = Object.keys(WIDGET_TYPES).filter((type) => galleryMatches(type, needle))
-
-      // 头部：标题 + 「N 个已添加 · M 个可添加」+ 关闭键（Tab 顺序里排第一）。
-      const head = node('div', 'dbutler-gal-head')
-      const headText = node('div', 'dbutler-gal-headtext')
-      headText.appendChild(node('div', 'dbutler-gal-title', '小组件'))
-      headText.appendChild(node('div', 'dbutler-gal-sub',
-        needle === ''
-          ? added + ' 个已添加 · ' + Math.max(0, total - added) + ' 个可添加'
-          : visible.length + ' 个匹配 · 共 ' + total + ' 个'))
-      head.appendChild(headText)
-      const headClose = node('button', 'dbutler-iconbtn')
-      headClose.type = 'button'
-      headClose.title = '关闭（Esc）'
-      headClose.setAttribute('aria-label', '关闭小组件画廊')
-      headClose.dataset.focus = 'gallery-close'
-      headClose.appendChild(svgIcon('close', 13))
-      headClose.addEventListener('click', () => { closeGallery() })
-      head.appendChild(headClose)
-      gallery.appendChild(head)
-
-      // 搜索框：输入即时过滤；有内容时右侧才出现清空 ×。
-      const search = node('div', 'dbutler-gal-search')
-      const field = node('div', 'dbutler-gal-field')
-      field.appendChild(svgIcon('search', 13))
-      const input = node('input', 'dbutler-gal-input')
-      input.type = 'search'
-      input.value = galleryQuery
-      input.placeholder = '搜索小组件'
-      input.setAttribute('aria-label', '搜索小组件')
-      input.dataset.focus = 'gallery-search'
-      input.addEventListener('input', () => {
-        galleryQuery = input.value
-        pendingFocus = 'gallery-search'
-        render()
-        focusGallerySearch()
-      })
-      input.addEventListener('keydown', (event) => {
-        // 输入框里的 Esc 交给 document 级监听统一处理（它会先关画廊），
-        // 这里只管拦住浏览器自带的「清空 search 输入框」行为。
-        if (event.key === 'Escape') event.preventDefault()
-      })
-      field.appendChild(input)
-      if (galleryQuery !== '') {
-        const clear = node('button', 'dbutler-gal-clear')
-        clear.type = 'button'
-        clear.title = '清空搜索'
-        clear.setAttribute('aria-label', '清空搜索')
-        clear.dataset.focus = 'gallery-clear'
-        clear.appendChild(svgIcon('close', 11))
-        clear.addEventListener('click', () => {
-          galleryQuery = ''
-          render()
-          focusGallerySearch()
-        })
-        field.appendChild(clear)
-      }
-      search.appendChild(field)
-      gallery.appendChild(search)
-
-      // 列表：搜索无结果时走专门的空态版式，不留在一条空列表里。
-      const list = node('div', 'dbutler-gal-list')
-      list.addEventListener('scroll', () => { fadeRefresh(list) })
-      if (visible.length === 0) {
-        const empty = node('div', 'dbutler-empty')
-        const emptyIcon = node('div', 'dbutler-empty-ico')
-        emptyIcon.appendChild(svgIcon('search', 18))
-        empty.appendChild(emptyIcon)
-        empty.appendChild(node('div', 'dbutler-empty-title', '没有匹配的小组件'))
-        empty.appendChild(node('div', 'dbutler-empty-desc',
-          '「' + galleryQuery.trim() + '」没有找到结果。换个说法，或者清空搜索。'))
-        const clearSearch = node('button', 'dbutler-textbtn', '清空搜索')
-        clearSearch.type = 'button'
-        clearSearch.dataset.focus = 'gallery-clear'
-        clearSearch.addEventListener('click', () => {
-          galleryQuery = ''
-          render()
-          focusGallerySearch()
-        })
-        empty.appendChild(clearSearch)
-        list.appendChild(empty)
-      } else {
-        for (const type of visible) {
-          const entry = WIDGET_TYPES[type]
-          const on = opened.has(type)
-          const row = node('div', 'dbutler-row')
-          row.dataset.type = type
-          const rowIcon = node('div', 'dbutler-row-ico')
-          rowIcon.appendChild(svgIcon(entry.icon, 16))
-          row.appendChild(rowIcon)
-          const rowBody = node('div', 'dbutler-row-body')
-          const line = node('div', 'dbutler-row-line')
-          line.appendChild(node('span', 'dbutler-row-name', entry.title))
-          // 款式胶囊只在已添加时出现：没在画布上的组件没有「当前款式」可谈。
-          if (on && entry.styles) {
-            const selected = selectedStyleOf(type)
-            const chip = node('button', 'dbutler-stylechip', STYLE_LABELS[selected] || selected)
-            chip.type = 'button'
-            chip.title = '点击切换款式'
-            chip.setAttribute('aria-label', entry.title + ' 当前款式：' + (STYLE_LABELS[selected] || selected) + '，点击切换')
-            chip.dataset.focus = 'variant-' + type
-            chip.addEventListener('click', () => { rotateStyle(type) })
-            line.appendChild(chip)
-          }
-          rowBody.appendChild(line)
-          rowBody.appendChild(node('div', 'dbutler-row-desc', WIDGET_DESC[type] || ''))
-          row.appendChild(rowBody)
-
-          const act = node('div', 'dbutler-row-act')
-          if (on) {
-            // 已添加：平时是灰态「✓ 已添加」，悬停或键盘聚焦时淡出、露出「移除」。
-            const addedText = node('span', 'dbutler-added')
-            addedText.appendChild(svgIcon('success', 11))
-            addedText.appendChild(node('span', '', '已添加'))
-            act.appendChild(addedText)
-            const remove = node('button', 'dbutler-remove', '移除')
-            remove.type = 'button'
-            remove.setAttribute('aria-label', '移除' + entry.title)
-            remove.dataset.focus = 'remove-' + type
-            remove.addEventListener('click', () => {
-              const spec = visibleSpecs().find((candidate) => typeOfSpec(candidate) === type)
-              pendingFocus = 'add-' + type
-              if (spec) removeWidget(spec.key)
-              restoreFocus()
-            })
-            act.appendChild(remove)
-          } else {
-            const add = node('button', 'dbutler-addbtn', '添加')
-            add.type = 'button'
-            add.setAttribute('aria-label', '添加' + entry.title)
-            add.dataset.focus = 'add-' + type
-            add.addEventListener('click', () => {
-              pendingFocus = 'remove-' + type
-              addBuiltin(type)
-              restoreFocus()
-            })
-            act.appendChild(add)
-          }
-          row.appendChild(act)
-          list.appendChild(row)
-        }
-        // 五种全在画布上、且没在搜索时，给一句「怎么会回到这里」。
-        if (added >= total && needle === '') {
-          const all = node('div', 'dbutler-alladded')
-          const allIcon = node('div', 'dbutler-alladded-ico')
-          allIcon.appendChild(svgIcon('success', 15))
-          all.appendChild(allIcon)
-          const allText = node('div', '')
-          allText.appendChild(node('div', 'dbutler-alladded-title', '没有可添加的小组件了'))
-          allText.appendChild(node('div', 'dbutler-alladded-desc',
-            '五个都在画布上。移除任意一个，它会回到这里。'))
-          all.appendChild(allText)
-          list.appendChild(all)
-        }
-      }
-      gallery.appendChild(list)
-
-      const foot = node('div', 'dbutler-gal-foot')
-      foot.appendChild(node('span', 'dbutler-gal-hint', '随工作区保存'))
-      const done = node('button', 'dbutler-textbtn', '完成')
-      done.type = 'button'
-      done.dataset.focus = 'gallery-done'
-      done.addEventListener('click', () => { closeGallery() })
-      foot.appendChild(done)
-      gallery.appendChild(foot)
-      return gallery
-    }
-
-    // 画廊胶囊点一下换下一款。时钟的便签款是 mode 不是 style，所以只轮 styles。
-    function selectedStyleOf(type) {
-      const spec = visibleSpecs().find((candidate) => typeOfSpec(candidate) === type)
-      const entry = WIDGET_TYPES[type]
-      if (!entry.styles) return ''
-      // 时钟走 clockChoice()：便签款（mode='notes'）不在 styles 里，落回默认档显示。
-      const current = type === 'clock'
-        ? clockChoice(spec || { type: 'clock' })
-        : (spec && entry.styles.includes(spec.style) ? spec.style : entry.styles[0])
-      return entry.styles.includes(current) ? current : entry.styles[0]
-    }
-
-    function rotateStyle(type) {
-      const entry = WIDGET_TYPES[type]
-      if (!entry.styles) return
-      const spec = visibleSpecs().find((candidate) => typeOfSpec(candidate) === type)
-      if (!spec) return
-      const current = type === 'clock' ? clockChoice(spec) : selectedStyleOf(type)
-      const index = entry.styles.indexOf(current)
-      const next = entry.styles[(index + 1) % entry.styles.length]
-      if (type === 'clock') spec.mode = 'clock'
-      spec.style = next
-      persist()
-      pendingFocus = 'variant-' + type
-      render()
-      restoreFocus()
-      announce('「' + entry.title + '」换成' + (STYLE_LABELS[next] || next) + '款')
     }
 
     function layoutAll() {
@@ -4045,9 +3788,9 @@ window.__ModuleLoader__.load({
       if (frame) return
       frame = requestAnimationFrame(() => {
         frame = 0
-        // 每次重排顺手补一次宿主壳的隐藏：首屏那一刻 _sidebarCol / _handle /
-        // hero 文字这一组节点可能还没挂上来（宿主是分批渲染的），一次 applyChrome 漏掉的
-        // 元素之后没人再补 —— 真机上就出现过「侧边栏藏了一半、文字还在」。
+        // 每次重排顺手补一次宿主壳的隐藏：首屏那一刻 _handle / hero 文字这一组节点
+        // 可能还没挂上来（宿主是分批渲染的），一次 applyChrome 漏掉的元素之后没人再补 ——
+        // 真机上就出现过「把手藏了一半、标题还在」。
         // applyChrome 对已记过的元素是幂等的（framePatches.has 直接 continue）。
         applyChrome(false)
         layoutAll()
@@ -4089,15 +3832,19 @@ window.__ModuleLoader__.load({
     }
 
     function dispose() {
+      closeMenu()
       stopClock()
       stopVoice()
+      stopAutoRead()
+      stopSpeech()
       if (notesTimer) { clearTimeout(notesTimer); notesTimer = 0 }
       if (source) { source.close(); source = null }
       if (frame) { cancelAnimationFrame(frame); frame = 0 }
+      stopSidebarWait()
       if (observer) { observer.disconnect(); observer = null }
       document.removeEventListener('visibilitychange', onVisibilityChange)
-      document.removeEventListener('keydown', onFloatingKeyDown)
-      document.removeEventListener('pointerdown', onFloatingPointerDown, true)
+      document.removeEventListener('keydown', onGlobalKeyDown)
+      hostCtx = null
       window.removeEventListener('resize', scheduleLayout)
       // 卸载时必须把宿主的骨架与文字还回去 —— 否则插件一卸，侧边栏就永远没了。
       if (framePatches.size > 0) restoreChrome()
@@ -4130,7 +3877,7 @@ window.__ModuleLoader__.load({
     //   4. hooks 只在组件顶层调用（本层没有 hook，纯函数组件）。
     const WHALE_PATH = 'M10 0h2v1h-2zM15 0h2v1h-2zM3 1h9v1h-9zM15 1h3v1h-3zM22 1h1v1h-1zM2 2h10v1h-10zM15 2h8v1h-8zM1 3h12v1h-12zM15 3h8v1h-8zM1 4h13v1h-13zM16 4h6v1h-6zM0 5h15v1h-15zM17 5h4v1h-4zM0 6h2v1h-2zM4 6h16v1h-16zM0 7h2v1h-2zM7 7h6v1h-6zM14 7h5v1h-5zM0 8h2v1h-2zM8 8h11v1h-11zM0 9h2v1h-2zM9 9h5v1h-5zM15 9h4v1h-4zM0 10h3v1h-3zM10 10h8v1h-8zM0 11h3v1h-3zM10 11h8v1h-8zM1 12h3v1h-3zM7 12h2v1h-2zM11 12h6v1h-6zM2 13h3v1h-3zM7 13h3v1h-3zM12 13h5v1h-5zM2 14h10v1h-10zM13 14h5v1h-5zM4 15h14v1h-14zM5 16h8v1h-8z'
 
-    // 19 个内联图标，统一 24×24、stroke=currentColor —— 不引外部资源、不引 npm 包。
+    // 内联图标表，统一 24×24、stroke=currentColor —— 不引外部资源、不引 npm 包。
     const ICONS = {
       board: 'M3 5h18v14H3zM3 9h18',
       gauge: 'M4 18a8 8 0 0 1 16 0M12 14l4-4',
@@ -4153,6 +3900,7 @@ window.__ModuleLoader__.load({
       pause: 'M9 5v14M15 5v14',
       retry: 'M4 12a8 8 0 0 1 14-5M18 3v4h-4M20 12a8 8 0 0 1-14 5M6 21v-4h4',
       notes: 'M5 4h14v16H5zM8 8h8M8 12h8M8 16h5',
+      check: 'M4 12l5 5L20 6',
     }
 
     // 无 React 时所有组件返回 null：绝不抛，只让这一层安静缺席。
@@ -4172,6 +3920,255 @@ window.__ModuleLoader__.load({
         'aria-hidden': 'true',
         focusable: 'false',
       }, h('path', { d: ICONS[name] || ICONS.board }))
+    }
+
+    // ── Butler 工作区入口 ───────────────────────────────────────────────
+    //
+    // 宿主把工作区与导航都给成了服务：uiWorkspace（选会话 / 建目录）与 workspaces（建工作区）。
+    // 这里只做三件事：把 Butler 主会话放进一个独立工作区、记住它的 sessionId、给一个进去的入口。
+    // 不抢启动：mount 时不碰当前会话，只有点按钮或按 ⌘/Ctrl+Shift+B 才导航。
+    let hostCtx = null
+
+    // 服务必须是「可选」地取：直接 ctx.uiWorkspace 在未注入时会抛（cordis 的 proxy trap），
+    // 所以先走反射层的宽松取值，再退回直接读属性。拿不到就返回 null，由调用方降级。
+    function serviceOf(name) {
+      if (!hostCtx) return null
+      try {
+        if (hostCtx.reflect && typeof hostCtx.reflect.get === 'function') {
+          const found = hostCtx.reflect.get(name, false)
+          if (found) return found
+        }
+      } catch (error) {
+        // 反射层也拿不到就继续往下试，不在这里抛。
+      }
+      try {
+        const direct = hostCtx[name]
+        if (direct) return direct
+      } catch (error) {
+        // 未注入的服务名在这里会抛：当作没有。
+      }
+      return null
+    }
+
+    // ── 启动时收起一次宿主侧栏（电视场景）────────────────────────────────
+    //
+    // 为什么只切一次：宿主每次换会话、每次热重载都会重挂客户端插件，mount 时就切的话
+    // 用户手一按 ⌘B 打开，下一次重挂又给收回去 —— 那不是「默认收起」，是「不许打开」。
+    // 所以整条路径只有一个一次性开关：sessionStorage 记「已经切过」，置位就彻底不再进。
+    //
+    // 为什么先读状态再切：宿主自己可能已经（或用户手动）把侧栏收起来了，这时候再 toggle
+    // 等于把它打开 —— 正是反效果。判据是 AppFrame 上的 data-sidebar-collapsed 属性，
+    // 它只在收起时出现（正常态直接没有这个属性）。
+    //
+    // 拿不到 layout 服务、拿不到 sessionStorage、骨架 2 秒还没挂上：一律静默退出。
+    // 这条路径不该在用户的界面上留下任何痕迹 —— 不能弹窗，也不该抢读屏。
+    const SIDEBAR_ONCE_KEY = 'dsh.butler.sidebar.collapsed.v1'
+    const SIDEBAR_WAIT_MS = 2000
+    let sidebarWaitFrame = 0
+    let sidebarWaitStart = 0
+
+    // sessionStorage 在隐私模式 / 沙箱 iframe 里可能直接抛（访问本身就抛），所以连取都要包起来。
+    function sidebarOnceStore() {
+      try {
+        if (typeof sessionStorage === 'undefined' || !sessionStorage) return null
+        return sessionStorage
+      } catch (error) {
+        return null
+      }
+    }
+
+    function sidebarCollapsedNow() {
+      try {
+        return Boolean(document.querySelector('[data-sidebar-collapsed]'))
+      } catch (error) {
+        return false
+      }
+    }
+
+    function stopSidebarWait() {
+      if (sidebarWaitFrame) { cancelAnimationFrame(sidebarWaitFrame); sidebarWaitFrame = 0 }
+    }
+
+    // 一次性、可关、可降级。**不要**把它挂到 resize 或 MutationObserver 上：那是轮询。
+    function ensureSidebarCollapsedOnce() {
+      if (state.autoCollapseSidebar !== true) return
+      const store = sidebarOnceStore()
+      // 已经切过就彻底退出：用户之后按 ⌘B 打开，不该被我们再收回去。
+      try {
+        if (store && store.getItem(SIDEBAR_ONCE_KEY) === '1') return
+      } catch (error) {
+        // 读不了就当没切过，下面照常尝试（写也会失败，所以最多切一次不会重复）。
+      }
+      // 万一上一次 apply 没走 dispose（热重载），先把上一轮的等待帧收掉，别叠两条。
+      stopSidebarWait()
+      sidebarWaitStart = Date.now()
+      // 骨架是宿主渲染的，apply 这一刻通常还没挂上。用 rAF 等它，最多 SIDEBAR_WAIT_MS。
+      // 不用 setTimeout：本文件的「零定时轮询」纪律只留了便签 debounce 与请求中止器两处。
+      const step = () => {
+        sidebarWaitFrame = 0
+        if (!document.querySelector('[class*="_frame"]')) {
+          if (Date.now() - sidebarWaitStart >= SIDEBAR_WAIT_MS) return
+          sidebarWaitFrame = requestAnimationFrame(step)
+          return
+        }
+        // 宿主已经收着了：不再 toggle，只把一次性开关置位，免得下次重挂又来一趟。
+        if (sidebarCollapsedNow()) {
+          try { if (store) store.setItem(SIDEBAR_ONCE_KEY, '1') } catch (error) { /* 写不进就算了 */ }
+          return
+        }
+        const layout = serviceOf('layout')
+        if (!layout || typeof layout.toggleSidebar !== 'function') {
+          // 拿不到服务必须降级：只 warn 一次，不重试、不弹窗、不 announce。
+          console.warn('[dsh-butler] 宿主没有 layout 服务，启动时收起侧栏这一步跳过')
+          return
+        }
+        try {
+          layout.toggleSidebar()
+          if (store) store.setItem(SIDEBAR_ONCE_KEY, '1')
+        } catch (error) {
+          console.warn('[dsh-butler] 收起侧栏失败：' + messageOf(error))
+        }
+      }
+      sidebarWaitFrame = requestAnimationFrame(step)
+    }
+
+    // 任何东西（字符串 / Error / 宿主 RPC 错误）都能翻成一句人能读的话。
+    function messageOf(error) {
+      if (!error) return '未知原因'
+      if (typeof error === 'string') return error
+      if (error.rpcError && typeof error.rpcError.message === 'string' && error.rpcError.message) {
+        return error.rpcError.message
+      }
+      if (typeof error.message === 'string' && error.message) return error.message
+      return String(error)
+    }
+
+    // 缺服务时给一句能显示在 title 上的原因；齐了就返回空串。
+    function missingServicesText(ui, workspaces) {
+      const missing = []
+      if (!ui || typeof ui.openSession !== 'function' || typeof ui.connectWorkspace !== 'function') missing.push('uiWorkspace')
+      if (!workspaces || typeof workspaces.create !== 'function') missing.push('workspaces')
+      if (missing.length === 0) return ''
+      return '宿主没有提供 ' + missing.join(' / ') + ' 服务，进不了 Butler 工作区'
+    }
+
+    // 路径工具：宿主回的设置文件路径是绝对路径，两个平台都得认。
+    function parentDir(path) {
+      const value = typeof path === 'string' ? path : ''
+      if (!value) return ''
+      const cut = Math.max(value.lastIndexOf('/'), value.lastIndexOf('\\'))
+      if (cut <= 0) return ''
+      const head = value.slice(0, cut)
+      // Windows 盘根（C:\）保留分隔符，别把 'C:' 当成可写目录。
+      return head.length === 2 && head.charAt(1) === ':' ? head + '\\' : head
+    }
+
+    function joinPath(dir, name) {
+      if (!dir) return name
+      const last = dir.slice(-1)
+      if (last === '/' || last === '\\') return dir + name
+      return dir + (dir.indexOf('\\') >= 0 && dir.indexOf('/') < 0 ? '\\' : '/') + name
+    }
+
+    // createDirectory 撞到已有目录时抛 directory-exists：那正是我们要的结果，吞掉。
+    function isDirectoryExists(error) {
+      if (!error) return false
+      const code = error.rpcError && error.rpcError.code ? error.rpcError.code : error.code
+      if (code === 'directory-exists') return true
+      return messageOf(error).indexOf('already exists') >= 0
+    }
+
+    // 会话还在不在：拿不到会话列表时返回 null（不知道），别把「不知道」当成「不在」。
+    function sessionKnown(ui, sessionId) {
+      try {
+        const store = ui && ui.sessions ? ui.sessions : null
+        const list = store && store.list && typeof store.list.getSnapshot === 'function' ? store.list : null
+        const snapshot = list ? list.getSnapshot() : null
+        if (!snapshot || !Array.isArray(snapshot.ids)) return null
+        return snapshot.ids.indexOf(sessionId) >= 0
+      } catch (error) {
+        return null
+      }
+    }
+
+    // 纯读一次设置：只要 path（定位 $DSH_HOME）与 butlerSessionId（上次记下的主会话）。
+    async function readButlerSettings() {
+      const data = await callBridge('settings', {})
+      return isPlainObject(data) ? data : {}
+    }
+
+    // 把主会话编号落盘。写不进去必须抛：不能让用户以为下次还能直接进来。
+    async function saveButlerSessionId(sessionId) {
+      let data = null
+      try {
+        data = await callBridge('settings', { butlerSessionId: sessionId })
+      } catch (error) {
+        throw new Error('工作区建好了，但主会话没记下（' + messageOf(error) + '）；再点一次可以重试')
+      }
+      const stored = data && isPlainObject(data.settings) ? textOf(data.settings.butlerSessionId) : ''
+      if (data.saved !== true || stored !== sessionId) {
+        throw new Error('工作区建好了，但主会话没记下（设置文件没确认写入）；再点一次可以重试')
+      }
+      return true
+    }
+
+    // 首启：建目录 → 建工作区（幂等）→ 拿一个空白主会话 → 记下 sessionId。
+    async function buildButlerWorkspace(ui, workspaces, data) {
+      // 设置文件是 <$DSH_HOME>/butler/settings.json，往上两级就是 $DSH_HOME；路径空着就不猜。
+      const settingsPath = textOf(data && data.path)
+      const home = settingsPath ? parentDir(parentDir(settingsPath)) : ''
+      if (!home) {
+        throw new Error('拿不到宿主的数据目录，不知道 Butler 工作区该建在哪；这次没有建')
+      }
+      const dir = joinPath(home, 'butler-workspace')
+      try {
+        await ui.createDirectory(home, 'butler-workspace')
+      } catch (error) {
+        if (!isDirectoryExists(error)) throw error
+      }
+      const workspace = await workspaces.create({ path: dir })
+      const workspaceId = workspace && typeof workspace.workspaceId === 'string' ? workspace.workspaceId : ''
+      if (!workspaceId) throw new Error('工作区建好了，但宿主没回工作区编号；这次没有记主会话')
+      const sessionId = await ui.connectWorkspace(workspaceId)
+      const id = typeof sessionId === 'string' ? sessionId : ''
+      if (!id) throw new Error('工作区建好了，但宿主没回主会话编号；这次没有记')
+      await saveButlerSessionId(id)
+      return id
+    }
+
+    // 进入 Butler 工作区：记过且会话还在就直接进（不重建）；否则建一次再进。
+    async function enterButler() {
+      const ui = serviceOf('uiWorkspace')
+      const workspaces = serviceOf('workspaces')
+      const missing = missingServicesText(ui, workspaces)
+      if (missing) throw new Error(missing)
+      const data = await readButlerSettings()
+      const saved = data && isPlainObject(data.settings) ? textOf(data.settings.butlerSessionId) : ''
+      if (saved && sessionKnown(ui, saved) !== false) {
+        try {
+          ui.openSession(saved)
+          return saved
+        } catch (error) {
+          // 记下的会话已经不在了：往下重建一次并覆盖编号。
+        }
+      }
+      const sessionId = await buildButlerWorkspace(ui, workspaces, data)
+      ui.openSession(sessionId)
+      return sessionId
+    }
+
+    // 全局唤起键：⌘/Ctrl+Shift+B。只碰这一个组合，不抢 ⌘,（那是宿主设置页的）。
+    function onGlobalKeyDown(event) {
+      if (!event || event.defaultPrevented) return
+      if (!(event.metaKey || event.ctrlKey) || !event.shiftKey || event.altKey) return
+      const key = typeof event.key === 'string' ? event.key.toLowerCase() : ''
+      if (key !== 'b') return
+      event.preventDefault()
+      enterButler().then(() => {
+        announce('已进入 Butler 工作区')
+      }).catch((error) => {
+        announce('进不去 Butler 工作区：' + messageOf(error))
+      })
     }
 
     // 像素鲸鱼：单色 path（489 字符 / 229 格，viewBox 23×17），颜色由外层 color 决定，
@@ -4291,6 +4288,7 @@ window.__ModuleLoader__.load({
 
     let SealButton = function EmptySeal() { return null }
     let SettingsPage = function EmptySettings() { return null }
+    let ButlerEntry = function EmptyButlerEntry() { return null }
 
     if (h && React && typeof React.useState === 'function') {
       SealButton = function SealButton() {
@@ -4369,10 +4367,71 @@ window.__ModuleLoader__.load({
 
       SettingsPage = function SettingsPage() {
         const [, force] = React.useState(0)
+        // 破坏性动作的行内二次确认：'' = 没武装，'factory' / 'reflow' = 已经问过一次。
+        // 不用原生弹窗（打断键盘流、也跟不了宿主主题），就在原地把按钮字改成「确定？」，
+        // 再点一次才动手；点另一个按钮会把它换掉，不需要额外清态。
+        const [armed, setArmed] = React.useState('')
+        // 语音那两行要打字：风格提示与密钥。都是本地草稿，写盘是离开输入框 / 点存下时的事。
+        const [styleDraft, setStyleDraft] = React.useState(speechSettings.instruction)
+        const [speechKey, setSpeechKey] = React.useState('')
+        // 工作区健康：一行小字「正在跑 N 个会话 · 卡住 N 张单」。
+        // 端点缺哪项就少写哪段；两项都缺（T7 的 health 段整段没给）就返回空串、整行不画 ——
+        // 拿不到的时候写 0 是最容易骗人的一种错，这里宁可不写。
+        const healthTextOf = (data) => (isPlainObject(data) ? healthLine(data.health) : '')
+        const [health, setHealth] = React.useState(() => healthTextOf(dashboardState.data))
         React.useEffect(() => {
           settingsBump = () => force((value) => value + 1)
           return () => { settingsBump = null }
         }, [])
+        React.useEffect(() => {
+          // 能力快照到货时把风格输入框对齐一次：挂载那一刻语音设置往往还没读回来。
+          // 只在阶段变化时同步，用户正在打字不会被覆盖。
+          setStyleDraft(speechSettings.instruction)
+          // eslint-disable-next-line react-hooks/exhaustive-deps
+        }, [speechState.phase])
+        React.useEffect(() => {
+          // 已存的默认模型只读一次（失败留在 settingsState.error 里，由「读取设置」那行如实画，
+          // 不假装成「跟随宿主」）；渠道清单本来由 apply() 里那次 refreshPolicy 拉，
+          // 万一还没发出（比如设置页比封面层先挂）这里补一次。
+          if (settingsState.phase === 'idle') refreshSettings()
+          if (policyState.phase === 'idle') refreshPolicy()
+          // 只在挂载时判一次：之后由 settingsBump / 点击各自动作驱动重画。
+          // eslint-disable-next-line react-hooks/exhaustive-deps
+        }, [])
+        React.useEffect(() => {
+          // 仪表盘卡已经拉过一次就直接用那份快照，不为一行字再打一次桥；
+          // 已经拉到 ready 但 health 段整段没有的，也不再重试（T7 没给就是没有）。
+          if (dashboardState.phase === 'ready' || healthTextOf(dashboardState.data) !== '') return undefined
+          let alive = true
+          callBridge('dashboard', {}).then((data) => {
+            if (alive) setHealth(healthTextOf(data))
+          }).catch(() => {
+            // 拉不到就不显示这行：这里不写「0 个会话」，也不弹错。
+          })
+          return () => { alive = false }
+        }, [])
+
+        // 行内二次确认按钮：第一次点只把文案换成「确定？」，第二次才执行 run()。
+        const confirmButton = (id, label, run) => {
+          const ready = armed === id
+          return h('button', {
+            key: id,
+            type: 'button',
+            className: 'dbw-btn',
+            'data-armed': ready ? 'true' : 'false',
+            'aria-label': ready ? label + '：再点一次确定' : label,
+            title: ready ? '再点一次就真的执行' : label,
+            onClick: () => {
+              if (!ready) {
+                setArmed(id)
+                return
+              }
+              setArmed('')
+              run()
+              force((value) => value + 1)
+            },
+          }, ready ? '确定？' : label)
+        }
 
         const row = (label, hint, control, key) => h('div', { key, className: 'dbw-set-row' }, [
           h('div', { key: 'k', className: 'dbw-set-k' }, [
@@ -4392,11 +4451,320 @@ window.__ModuleLoader__.load({
         }, h('span', { className: 'dbw-switch-knob' }))
 
         const opened = new Set(visibleSpecs().map((spec) => typeOfSpec(spec)))
+        // 仪表盘卡先拉到就直接用它那份；没有再用自己这一次的结果。都空 → 整行不画。
+        const healthText = healthTextOf(dashboardState.data) || health
+
+        // ── 派活默认：渠道 / 模型 / 思考档位 ──────────────────────────────
+        // 真源是 /policy 里的 available.providers（渠道与模型的唯一来源，不另发请求）；
+        // 选中值存宿主 settings.json，点「存下这份默认」才写盘。
+        const available = policyState.phase === 'ready' && isPlainObject(policyState.data) &&
+          isPlainObject(policyState.data.available) ? policyState.data.available : null
+        const providers = availableProviders()
+        const channelDown = available && isPlainObject(available.unavailable) ? available.unavailable : null
+        const chosenProvider = providers.find((provider) => provider.id === settingsPick.provider) || null
+        const models = chosenProvider && Array.isArray(chosenProvider.models) ? chosenProvider.models : []
+        const chosenModel = models.find((model) => model.id === settingsPick.model) || null
+        const efforts = chosenModel && Array.isArray(chosenModel.efforts) ? chosenModel.efforts : []
+        // 渠道选出来了但一个模型都没有：存下去只会在派活时炸，所以直接禁掉保存。
+        const blocked = settingsPick.provider !== '' && models.length === 0
+        const dirty = !picksEqual(settingsPick, savedPick)
+        const reading = settingsState.phase === 'loading' || policyState.phase === 'loading'
+        const saveTone = blocked || saveNotice && saveNotice.ok === false
+          ? 'warn'
+          : saveNotice ? 'ok' : ''
+        const statusText = blocked
+          ? '渠道选出来了但零模型，存下去只会在派活时炸。换一家渠道，或者先给它补上模型映射。'
+          : saveNotice ? saveNotice.text : (dirty ? '未保存：' : '当前：') + pickSummary(settingsPick)
+
+        const selectBox = (key, value, options, onChange, disabled) => h('select', {
+          key,
+          className: 'dbw-set-select',
+          value,
+          disabled: disabled === true,
+          onChange: (event) => onChange(event.target.value),
+        }, options.map((option) => h('option', { key: option.value, value: option.value }, option.text)))
+
+        const reloadChannels = (key) => h('button', {
+          key,
+          type: 'button',
+          className: 'dbw-btn',
+          onClick: () => {
+            refreshPolicy()
+            force((value) => value + 1)
+          },
+        }, '重新加载')
+
+        // 这一行说明按优先级如实说话：读设置失败 > 读渠道清单失败 > 正在读 > 一个都没有 > 正常。
+        let channelHint = '「继承宿主」= 不改它，派活时按宿主当前的默认渠道走'
+        if (settingsState.phase === 'error') {
+          channelHint = '读不到已存的默认模型：' + settingsState.error
+        } else if (policyState.phase === 'error') {
+          channelHint = '读不到渠道清单：' + policyState.error
+        } else if (providers.length === 0 && reading) {
+          channelHint = '正在读渠道清单…'
+        } else if (channelDown) {
+          // 端明确回了 unavailable：把它的 code / message 原样摆出来，别概括成一句「出错了」。
+          channelHint = '读不到渠道清单：' + (textOf(channelDown.code) || '没给原因') +
+            (textOf(channelDown.message) ? ' · ' + textOf(channelDown.message) : '')
+        } else if (providers.length === 0) {
+          channelHint = '没有可用的渠道。宿主那边一个渠道都没配上，或者全都没连上。'
+        }
+
+        const channelRow = providers.length === 0
+          ? row('渠道', channelHint, reloadChannels('reload-channels'), 'dispatch-provider')
+          : row('渠道', channelHint, selectBox('provider', settingsPick.provider,
+            [{ value: '', text: '继承宿主（不改）' }].concat(providers.map((provider) => ({
+              value: provider.id,
+              text: textOf(provider.name) || provider.id,
+            }))),
+            (value) => {
+              // 换渠道就把模型与档位一起清空：旧渠道的模型 id 在新渠道里没有意义。
+              settingsPick = { provider: value, model: '', reasoningEffort: '' }
+              saveNotice = null
+              force((next) => next + 1)
+            }), 'dispatch-provider')
+
+        const modelsMissing = settingsPick.provider === '' || models.length === 0
+        const modelHint = settingsPick.provider === ''
+          ? '先选一家渠道，或者就用「继承宿主」'
+          : models.length === 0
+            ? '这家渠道没有返回任何模型。换一家渠道，或者为它补上模型映射。'
+            : chosenProvider && chosenProvider.truncated === true
+              ? '「不指定」= 用这家渠道自己的默认模型；这家渠道模型太多，只列了前 12 个'
+              : '「不指定」= 用这家渠道自己的默认模型'
+        const modelRow = row('模型', modelHint, selectBox('model', settingsPick.model,
+          modelsMissing
+            ? [{ value: '', text: settingsPick.provider === '' ? '先选渠道' : '这家渠道没有模型' }]
+            : [{ value: '', text: '不指定' }].concat(models.map((model) => ({
+                value: model.id,
+                text: textOf(model.name) || model.id,
+              }))),
+          (value) => {
+            // 换模型同理：档位表是模型自己的，留着上一家的值只会被静默忽略。
+            settingsPick = { provider: settingsPick.provider, model: value, reasoningEffort: '' }
+            saveNotice = null
+            force((next) => next + 1)
+          }, modelsMissing), 'dispatch-model')
+
+        const effortsMissing = modelsMissing || !chosenModel || efforts.length === 0
+        const effortHint = !chosenModel
+          ? '先选一个模型，才有它的思考档位可选'
+          : efforts.length === 0
+            ? '这个模型没有可选的思考档位，保存后按它的默认档跑'
+            : '档位越高想得越久；拿不准就留默认档'
+        const effortRow = row('思考档位', effortHint, selectBox('effort', settingsPick.reasoningEffort,
+          effortsMissing
+            ? [{
+                value: '',
+                text: chosenModel && efforts.length === 0 ? '没有可选档位' : '先选模型',
+              }]
+            : [{ value: '', text: '用这个模型的默认档' }].concat(efforts.map((effort) => ({
+                value: effort.id,
+                text: textOf(effort.name) || effort.id,
+              }))),
+          (value) => {
+            settingsPick = {
+              provider: settingsPick.provider,
+              model: settingsPick.model,
+              reasoningEffort: value,
+            }
+            saveNotice = null
+            force((next) => next + 1)
+          }, effortsMissing), 'dispatch-effort')
+
+        const dispatchSaveRow = row('存下这份默认',
+          '写进宿主设置：之后新建的子会话按这份渠道 / 模型 / 档位派活',
+          [
+            h('button', {
+              key: 'save-defaults',
+              type: 'button',
+              className: 'dbw-btn',
+              disabled: !dirty || blocked || reading,
+              onClick: () => {
+                saveSettingsPick()
+                force((value) => value + 1)
+              },
+            }, '保存'),
+            h('button', {
+              key: 'reread-defaults',
+              type: 'button',
+              className: 'dbw-btn',
+              onClick: () => {
+                refreshSettings()
+                force((value) => value + 1)
+              },
+            }, '重新读设置'),
+          ], 'dispatch-save')
+
+        // ── 语音朗读 ──────────────────────────────────────────────────────
+        // 合成在宿主进程里做（小米 MiMo），浏览器这侧只收一段 MP3 —— 密钥同样是
+        // 宿主的事，这里永远不回显。没配密钥的机器上不装作能念，直接走系统语音，
+        // 行里也如实写清楚，省得用户对着一个没声的开关猜。
+        const voices = speechVoices()
+        const voiceValue = speechSettings.voice || (voices.length > 0 ? voices[0].value : '')
+        let speechHint = '关着：不念。打开后云端合成不成时自动退回系统语音'
+        if (speechSettings.enabled) {
+          speechHint = speechConfigured()
+            ? '云端合成已就绪' + (voiceValue ? '：' + voiceValue : '')
+            : '还没配小米密钥，念的时候走系统语音（下面这一节可以配）'
+        }
+        if (speechState.phase === 'loading') speechHint = '正在读语音能力…'
+        else if (speechState.phase === 'error') speechHint = '读不到语音能力：' + speechState.error
+        const speechTone = speechNotice && speechNotice.ok === false ? 'warn' : (speechNotice ? 'ok' : '')
+        const speechLine = speechNotice
+          ? speechNotice.text
+          : (speechSettings.enabled === true ? '开着的' : '关着的')
+
+        const speechEnabledRow = row('语音朗读', speechHint,
+          toggle(speechSettings.enabled === true, (next) => {
+            speechNotice = null
+            saveSpeech({ enabled: next })
+            force((value) => value + 1)
+          }, 'speech-enabled'), 'speech-enabled')
+
+        // 自动朗读的判据是宿主那句 [data-chat-running] 消失，不是「界面上有新文字」——
+        // 后者在流式输出时每帧都成立，会把一段话念成几十段。
+        const autoReadRow = row('自动朗读', '每轮助手说完自动念一遍；判据是宿主的「正在跑」标记消失',
+          toggle(speechSettings.autoPlay === true, (next) => {
+            speechNotice = null
+            saveSpeech({ autoPlay: next })
+            force((value) => value + 1)
+          }, 'speech-autoplay'), 'speech-autoplay')
+
+        const voiceRow = row('音色', '云端合成用哪个嗓子；换一款立刻生效',
+          selectBox('speech-voice', voiceValue,
+            voices.map((item) => ({
+              value: item.value,
+              text: item.summary ? item.label + '（' + item.summary + '）' : item.label,
+            })),
+            (value) => {
+              speechNotice = null
+              saveSpeech({ voice: value })
+              force((next) => next + 1)
+            }), 'speech-voice')
+
+        const rateRow = row('语速', '快一点能听完更长的内容，慢一点更好跟',
+          selectBox('speech-rate', String(speechSettings.rate),
+            SPEECH_RATES.map((rate) => ({ value: String(rate), text: rate + '×' })),
+            (value) => {
+              speechNotice = null
+              saveSpeech({ rate: Number(value) })
+              force((next) => next + 1)
+            }), 'speech-rate')
+
+        const volumeRow = row('音量', '只影响管家念出来的声音，不动宿主的提示音',
+          selectBox('speech-volume', String(speechSettings.volume),
+            SPEECH_VOLUMES.map((volume) => ({ value: String(volume), text: Math.round(volume * 100) + '%' })),
+            (value) => {
+              speechNotice = null
+              saveSpeech({ volume: Number(value) })
+              force((next) => next + 1)
+            }), 'speech-volume')
+
+        // 风格是自由文字（「温柔一点」「语速慢一些」），只在离开输入框时写盘 ——
+        // 每敲一个字存一次会在宿主那边写成几十个请求。
+        const commitStyle = () => {
+          const next = styleDraft.trim()
+          if (next === speechSettings.instruction) return
+          speechNotice = null
+          saveSpeech({ instruction: next })
+        }
+        const commitKey = () => {
+          const key = speechKey.trim()
+          if (!key) return
+          speechNotice = null
+          saveSpeech({ apiKey: key }).then(() => {
+            // 存下就从界面上抹掉：留在输入框里，下次截图或投屏就把它带出去了。
+            setSpeechKey('')
+            force((value) => value + 1)
+          })
+        }
+        const styleRow = row('朗读风格', '一句语气提示，例如「温柔一点、语速慢一些」；留空就按默认语气',
+          h('input', {
+            key: 'speech-style',
+            className: 'dbw-set-input',
+            type: 'text',
+            value: styleDraft,
+            placeholder: '例如：温柔一点',
+            maxLength: SPEECH_INSTRUCTION_MAX,
+            onChange: (event) => setStyleDraft(event.target.value),
+            onBlur: commitStyle,
+            onKeyDown: (event) => {
+              if (event.key !== 'Enter') return
+              event.preventDefault()
+              commitStyle()
+            },
+          }), 'speech-style')
+
+        // 密钥框的 value 永远是本地那串临时输入，绝不从端上取回来 —— 端上根本没有明文。
+        const keyRow = row('小米密钥', speechHasKey() ? '已保存；重新输入可以替换' : '还没配，云端合成用不了',
+          [
+            h('input', {
+              key: 'speech-key',
+              className: 'dbw-set-input',
+              type: 'password',
+              value: speechKey,
+              placeholder: speechHasKey() ? '已保存（重新输入可替换）' : '未配置',
+              autoComplete: 'off',
+              onChange: (event) => setSpeechKey(event.target.value),
+              onKeyDown: (event) => {
+                if (event.key !== 'Enter') return
+                event.preventDefault()
+                commitKey()
+              },
+            }),
+            h('button', {
+              key: 'speech-key-save',
+              type: 'button',
+              className: 'dbw-btn',
+              disabled: speechKey.trim() === '',
+              onClick: commitKey,
+            }, '存下'),
+            h('button', {
+              key: 'speech-key-clear',
+              type: 'button',
+              className: 'dbw-btn',
+              onClick: () => {
+                speechNotice = null
+                saveSpeech({ clearApiKey: true }).then(() => {
+                  setSpeechKey('')
+                  force((value) => value + 1)
+                })
+              },
+            }, '清除'),
+          ], 'speech-key')
+
+        const tryRow = row('试听', '念一句固定的开场白，确认音量与音色',
+          [
+            h('button', {
+              key: 'speech-try',
+              type: 'button',
+              className: 'dbw-btn',
+              onClick: () => {
+                if (speechSettings.enabled !== true) {
+                  announce('先把「语音朗读」打开')
+                  return
+                }
+                sayText('你好，我是管家。')
+              },
+            }, '试听'),
+            h('button', {
+              key: 'speech-stop',
+              type: 'button',
+              className: 'dbw-btn',
+              onClick: () => {
+                stopSpeech()
+                announce('已停下')
+              },
+            }, '停一下'),
+          ], 'speech-try')
 
         return h('div', { className: 'dbw-set' }, [
           h('div', { key: 'title', className: 'dbw-set-title' }, '管家界面'),
           h('div', { key: 'lead', className: 'dbw-set-lead' },
             '主页会话只做 Butler：派单、建团队、分任务。数据卡与小组件都在这里管。'),
+          // 工作区健康一行：只在端点真给了数字时出现（见 healthLine）。
+          healthText ? h('div', { key: 'health', className: 'dbw-set-health' }, healthText) : null,
 
           // 「打开管家界面」这一行删了。那个开关长在界面里 —— 一旦关掉，设置面板本身也跟着
           // 消失，用户再也点不回来（实测存档里留着 enabled:false，重启后整层界面全无）。
@@ -4410,15 +4778,33 @@ window.__ModuleLoader__.load({
               force((value) => value + 1)
             }), 'lampbar'),
 
-          row('布局', '把四张默认卡与所有小组件的位置尺寸恢复出厂值',
-            h('button', {
-              type: 'button',
-              className: 'dbw-btn',
-              onClick: () => {
+          // 侧栏收起是「一次性的默认动作」，不是常驻状态：宿主自己就是侧栏的主人，
+          // 我们只在第一次挂载时帮着收一次，之后用户怎么用都随他（⌘B 照常）。
+          row('启动时收起侧栏', '只收一次：第一次挂载时如果侧栏还开着就收起来，之后按 ⌘B 开就是开着',
+            toggle(state.autoCollapseSidebar !== false, (next) => {
+              state.autoCollapseSidebar = next
+              // 重新打开开关就清掉一次性标记：否则用户关掉再打开，要等到清缓存才生效。
+              if (next) {
+                const store = sidebarOnceStore()
+                try { if (store) store.removeItem(SIDEBAR_ONCE_KEY) } catch (error) { /* 清不掉就等下次 */ }
+              }
+              persist()
+              force((value) => value + 1)
+            }), 'sidebar'),
+
+          // 布局这一行给两个动作，都带行内二次确认（点一次变「确定？」，再点才执行）：
+          //   「恢复出厂三卡」= 卡片集合回到默认那三张，关掉的打开、自己加的移除、几何全回出厂；
+          //   「只排当前这些卡」= 一张都不增不减，只把位置尺寸排回出厂值。
+          // 早先只有前者的一半语义（清了 extra 却叫「重置布局」），现在两颗按钮各说各做的。
+          row('布局', '「恢复出厂三卡」把组件集合与位置一起还原；「只排当前这些卡」不动集合，只重排位置',
+            [
+              confirmButton('factory', '恢复出厂三卡', () => {
+                restoreFactoryLayout()
+              }),
+              confirmButton('reflow', '只排当前这些卡', () => {
                 resetLayout()
-                force((value) => value + 1)
-              },
-            }, '重置布局'), 'layout'),
+              }),
+            ], 'layout'),
 
           row('便签', '清掉本机存的那段文字，不动任何工单',
             h('button', {
@@ -4427,18 +4813,68 @@ window.__ModuleLoader__.load({
               onClick: () => {
                 saveNotes('')
                 renderAllOfType('notes')
-                renderAllOfType('clock')
                 announce('便签已清空')
                 force((value) => value + 1)
               },
             }, '清空便签'), 'notes'),
+
+          row('麦克风', '灯柱跟随官方语音输入：在输入框旁按下麦克风键开始说话，灯柱就跟着电平走',
+            h('button', {
+              type: 'button',
+              className: 'dbw-btn',
+              onClick: () => {
+                startVoice()
+                force((value) => value + 1)
+              },
+            }, voice.observer && voice.active ? '停止跟随' : '麦克风跟随'), 'voice'),
+
+          h('div', { key: 'speech-title', className: 'dbw-set-section' }, '语音朗读'),
+          h('div', { key: 'speech-lead', className: 'dbw-set-lead' },
+            '管家把话说出来。云端合成（小米 MiMo）与系统语音二选一，云端不通就自动退回系统语音。'),
+          speechEnabledRow,
+          autoReadRow,
+          voiceRow,
+          rateRow,
+          volumeRow,
+          styleRow,
+          keyRow,
+          tryRow,
+          h('div', { key: 'speech-status', className: 'dbw-set-status', 'data-tone': speechTone }, speechLine),
+
+          row('Butler 工作区', '单独一个工作区，里面只有 Butler 主会话；点按钮或按 ⌘/Ctrl+Shift+B 进去',
+            h('button', {
+              type: 'button',
+              className: 'dbw-btn',
+              onClick: () => {
+                enterButler().then(() => {
+                  announce('已进入 Butler 工作区')
+                }).catch((error) => {
+                  announce('进不去 Butler 工作区：' + messageOf(error))
+                })
+              },
+            }, '进入 Butler 工作区'), 'workspace'),
+
+          // 派活默认：这三行是为「新建子会话那一刻」准备的 —— 那时没人能点下拉，
+          // 所以选择必须在派活之前就写进宿主设置里。
+          h('div', { key: 'dispatch-title', className: 'dbw-set-section' }, '派活默认'),
+          h('div', { key: 'dispatch-lead', className: 'dbw-set-lead' },
+            'Butler 建子会话时用这份渠道 / 模型 / 思考档位。不选就是跟随宿主。'),
+          channelRow,
+          modelRow,
+          effortRow,
+          dispatchSaveRow,
+          // 状态行单独一条：保存结果（成功与失败）都落在这里，也念给读屏。
+          h('div', { key: 'dispatch-status', className: 'dbw-set-status', 'data-tone': saveTone },
+            statusText),
 
           h('div', { key: 'widgets-title', className: 'dbw-set-section' }, '小组件'),
           ...Object.keys(WIDGET_TYPES).map((type) => {
             const entry = WIDGET_TYPES[type]
             const specs = visibleSpecs().filter((spec) => typeOfSpec(spec) === type)
             const on = opened.has(type)
-            return row(entry.title, specs.length > 1 ? '开了 ' + specs.length + ' 个' : '',
+            // 同一个类型可以开多张：开关只管「有没有开着」，右边这颗＋再要一张。
+            // 早先只能在自造浮层的画廊里加第二张，那个浮层已经拆了，能力搬到这里。
+            return row(entry.title, specs.length > 1 ? '开了 ' + specs.length + ' 个' : '', [
               toggle(on, (next) => {
                 if (next) {
                   addBuiltin(type)
@@ -4447,8 +4883,55 @@ window.__ModuleLoader__.load({
                   if (spec) removeWidget(spec.key)
                 }
                 force((value) => value + 1)
-              }), 'widget-' + type)
+              }, 'widget-' + type),
+              h('button', {
+                key: 'add',
+                type: 'button',
+                className: 'dbw-btn',
+                'aria-label': '再加一个' + entry.title,
+                title: '再加一个' + entry.title,
+                onClick: () => {
+                  addBuiltin(type)
+                  force((value) => value + 1)
+                },
+              }, '＋'),
+            ], 'widget-' + type)
           }),
+        ])
+      }
+
+      // 侧栏底部入口：一个「Butler」按钮。wide=false（侧栏收起）时只留图标。
+      // 拿不到宿主服务时按钮照样在，但按不动、title 说明原因 —— 不假装成功。
+      ButlerEntry = function ButlerEntry(props) {
+        const wide = !props || props.wide !== false
+        const [busy, setBusy] = React.useState(false)
+        const blocked = missingServicesText(serviceOf('uiWorkspace'), serviceOf('workspaces'))
+        const go = () => {
+          if (busy) return
+          if (blocked) {
+            announce(blocked)
+            return
+          }
+          setBusy(true)
+          enterButler().then(() => {
+            announce('已进入 Butler 工作区')
+          }).catch((error) => {
+            announce('进不去 Butler 工作区：' + messageOf(error))
+          }).then(() => {
+            setBusy(false)
+          })
+        }
+        return h('button', {
+          type: 'button',
+          className: 'dbw-entry',
+          'data-wide': wide ? 'true' : 'false',
+          'data-blocked': blocked ? 'true' : 'false',
+          'aria-label': 'Butler 工作区',
+          title: blocked || '进入 Butler 工作区（⌘/Ctrl+Shift+B）',
+          onClick: go,
+        }, [
+          h('span', { key: 'icon' }, icon('board', wide ? 16 : 18)),
+          wide ? h('span', { key: 'label', className: 'dbw-entry-label' }, 'Butler') : null,
         ])
       }
     }
@@ -4508,6 +4991,12 @@ window.__ModuleLoader__.load({
         { name: 'settings.section', id: 'dsh-butler-settings', order: 140, label: '管家界面' },
         SettingsPage,
         'dsh-butler: settings page',
+      )
+      // 侧栏底部入口（list/root）：宿主把 wide 作为 prop 传进来，收起时只显示图标。
+      mount(
+        { name: 'sidebar.footer.action', id: 'dsh-butler-entry', order: 200, label: 'Butler' },
+        ButlerEntry,
+        'dsh-butler: workspace entry',
       )
     }
 
@@ -4578,8 +5067,7 @@ window.__ModuleLoader__.load({
             oy: spot.oy,
             w: spot.w,
             h: spot.h,
-            style: '',
-            mode: 'clock',
+            style: ''
           })
           state.hidden = state.hidden.filter((item) => item !== key)
           persist()
@@ -4619,7 +5107,12 @@ window.__ModuleLoader__.load({
     }
 
     function apply(ctx) {
+      // 记下宿主上下文：侧栏入口与设置页里的「进入 Butler 工作区」都要在点击时才取服务，
+      // 那时候已经离开 apply 了，只能靠这个引用。
+      hostCtx = ctx
       mountSlots(ctx)
+      // 侧栏收起必须在 mountSlots 之后：layout 服务要靠 hostCtx 才取得到。
+      ensureSidebarCollapsedOnce()
       installWidgetApi()
       injectStyle()
       ensureRoot()
@@ -4628,19 +5121,17 @@ window.__ModuleLoader__.load({
       refreshBoard()
       refreshPolicy()
       refreshAudit()
-      // 仪表盘与灯柱默认不在界面上；只在用户确实开了这类组件时才拉，免得每次启动多两次无用请求。
+      // 语音能力跟着一起读：设置页一打开就要知道有没有配密钥、能选哪些音色。
+      refreshSpeech()
+      // 仪表盘默认不在界面上（没这张卡就不拉），免得每次启动多一次无用请求；
+      // 灯柱是另一种：它不是小组件，判据是设置里的 lampbar 开关。
       refreshVisible('dashboard')
-      // 灯柱默认关着；开着才拉 /rate，判据在 refreshVisible 里（state.lampbar）。
+      // 灯柱默认开着（defaults() 里 lampbar: true）；关掉就不拉 /rate，
+      // 判据在 refreshVisible 里（state.lampbar）。
       refreshVisible('lampbar')
-      // 默认模型是用户在设置面板里选的，而面板里要拿它跟 /policy 的渠道清单对齐：
-      // 两个都拿到才画得出下拉。都不挂定时器，一次拉完就好。
-      refreshSettings().then(() => { if (panelOpen) render() })
       connectEvents()
       document.addEventListener('visibilitychange', onVisibilityChange)
-      // Esc 关面板/画廊、点浮层外面关掉：两块浮层共用，dispose 里成对摘掉。
-      // pointerdown 用捕获阶段，免得宿主的 React 把事件拦在半路。
-      document.addEventListener('keydown', onFloatingKeyDown)
-      document.addEventListener('pointerdown', onFloatingPointerDown, true)
+      document.addEventListener('keydown', onGlobalKeyDown)
       window.addEventListener('resize', scheduleLayout)
       // 观察节点进出（换会话时 hero 整块重挂）与宿主元素的 style/class 变化
       // （宿主的 React 重渲染会把我们塞进去的 display:none 一起写回去）。
@@ -4678,6 +5169,7 @@ window.__ModuleLoader__.load({
     // node 里直接调这两个纯函数验证避让与旧布局迁移，不必起浏览器。
     // 宿主只读 apply/inject/dispose，多出的键无副作用。
     // statusTone 也交出去：它是纯函数，node 侧要能直接验「11 个状态只归三档」。
-    return { apply, dispose, inject: ['slots'], placeCard, loadState, statusTone }
+    // 'layout' 只为一件事：启动时收起一次侧栏（ensureSidebarCollapsedOnce）。
+    return { apply, dispose, inject: ['slots', 'uiWorkspace', 'workspaces', 'layout'], placeCard, loadState, statusTone }
   }
 })

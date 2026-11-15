@@ -17,6 +17,8 @@
 
 import { CODES, fail } from '../lib/errors.js'
 import { subscribe } from '../lib/host-api.js'
+import { resolveWorkOrderRoot } from '../core/paths.js'
+import { butlerSessionOf, readSettings } from '../core/settings.js'
 import { renderReport } from '../surface/index.js'
 import {
   PHANTOM_EVENTS,
@@ -77,11 +79,67 @@ export function toUserMessage(report, workOrder) {
   })
 }
 
+/** 回流到主会话时，一句话结论最多留这么多字（后面截断加省略号）。 */
+export const BUTLER_ONE_LINE_MAX = 60
+
+/**
+ * 从 deps 里取「结果回流的那个主会话」。
+ *
+ * 三条来源，先显式后落盘：
+ *   1. `deps.settings`（装配期已经读出来的那份设置）；
+ *   2. `deps.workOrderRoot` → `readSettings()`（settings.json 与 work_orders 同级）；
+ *   3. 都没给就按 `$DSH_HOME` 派生落盘根再读（与 store 派生规则同一处，见 core/paths.js）。
+ * 读不到、读坏了，一律当「没配主会话」返回空串：回流是附加动作，读不到就不发，不报错。
+ *
+ * 第 3 条是为了「不改调用方也能生效」：`bridge.js` / `team-service.js` 调本函数时
+ * 不传 root（t6 写入范围不含那两个文件），派生兜底让真实部署照样能回流。
+ *
+ * @param {{ settings?: object, workOrderRoot?: string, logger?: object }} deps
+ * @returns {Promise<string>}
+ */
+export async function butlerSessionFor(deps = {}) {
+  if (deps.settings && typeof deps.settings === 'object') return butlerSessionOf(deps.settings)
+  let root = typeof deps.workOrderRoot === 'string' ? deps.workOrderRoot.trim() : ''
+  if (root === '') {
+    // 调用方没给 root（bridge.js / team-service.js 都没传）：按 $DSH_HOME 派生一次。
+    // 派生不出来就是「纯内存态也没有主会话」，照旧当没配。
+    const derived = resolveWorkOrderRoot({})
+    root = derived.ok === true ? derived.root : ''
+  }
+  if (root === '') return ''
+  try {
+    const stored = await readSettings(root)
+    return butlerSessionOf(stored && stored.settings)
+  } catch (error) {
+    // 设置文件读不了不该让终态报告失败：结果已经落盘，第一次投递也照旧。
+    if (deps.logger && typeof deps.logger.warn === 'function') {
+      deps.logger.warn(`读不到设置里的 butlerSessionId（${root}）：${error instanceof Error ? error.message : String(error)}`)
+    }
+    return ''
+  }
+}
+
+/**
+ * 给主会话的一句话（独立成句，上下文为空也能读）。
+ *
+ * @param {string} workOrderId
+ * @param {string} oneLine rendered.text 的第一行
+ * @param {string} outcome succeeded / failed
+ * @returns {string}
+ */
+export function butlerNoteOf(workOrderId, oneLine, outcome) {
+  const line = String(oneLine ?? '').trim().replace(/\s+/g, ' ')
+  const clipped = line.length > BUTLER_ONE_LINE_MAX ? `${line.slice(0, BUTLER_ONE_LINE_MAX)}…` : line
+  return `工单 ${workOrderId}：${clipped}（${outcome}）。要细看回会话。`
+}
+
 /**
  * 处理一条终态报告：验任务号 → 验推进者 → 落盘 → 渲染 → 唤醒。
  *
  * @param {{ workOrderId?: string, taskId?: string, outcome?: string, summary?: string[], evidence?: string[] }} report
- * @param {{ store?: object, logger?: object, deliver?: (sessionId: string, text: string) => Promise<object> | object }} deps
+ * @param {{ store?: object, logger?: object, deliver?: (sessionId: string, text: string) => Promise<object> | object, settings?: object, workOrderRoot?: string }} deps
+ *   `settings` / `workOrderRoot` 只用来找「结果回流的那个主会话」（`butlerSessionId`）：
+ *   给了 settings 就直接读，只给 workOrderRoot 就读同级的 settings.json，都没有就不回流。
  * @returns {Promise<object>}
  */
 export async function handleTerminalReport(report, deps = {}) {
@@ -176,11 +234,32 @@ export async function handleTerminalReport(report, deps = {}) {
     wakeError = '没有投递器（deliver 未注入），结果只落在盘上'
   }
 
+  // 5. 回流：再给 Butler 主会话一句结论。
+  //    这是**附加动作**：不推进状态、不改上面的 woken/wakeError、失败只 warn。
+  //    没有主会话（没配 / 配的就是原会话 / 没有投递器）就安静跳过 —— butlerWoken:false 不算错。
+  let butlerWoken = false
+  let butlerWakeError
+  if (typeof deliver === 'function') {
+    const butlerSession = await butlerSessionFor({ settings: deps.settings, workOrderRoot: deps.workOrderRoot, logger })
+    if (butlerSession !== '' && butlerSession !== originSession) {
+      try {
+        const again = await deliver(butlerSession, butlerNoteOf(workOrderId, rendered.text.split('\n')[0], outcome))
+        butlerWoken = !again || again.ok !== false
+        if (!butlerWoken) butlerWakeError = again && again.message ? again.message : '投递失败'
+      } catch (error) {
+        butlerWakeError = error instanceof Error ? error.message : String(error)
+      }
+    }
+  }
+
   if (logger) {
     if (woken && typeof logger.info === 'function') {
       logger.info(`终态报告已唤醒会话 ${originSession}（任务书 ${workOrderId} → ${target}）`)
     } else if (typeof logger.warn === 'function') {
       logger.warn(`唤醒失败（任务书 ${workOrderId} → ${originSession}）：${wakeError}；状态不回退，最多重试一次`)
+    }
+    if (butlerWakeError && typeof logger.warn === 'function') {
+      logger.warn(`回流主会话失败（任务书 ${workOrderId}）：${butlerWakeError}；这次结果已经投给 ${originSession}，不回退`)
     }
   }
 
@@ -196,6 +275,8 @@ export async function handleTerminalReport(report, deps = {}) {
     originSession,
     woken,
     wakeError,
+    butlerWoken,
+    butlerWakeError,
     text: rendered.text,
     oneLine: rendered.text.split('\n')[0],
     retryWakeOnce: !woken,

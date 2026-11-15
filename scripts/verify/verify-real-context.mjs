@@ -183,9 +183,9 @@ await guard('真 Context：apply 被调用且不抛错', async () => {
   }
 })
 
-await guard('真 Context：三条命令 + 三个工具注册成功', async () => {
+await guard('真 Context：三条命令 + 四个工具注册成功', async () => {
   return {
-    ok: stateA.commands.length === 3 && stateA.tools.length === 3,
+    ok: stateA.commands.length === 3 && stateA.tools.length === 4,
     evidence: `commands=${stateA.commands.length} tools=${stateA.tools.length}`,
   }
 })
@@ -195,7 +195,7 @@ await guard('真 Context：pluginTeam 服务真的挂上了', async () => {
   return { ok: Boolean(service), evidence: `ctx.get('pluginTeam') = ${service ? 'object' : 'undefined'}` }
 })
 
-await guard('真 Context：客户端桥八条路由注册成功', async () => {
+await guard('真 Context：客户端桥十二条路由注册成功（十条 exact + advance + beacon）', async () => {
   const expected = [
     'exact:/api/dsh-butler/board',
     'exact:/api/dsh-butler/dashboard',
@@ -205,6 +205,14 @@ await guard('真 Context：客户端桥八条路由注册成功', async () => {
     'exact:/api/dsh-butler/settings',
     'exact:/api/dsh-butler/presets',
     'exact:/api/dsh-butler/events',
+    // 语音两条是后加的读口，跟着 createBridgeRoutes 的返回顺序排在 events 之后
+    // （数组里最后两条）；下一条 advance 才是挂在数组外面的写口。
+    'exact:/api/dsh-butler/speech',
+    'exact:/api/dsh-butler/speech-capabilities',
+    // 第 3 批加的看板写口：不进 createBridgeRoutes 那十条，但在 webServer 上同样注册。
+    'exact:/api/dsh-butler/advance',
+    // 第 9 批 A 加的客户端自证信标：同样挂在数组外面，所以排在最后一条。
+    'exact:/api/dsh-butler/beacon',
   ]
   const actual = [...stateA.routes.keys()]
   // 等长比对，不是「包含」：少一条要红，多挂一条也要红。

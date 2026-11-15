@@ -17,6 +17,10 @@ import { readdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 
+// 卡住判定与 team-service.listWorkOrders 的 stalled 布尔同一份函数（state-machine.js），
+// 本模块只调用，不再抄第二份阈值与状态白名单。
+import { isStalledOrder } from '../core/state-machine.js'
+
 /** 快照结构版本：加字段升版本，消费方按版本分支。 */
 export const DASHBOARD_SCHEMA_VERSION = 1
 
@@ -55,6 +59,14 @@ export const UNAVAILABLE_REASONS = Object.freeze({
     '没有读到备份目录，也没有拿到快照清单：备份状态不可用。',
   snapshotList:
     '快照目录 $DSH_HOME/dsh-config-manager/snapshots 读不到：插件不调用宿主工具 config_list_snapshots，只读这个目录。',
+  runningSessions:
+    '宿主没把「正在跑的会话」清单交给仪表盘：会话运行时只有 sessions/<profile>/session-* 目录与 zstd 归档，没有可读的运行态清单，插件不扫目录瞎数，这一项留空。',
+  stalledOrders:
+    '工单根目录没有可读的 index.json：没有 status 与 updated_at 就算不出卡住几张，这一项留空（不填 0）。',
+  stalledOrdersNoClock:
+    '没有可信的时间基准（快照的 generatedAt 取不到）：24 小时阈值无从比较，卡住数留空（不填 0）。',
+  totalActiveOrders:
+    '队列积压算不出 open：没有可读的 index.json 就没有「未终结几张」，这一项留空（不填 0）。',
 })
 
 /**
@@ -375,6 +387,55 @@ export function aggregateBackup(input) {
   }
 }
 
+// 工作区健康：现在几个会话在跑、几张单卡住超过 24 小时、还有几张没终结。
+//
+// 三路真源各自独立判定，拿不到的那一项整个键不出现（另在 unavailable 里留一条原因），
+// 绝不填 0 冒充健康 —— 真的读到 0 条时才出 0。卡住的判定复用 state-machine.js 的
+// isStalledOrder：与 team-service.listWorkOrders 的 stalled 布尔是同一份函数与同一套阈值。
+//
+// @param {{ orders?: unknown, backlog?: any, runningSessions?: unknown, now?: unknown }} input
+// @returns {object}
+export function computeHealth(input = {}) {
+  const health = {}
+  const unavailable = {}
+  const backlog = input?.backlog
+  const orders = Array.isArray(input?.orders) ? input.orders : []
+  const now = typeof input?.now === 'number' && Number.isFinite(input.now) && input.now > 0 ? input.now : null
+
+  // 会话数只认调用方注入的、已经过滤好的「在跑」清单。本模块只读文件系统，
+  // 不扫 $DSH_HOME/sessions（那里只有 session-* 目录、zstd 归档与锁文件，没有运行态清单）。
+  if (Array.isArray(input?.runningSessions)) {
+    health.runningSessions = input.runningSessions.length
+  } else {
+    unavailable.runningSessions = UNAVAILABLE_REASONS.runningSessions
+  }
+
+  // 未终结张数与「队列积压」同一份口径（backlog.value.open），不另立第二套终结集合。
+  if (backlog !== undefined && backlog !== null && backlog.available === true && typeof backlog.value?.open === 'number') {
+    health.totalActiveOrders = backlog.value.open
+  } else {
+    unavailable.totalActiveOrders = typeof backlog?.reason === 'string' && backlog.reason !== ''
+      ? backlog.reason
+      : UNAVAILABLE_REASONS.totalActiveOrders
+  }
+
+  // 卡住张数：先看时间基准，再看工单清单可不可信（读失败时 0 条不能当作「没有工单」）。
+  if (now === null) {
+    unavailable.stalledOrders = UNAVAILABLE_REASONS.stalledOrdersNoClock
+  } else if (backlog === undefined || backlog === null || backlog.available !== true) {
+    unavailable.stalledOrders = typeof backlog?.reason === 'string' && backlog.reason !== ''
+      ? backlog.reason
+      : UNAVAILABLE_REASONS.stalledOrders
+  } else {
+    let count = 0
+    for (const order of orders) if (isStalledOrder(order, now)) count += 1
+    health.stalledOrders = count
+  }
+
+  health.unavailable = unavailable
+  health.basis = 'runningSessions 取宿主注入的在跑会话清单；totalActiveOrders 取队列积压的 open（status 不在 completed/cancelled/archived/done 的单数）；stalledOrders 取 isStalledOrder（confirmed/dispatched/running 且 updated_at 距今超过 24 小时，与看板的 stalled 布尔同一函数）。'
+  return health
+}
 /**
  * 把五路聚合结果拼成一张快照。纯函数：同样的输入必然得到同样的输出（含字段顺序）。
  *
@@ -407,6 +468,15 @@ export function buildSnapshot(input = {}) {
     metric('disk', '磁盘增长', disk),
     metric('backup', '备份状态', backup),
   ]
+
+  // 健康段与积压同源（同一份 orders、同一份 open 口径），时间基准用快照自己的 generatedAt，
+  // 不取新的 Date.now() —— 同一份输入两次调用必须逐字节一致。
+  const health = computeHealth({
+    orders: input.orders,
+    backlog,
+    runningSessions: input.runningSessions,
+    now: generatedAt,
+  })
 
   const ioErrors = Array.isArray(input.ioErrors) ? [...input.ioErrors] : []
   const degradedListing = ioErrors.length > 0 ? { code: 'E_DASHBOARD_PARTIAL_READ', messages: ioErrors } : null
@@ -441,6 +511,7 @@ export function buildSnapshot(input = {}) {
     mode: 'snapshot-on-open',
     readOnly: true,
     metrics,
+    health,
     ioErrors,
     degradedListing,
   }
@@ -645,7 +716,7 @@ export function createFsIo(options = {}) {
 /**
  * 采一次快照：并发只读四路，任何一路失败只记进 ioErrors，不抛。
  *
- * @param {{ io?: object, home?: string, workOrderRoot?: string, config?: object, logger?: object, snapshots?: any[] }} [runtime]
+ * @param {{ io?: object, home?: string, workOrderRoot?: string, config?: object, logger?: object, snapshots?: any[], runningSessions?: any[] }} [runtime]
  * @returns {Promise<object>}
  */
 export async function collectDashboard(runtime = {}) {
@@ -702,6 +773,9 @@ export async function collectDashboard(runtime = {}) {
     backupFiles: backupFiles ?? [],
     snapshotsError,
     directoriesError: errorOf('listBackupDirectories'),
+    // 在跑的会话清单只能由调用方注入（宿主 sessions 服务是进程内对象，本模块不碰宿主）；
+    // 没注入时健康段不给这个字段，也不填 0。
+    runningSessions: runtime.runningSessions,
     ioErrors,
   })
 }
@@ -787,6 +861,26 @@ export function renderDashboard(snapshot) {
     lines.push(`  ${item.label}：可用`)
   }
 
+
+  const health = snapshot?.health
+  if (health !== undefined && health !== null) {
+    const parts = []
+    if (typeof health.runningSessions === 'number') parts.push(`在跑会话 ${health.runningSessions} 个`)
+    if (typeof health.stalledOrders === 'number') parts.push(`卡住超 24 小时的工单 ${health.stalledOrders} 张`)
+    if (typeof health.totalActiveOrders === 'number') parts.push(`未终结工单 ${health.totalActiveOrders} 张`)
+    lines.push(`  工作区健康：${parts.length > 0 ? parts.join(' / ') : '三项都取不到'}`)
+    // 取不到的项逐条说清为什么，不写「暂无」也不写 0。
+    const unavailable = health.unavailable && typeof health.unavailable === 'object' ? health.unavailable : {}
+    if (typeof health.runningSessions !== 'number' && typeof unavailable.runningSessions === 'string') {
+      lines.push(`    在跑会话：不可用 —— ${unavailable.runningSessions}`)
+    }
+    if (typeof health.stalledOrders !== 'number' && typeof unavailable.stalledOrders === 'string') {
+      lines.push(`    卡住超 24 小时：不可用 —— ${unavailable.stalledOrders}`)
+    }
+    if (typeof health.totalActiveOrders !== 'number' && typeof unavailable.totalActiveOrders === 'string') {
+      lines.push(`    未终结工单：不可用 —— ${unavailable.totalActiveOrders}`)
+    }
+  }
   if (Array.isArray(snapshot?.ioErrors) && snapshot.ioErrors.length > 0) {
     lines.push('  读取告警：')
     for (const error of snapshot.ioErrors) lines.push(`    ${error}`)

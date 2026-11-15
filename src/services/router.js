@@ -168,3 +168,773 @@ export function resolve(request, enabledChains = CHAIN_IDS) {
 export function routeOf(chain) {
   return ROUTES.find((route) => route.chain === chain)
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 分层选路（L0–L4）—— 同一份路由真源的第二层
+//
+// resolve() 回答「一句话 → 六条链里的哪一条」，一次给结论。
+// 这里回答「一次给一层的选择」：调用方按层推进，每层只拿这一层需要的 skill 正文。
+// 两层是包含关系不是替代关系：L2 定到具体 skill 之后，如果它本来属于六条链之一，
+// pickLeaf 会把那条链一并带出来（chain 字段，从 ROUTES 派生，不另抄一张表）。
+//
+// 纪律：
+//   - 全部纯函数，不读盘；skillsIndex 由 src/services/skills-index.js 注入。
+//   - 传入任何形状不对的东西都返回结构化结果，不抛异常。
+//   - OUT_OF_SCOPE 八条在 L1 之前先过，命中即拒。
+//   - catalog 只出 name / title / when 一行摘要，绝不含 SKILL.md 正文。
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** 两个领域 id。目录名就是 id，不另起别名。 */
+export const DOMAIN_IDS = Object.freeze(['A-文学', 'B-非文学'])
+
+/** 选路分层的 id，供工具层与测试共用。 */
+export const ROUTE_LEVELS = Object.freeze(['catalog', 'domain', 'branch', 'leaf', 'taskState', 'teamPlan'])
+
+/**
+ * 每个 skill 的副作用档位。默认 none；只写需要人确认的那几个，
+ * 其余一律 none——没有证据就不许把一件事说成不可逆。
+ *
+ * @type {Readonly<Record<string, 'none'|'draft'|'irreversible'>>}
+ */
+/** 副作用档位的高低：同一个 skill 有多处声明时取最高的那档。 */
+const SEVERITY = Object.freeze({ none: 0, draft: 1, irreversible: 2 })
+
+export const SKILL_SIDE_EFFECTS = Object.freeze({
+  // 只列 ROUTES 六条链覆盖不到的 skill；六条链自己的 sideEffect 一律从 ROUTES 取。
+  'dev-hub': 'draft',
+  'dsh-plugin-patch-guard': 'draft',
+  'dsh-plugin-update': 'draft',
+})
+
+/**
+ * @param {string} name
+ * @returns {'none'|'draft'|'irreversible'}
+ */
+export function sideEffectOf(name) {
+  const key = String(name ?? '')
+  // ROUTES 里声明过的副作用就是真源，不再抄一份。
+  // 同一个 skill 被两条链引用时（vibe-check 同时在 checkup 与 sourcing），
+  // 取最保守的那一档：宁可多说一次「要确认」，也不许把不可逆说成没事。
+  const declared = ROUTES.filter((entry) => entry.skill === key).map((entry) => entry.sideEffect)
+  if (declared.length > 0) return declared.reduce((left, right) => (SEVERITY[left] >= SEVERITY[right] ? left : right))
+  return SKILL_SIDE_EFFECTS[key] ?? 'none'
+}
+
+/**
+ * 这个 skill 本来属于六条链里的哪一条（没有就返回空串）。
+ *
+ * @param {string} name
+ * @returns {string}
+ */
+export function chainHintOf(name) {
+  const hit = ROUTES.find((route) => route.skill === name)
+  return hit ? hit.chain : ''
+}
+
+const CJK_RUN = /[\u3400-\u9fff]+/g
+
+/**
+ * 把一句话切成能互相比较的小块：拉丁词 + 中文二元组。
+ * 中文不做分词器，二元组足够稳，也不会因为一个虚词全错。
+ *
+ * @param {string} text
+ * @returns {string[]}
+ */
+function tokensOf(text) {
+  const src = String(text ?? '').toLowerCase().replace(/[\s\u3000]+/g, ' ')
+
+  /** @type {Set<string>} */
+  const out = new Set()
+
+  for (const word of src.match(/[a-z0-9][a-z0-9+#._-]*/g) ?? []) {
+    if (word.length >= 2) out.add(word)
+  }
+  for (const run of src.match(CJK_RUN) ?? []) {
+    if (run.length === 1) {
+      out.add(run)
+      continue
+    }
+    for (let i = 0; i + 1 < run.length; i += 1) out.add(run.slice(i, i + 2))
+  }
+
+  return [...out]
+}
+
+/**
+ * 请求的小块有多少落在这段文字里。
+ *
+ * @param {string[]} tokens
+ * @param {string} haystack
+ * @returns {number}
+ */
+function overlapScore(tokens, haystack) {
+  const hay = String(haystack ?? '').toLowerCase()
+  if (hay === '') return 0
+  let score = 0
+  for (const token of tokens) {
+    if (hay.includes(token)) score += 1
+  }
+  return score
+}
+
+/**
+ * 单个 skill 对这次请求的匹配分。用 skill 自己写下的 when / description 当语料，
+ * 于是新增 skill 不需要回来改这张表——这是「按需加载」能长期活着的前提。
+ *
+ * @param {string[]} tokens
+ * @param {{ name?: string, title?: string, when?: string, description?: string }} leaf
+ * @returns {number}
+ */
+function leafScore(tokens, leaf) {
+  const hay = [leaf?.name, leaf?.title, leaf?.when, leaf?.description]
+    .filter((part) => typeof part === 'string' && part !== '')
+    .join(' ')
+  return overlapScore(tokens, hay)
+}
+
+/**
+ * OUT_OF_SCOPE 命中检查。resolve() 与 classifyDomain() 共用同一份八条。
+ *
+ * @param {string} request
+ * @returns {{ item: string, alternative: string } | null}
+ */
+export function outOfScopeHit(request) {
+  const haystack = String(request ?? '').toLowerCase()
+  for (const entry of OUT_OF_SCOPE) {
+    if (entry.keywords.some((keyword) => haystack.includes(keyword.toLowerCase()))) {
+      return { item: entry.item, alternative: entry.alternative }
+    }
+  }
+  return null
+}
+
+/**
+ * @param {readonly string[]} list
+ * @param {string} text
+ * @returns {string[]}
+ */
+function hitsIn(list, text) {
+  const hay = String(text ?? '').toLowerCase()
+  return list.filter((keyword) => hay.includes(keyword.toLowerCase()))
+}
+
+// ── L0 目录清单 ──────────────────────────────────────────────────────────────
+
+/**
+ * 把 skillsIndex 压成「Butler 第一句给用户看」的目录清单。
+ *
+ * 只保留 name / title / when / sideEffect 四个字段：description 可能很长，
+ * 正文更是绝对不能进来。这一步的意义就是让上层在没读任何 SKILL.md 的情况下
+ * 也能把选项摆给用户看。
+ *
+ * @param {{ roots?: object[], version?: number, message?: string }} skillsIndex
+ * @returns {{ ok: true, level: 'catalog', version: number, roots: object[], total: number, message: string }}
+ */
+export function buildCatalog(skillsIndex) {
+  const index = skillsIndex && typeof skillsIndex === 'object' ? skillsIndex : {}
+  const rawRoots = Array.isArray(index.roots) ? index.roots : []
+
+  /** @type {object[]} */
+  const roots = []
+  let total = 0
+
+  for (const root of rawRoots) {
+    if (!root || typeof root.id !== 'string') continue
+    /** @type {object[]} */
+    const children = []
+
+    for (const branch of Array.isArray(root.children) ? root.children : []) {
+      if (!branch || typeof branch.id !== 'string') continue
+      /** @type {object[]} */
+      const skills = []
+
+      for (const skill of Array.isArray(branch.skills) ? branch.skills : []) {
+        if (!skill || typeof skill.name !== 'string' || skill.name === '') continue
+        skills.push({
+          name: skill.name,
+          title: typeof skill.title === 'string' && skill.title !== '' ? skill.title : skill.name,
+          when: typeof skill.when === 'string' ? skill.when : '',
+          sideEffect: sideEffectOf(skill.name),
+        })
+      }
+
+      if (skills.length === 0) continue
+      children.push({
+        id: branch.id,
+        label: typeof branch.label === 'string' && branch.label !== '' ? branch.label : branch.id,
+        count: skills.length,
+        skills,
+      })
+      total += skills.length
+    }
+
+    if (children.length === 0) continue
+    roots.push({
+      id: root.id,
+      label: typeof root.label === 'string' && root.label !== '' ? root.label : root.id,
+      count: children.reduce((sum, branch) => sum + branch.count, 0),
+      children,
+    })
+  }
+
+  let message = '目录有 ' + roots.length + ' 棵树、' + total + ' 个 skill：先说这件事属于哪一类，再往里走。'
+  if (total === 0) {
+    message = typeof index.message === 'string' && index.message !== ''
+      ? index.message
+      : '目录还是空的：把 skill 装进 skills/<A|B>/<类别>/<skill>/SKILL.md 之后再看。'
+  }
+
+  return {
+    ok: true,
+    level: 'catalog',
+    version: Number.isInteger(index.version) ? index.version : 0,
+    roots,
+    total,
+    message,
+  }
+}
+
+// ── L1 领域判定 ──────────────────────────────────────────────────────────────
+
+/** 文学/创作一侧的强信号词。命中一个算 2 分。 */
+const DOMAIN_A_STRONG = Object.freeze([
+  '小说', '散文', '随笔', '诗歌', '文章', '文案', '稿子', '改稿', '润色',
+  '口播', '公众号', '剧本', '对白', '人物', '选题', '文风', '语感', '文学',
+  '书评', '影评', '知乎回答', '长文', '短篇', '章节', '旁白', '演讲稿',
+  '故事', '叙事', '虚构', '二次创作', '去ai味',
+])
+
+/** 非文学一侧的强信号词。命中一个算 2 分。 */
+const DOMAIN_B_STRONG = Object.freeze([
+  '插件', '代码', '仓库', '部署', '报错', '脚本', '接口', '函数', '编译', '打包',
+  'github', 'git', 'npm', 'cordis', 'dsh', 'excel', 'word', 'ppt', 'xlsx',
+  'docx', 'pptx', '表格', '公式', '文档排版', '单词', '语法', '雅思', '四六级',
+  '考研英语', '英语', '翻译', 'seo', '营销', '推广', '网站', '浏览器', '自动化',
+  '工作流', '工具链', '重构', '测试', '单元测试',
+])
+
+/** 弱信号（各 1 分）：出现只说明「可能」，不单独定案。 */
+const DOMAIN_A_WEAK = Object.freeze(['写', '改', '读', '看', '读者', '句', '段'])
+const DOMAIN_B_WEAK = Object.freeze(['做', '建', '发', '跑', '装', '配置', '项目', '文件', '格式'])
+
+const CLARIFY_DOMAIN_QUESTION = '这句我判不准是文学创作还是非文学：是「写作 / 改稿 / 口播」那一类，还是「技术 / 办公 / 英语 / 营销」那一类？'
+
+/**
+ * L1：这句请求属于哪棵树。
+ *
+ * 低置信（两侧平局，或一个信号都没有）必须返回 needsClarify:true 和一句人话反问——
+ * 不许瞎猜，猜错了后面整条链都白跑。
+ *
+ * OUT_OF_SCOPE 八条在这里先过：命中即拒，与 resolve() 语义完全一致。
+ *
+ * @param {string} request
+ * @returns {{ ok: true, level: 'domain', domain: string | null,
+ *             confidence: 'high'|'medium'|'low', reason: string, needsClarify: boolean,
+ *             question?: string, scores: { a: number, b: number } }}
+ *          | { ok: false, code: string, message: string, item?: string, alternative?: string }
+ */
+export function classifyDomain(request) {
+  const text = typeof request === 'string' ? request.trim() : ''
+
+  const rejected = outOfScopeHit(text)
+  if (rejected) {
+    return fail(CODES.OUT_OF_SCOPE, '「' + rejected.item + '」本版不做。', {
+      item: rejected.item,
+      alternative: rejected.alternative,
+      level: 'domain',
+    })
+  }
+
+  if (text === '') {
+    return fail(CODES.CHAIN_UNKNOWN, '没读到要做什么：把你要做的事用一句话说出来。', {
+      level: 'domain',
+      supported: [...DOMAIN_IDS],
+    })
+  }
+
+  const strongA = hitsIn(DOMAIN_A_STRONG, text)
+  const strongB = hitsIn(DOMAIN_B_STRONG, text)
+  const weakA = hitsIn(DOMAIN_A_WEAK, text)
+  const weakB = hitsIn(DOMAIN_B_WEAK, text)
+
+  const a = strongA.length * 2 + weakA.length
+  const b = strongB.length * 2 + weakB.length
+  const evidence = (strong, weak) => [...strong, ...weak].slice(0, 4).join('、')
+
+  if (a === 0 && b === 0) {
+    return {
+      ok: true,
+      level: 'domain',
+      domain: null,
+      confidence: 'low',
+      reason: '两边都没听到能定案的词（既没有写作类的，也没有技术/办公类的）。',
+      needsClarify: true,
+      question: CLARIFY_DOMAIN_QUESTION,
+      scores: { a, b },
+    }
+  }
+
+  const domain = a >= b ? 'A-文学' : 'B-非文学'
+  const top = Math.max(a, b)
+  const other = Math.min(a, b)
+
+  /** @type {'high'|'medium'|'low'} */
+  let confidence
+  if (other === 0) confidence = top >= 2 ? 'high' : 'medium'
+  else if (top >= other * 2 && top >= 2) confidence = 'medium'
+  else confidence = 'low'
+
+  const winner = domain === 'A-文学' ? evidence(strongA, weakA) : evidence(strongB, weakB)
+  const loser = domain === 'A-文学' ? evidence(strongB, weakB) : evidence(strongA, weakA)
+
+  let reason
+  if (confidence === 'high') reason = '听到 ' + winner + '，全落在「' + domain + '」这一侧。'
+  else if (confidence === 'medium') {
+    reason = '主要落在「' + domain + '」这一侧（' + winner + '）' + (loser === '' ? '' : '，另一侧只擦到 ' + loser) + '。'
+  } else {
+    reason = '两边都有信号：' + domain + ' 侧 ' + (winner || '无') + '，另一侧 ' + (loser || '无') + '，分不开。'
+  }
+
+  if (confidence === 'low') {
+    return {
+      ok: true,
+      level: 'domain',
+      domain,
+      confidence,
+      reason,
+      needsClarify: true,
+      question: CLARIFY_DOMAIN_QUESTION,
+      scores: { a, b },
+    }
+  }
+
+  return { ok: true, level: 'domain', domain, confidence, reason, needsClarify: false, scores: { a, b } }
+}
+
+// ── L2 类别 / 分支 ───────────────────────────────────────────────────────────
+
+/**
+ * @param {object|object[]} domainNode
+ * @returns {object[]}
+ */
+function branchesOf(domainNode) {
+  if (Array.isArray(domainNode)) return domainNode
+  if (domainNode && Array.isArray(domainNode.children)) return domainNode.children
+  return []
+}
+
+/**
+ * L2 第一跳：这棵树里该进哪个类别分支。
+ *
+ * 分支的分数取它下面最好的那个 skill 的分数——分支本身没有语料，
+ * 硬给它编一套关键词就等于凭空造第二张表。
+ *
+ * @param {string} request
+ * @param {{ id?: string, label?: string, children?: object[] }|object[]} domainNode
+ * @returns {{ ok: true, level: 'branch', domain: string, branchId: string, label: string,
+ *             candidates: string[], confidence: 'high'|'medium'|'low',
+ *             needsClarify: boolean, question?: string, second?: string }}
+ *          | { ok: false, code: string, message: string }
+ */
+export function pickBranch(request, domainNode) {
+  const text = typeof request === 'string' ? request.trim() : ''
+  const branches = branchesOf(domainNode)
+
+  if (branches.length === 0) {
+    return fail(CODES.ROUTE_UNRESOLVED, '这个领域下一个分支都没有：把 skill 装进 skills/<A|B>/<类别>/<skill>/SKILL.md 再来选。', {
+      level: 'branch',
+    })
+  }
+
+  const tokens = tokensOf(text)
+
+  const scored = branches
+    .filter((branch) => branch && typeof branch.id === 'string')
+    .map((branch) => {
+      const skills = Array.isArray(branch.skills) ? branch.skills : []
+      const ranked = skills
+        .map((skill) => ({ name: String(skill?.name ?? ''), score: leafScore(tokens, skill) }))
+        .filter((item) => item.name !== '')
+        .sort((left, right) => right.score - left.score || left.name.localeCompare(right.name))
+      return {
+        branch,
+        score: ranked.length > 0 ? ranked[0].score : 0,
+        ranked,
+        labelBonus: overlapScore(tokens, String(branch.label ?? branch.id)),
+      }
+    })
+
+  scored.sort((left, right) => (
+    right.score - left.score
+    || right.labelBonus - left.labelBonus
+    || (right.branch.count ?? 0) - (left.branch.count ?? 0)
+    || String(left.branch.id).localeCompare(String(right.branch.id))
+  ))
+
+  const best = scored[0]
+  const next = scored[1]
+  const domain = typeof domainNode?.id === 'string' ? domainNode.id : ''
+
+  const candidates = best.ranked.filter((item) => item.score > 0).map((item) => item.name)
+  const shortlist = candidates.length > 0 ? candidates : best.ranked.map((item) => item.name)
+
+  let confidence = 'low'
+  if (best.score >= 3 && (!next || next.score <= best.score / 2)) confidence = 'high'
+  else if (best.score >= 2) confidence = 'medium'
+
+  const result = {
+    ok: true,
+    level: 'branch',
+    domain,
+    branchId: best.branch.id,
+    label: String(best.branch.label ?? best.branch.id),
+    candidates: shortlist,
+    confidence,
+    needsClarify: confidence === 'low',
+  }
+
+  if (next && next.score > 0 && next.score >= best.score / 2) result.second = next.branch.id
+  if (result.needsClarify) {
+    const options = scored.slice(0, 3).map((item) => String(item.branch.id)).join(' / ')
+    result.question = '这句落不出具体分支：' + options + '，是哪一个？'
+  }
+
+  return result
+}
+
+/**
+ * L2 第二跳：在这个分支里定到具体 skill。
+ *
+ * needsMoreBranch 为真时，options 就是用户说的「a/b/c 再分支」那一层选项——
+ * 调用方拿去问一句，收到回答后再调一次本层。
+ *
+ * @param {string} request
+ * @param {{ id?: string, label?: string, skills?: object[] }} branchNode
+ * @returns {{ ok: true, level: 'leaf', branchId: string, skill: string, title: string,
+ *             when: string, sideEffect: string, chain: string, needsMoreBranch: boolean,
+ *             options: object[], confidence: 'high'|'medium'|'low', question?: string }}
+ *          | { ok: false, code: string, message: string }
+ */
+export function pickLeaf(request, branchNode) {
+  const text = typeof request === 'string' ? request.trim() : ''
+  const skills = Array.isArray(branchNode?.skills) ? branchNode.skills : []
+
+  if (skills.length === 0) {
+    return fail(CODES.ROUTE_UNRESOLVED, '这个分支下面没有 skill：先把 SKILL.md 放进去，或者退回到上一层换一个分支。', {
+      level: 'leaf',
+    })
+  }
+
+  const tokens = tokensOf(text)
+  const ranked = skills
+    .filter((skill) => skill && typeof skill.name === 'string' && skill.name !== '')
+    .map((skill) => ({ skill, score: leafScore(tokens, skill) }))
+    .sort((left, right) => right.score - left.score || left.skill.name.localeCompare(right.skill.name))
+
+  const best = ranked[0]
+  const next = ranked[1]
+  const branchId = typeof branchNode?.id === 'string' ? branchNode.id : String(best.skill.branchId ?? '')
+
+  const optionOf = (item) => ({
+    skill: item.skill.name,
+    title: typeof item.skill.title === 'string' && item.skill.title !== '' ? item.skill.title : item.skill.name,
+    when: typeof item.skill.when === 'string' ? item.skill.when : '',
+    sideEffect: sideEffectOf(item.skill.name),
+  })
+
+  const chosen = (score) => ({
+    ok: true,
+    level: 'leaf',
+    branchId,
+    ...optionOf(best),
+    chain: chainHintOf(best.skill.name),
+    needsMoreBranch: false,
+    options: [],
+    confidence: score,
+  })
+
+  if (ranked.length === 1) return chosen(best.score > 0 ? 'high' : 'medium')
+
+  const decisive = best.score > 0 && best.score >= next.score * 2 && best.score >= 2
+  if (decisive) return chosen(best.score >= 3 ? 'high' : 'medium')
+
+  const options = ranked
+    .filter((item) => item.score > 0 || best.score === 0)
+    .slice(0, 5)
+    .map(optionOf)
+
+  const titles = options.map((item) => item.title).join(' / ')
+  return {
+    ok: true,
+    level: 'leaf',
+    branchId,
+    skill: best.score > 0 ? best.skill.name : '',
+    title: best.score > 0 ? optionOf(best).title : '',
+    when: best.score > 0 ? optionOf(best).when : '',
+    sideEffect: best.score > 0 ? sideEffectOf(best.skill.name) : 'none',
+    chain: best.score > 0 ? chainHintOf(best.skill.name) : '',
+    needsMoreBranch: true,
+    options,
+    confidence: 'low',
+    question: best.score > 0
+      ? '这个分支里有 ' + options.length + ' 个可能相关的 skill：' + titles + '，要哪一个？'
+      : '这个分支里有这些 skill：' + titles + '，是哪一个？',
+  }
+}
+
+// ── L3 任务状态 ──────────────────────────────────────────────────────────────
+
+/** 明确指代旧单的说法。 */
+const CONTINUE_WORDS = Object.freeze([
+  '接着', '继续', '那个', '刚才那个', '刚才那单', '刚才说的', '上一单', '上单',
+  '这单', '同一单', '沿用', '按照刚才', '还是那个', '再往下', '接着刚才',
+])
+
+/** 明确要求另起一单的说法。 */
+const NEW_WORDS = Object.freeze(['另外', '新的任务', '换个任务', '重新开始', '新开一单', '再来一单', '换个事做'])
+
+/**
+ * @param {object} order
+ * @returns {string}
+ */
+function orderIdOf(order) {
+  if (!order || typeof order !== 'object') return ''
+  const id = order.id ?? order.workOrderId ?? order.orderId
+  return typeof id === 'string' ? id : ''
+}
+
+/**
+ * L3：这句是接着某张没完的单，还是新活。
+ *
+ * 判据只有三条：显式指代、目标词面重合、时间接近（订单自带 updatedAt 才算）。
+ * 拿不准一律 'new' 并给一句确认问句——把新活挂到旧单上，代价是旧单被污染，
+ * 用户还得回来收拾，比多问一句贵得多。
+ *
+ * @param {{ request?: string, openOrders?: object[], closedOrders?: object[] }} input
+ * @returns {{ ok: true, level: 'taskState', kind: 'continue'|'new', orderId: string,
+ *             confidence: 'high'|'medium'|'low', reason: string, needsConfirm: boolean,
+ *             question?: string, candidates?: string[] }}
+ */
+export function classifyTaskState(input = {}) {
+  const text = typeof input.request === 'string' ? input.request.trim() : ''
+  const openOrders = (Array.isArray(input.openOrders) ? input.openOrders : [])
+    .filter((order) => orderIdOf(order) !== '')
+
+  if (openOrders.length === 0) {
+    return {
+      ok: true,
+      level: 'taskState',
+      kind: 'new',
+      orderId: '',
+      confidence: 'high',
+      reason: '没有未终态的单，这句就是新活。',
+      needsConfirm: false,
+    }
+  }
+
+  const lowered = text.toLowerCase()
+  const newHit = NEW_WORDS.find((word) => lowered.includes(word))
+  if (newHit) {
+    return {
+      ok: true,
+      level: 'taskState',
+      kind: 'new',
+      orderId: '',
+      confidence: 'high',
+      reason: '句子里有「' + newHit + '」，按新活处理。',
+      needsConfirm: false,
+    }
+  }
+
+  const tokens = tokensOf(text)
+  const ranked = openOrders
+    .map((order) => {
+      const goal = String(order.goal ?? order.objective ?? '')
+      const score = overlapScore(tokens, goal)
+      const ratio = tokens.length === 0 ? 0 : score / tokens.length
+      return { order, id: orderIdOf(order), goal, score, ratio }
+    })
+    .sort((left, right) => right.ratio - left.ratio || right.score - left.score)
+
+  const top = ranked[0]
+  const second = ranked[1]
+  const continueHit = CONTINUE_WORDS.find((word) => lowered.includes(word))
+
+  const askNew = (reason, question) => ({
+    ok: true,
+    level: 'taskState',
+    kind: 'new',
+    orderId: '',
+    confidence: 'low',
+    reason,
+    needsConfirm: true,
+    question,
+    candidates: ranked.slice(0, 3).map((item) => item.id),
+  })
+
+  if (continueHit) {
+    const plausible = ranked.filter((item) => item.ratio > 0)
+    if (plausible.length === 1) {
+      return {
+        ok: true,
+        level: 'taskState',
+        kind: 'continue',
+        orderId: plausible[0].id,
+        confidence: plausible[0].ratio >= 0.15 ? 'high' : 'medium',
+        reason: '句子里有「' + continueHit + '」，且只有「' + plausible[0].goal + '」这一单对得上。',
+        needsConfirm: false,
+      }
+    }
+    if (plausible.length === 0 && ranked.length === 1) {
+      return {
+        ok: true,
+        level: 'taskState',
+        kind: 'continue',
+        orderId: ranked[0].id,
+        confidence: 'medium',
+        reason: '句子里有「' + continueHit + '」，手上只有「' + ranked[0].goal + '」这一单没完。',
+        needsConfirm: false,
+      }
+    }
+    if (plausible.length >= 2 && plausible[0].ratio >= (plausible[1]?.ratio ?? 0) * 2 && plausible[0].ratio >= 0.15) {
+      return {
+        ok: true,
+        level: 'taskState',
+        kind: 'continue',
+        orderId: plausible[0].id,
+        confidence: 'medium',
+        reason: '句子里有「' + continueHit + '」，词面上最像「' + plausible[0].goal + '」。',
+        needsConfirm: false,
+      }
+    }
+    return askNew(
+      '句子里有「' + continueHit + '」，但有几单都能对上，不敢替你挂。',
+      '你说的接着做，是这几单里的哪一单：' + ranked.slice(0, 3).map((item) => '「' + item.goal + '」').join(' / ') + '？',
+    )
+  }
+
+  if (top.ratio >= 0.5) {
+    return {
+      ok: true,
+      level: 'taskState',
+      kind: 'continue',
+      orderId: top.id,
+      confidence: 'medium',
+      reason: '没有指代词，但目标与「' + top.goal + '」高度重合（' + Math.round(top.ratio * 100) + '%）。',
+      needsConfirm: true,
+      question: '这句像是「' + top.goal + '」的延续，要接着那一单做吗？（回「是新活」就另开一单）',
+      candidates: [top.id],
+    }
+  }
+
+  if (top.ratio >= 0.2 && top.ratio >= (second?.ratio ?? 0) * 2) {
+    return askNew(
+      '目标与「' + top.goal + '」有点重合（' + Math.round(top.ratio * 100) + '%），但没到能定案的程度。',
+      '这单是接着「' + top.goal + '」，还是新开一单？',
+    )
+  }
+
+  return {
+    ok: true,
+    level: 'taskState',
+    kind: 'new',
+    orderId: '',
+    confidence: top.ratio === 0 ? 'high' : 'medium',
+    reason: top.ratio === 0
+      ? '跟手上没完的单都对不上，按新活处理。'
+      : '跟哪一单都不算像，按新活处理。',
+    needsConfirm: false,
+  }
+}
+
+// ── L4 团队选择 ──────────────────────────────────────────────────────────────
+
+/**
+ * 分支 → 优先要哪种角色。roster 由调用方注入，这里只做偏好排序，
+ * 不查 AgentTeams、不发消息、不建团队。
+ *
+ * @type {Readonly<Record<string, string[]>>}
+ */
+const ROLE_PREFERENCES = Object.freeze({
+  'A-文学/A1-创作': ['docs', 'ui', 'route', 'svc'],
+  'B-非文学/B2-办公文档': ['docs', 'svc', 'ui', 'route'],
+  'B-非文学/B3-英语学习': ['docs', 'route', 'ui', 'svc'],
+  'B-非文学/B5-编程与DSH': ['svc', 'ui', 'route', 'docs'],
+  'B-非文学/B6-通用工作法': ['route', 'svc', 'docs', 'ui'],
+  'B-非文学/B7-营销与SEO': ['docs', 'route', 'ui', 'svc'],
+})
+
+const DEFAULT_ROLE_ORDER = Object.freeze(['svc', 'ui', 'docs', 'route'])
+
+/**
+ * @param {unknown} roster
+ * @returns {string[]}
+ */
+function roleNamesOf(roster) {
+  if (!Array.isArray(roster)) return []
+  const names = []
+  for (const entry of roster) {
+    if (typeof entry === 'string' && entry.trim() !== '') names.push(entry.trim())
+    else if (entry && typeof entry === 'object' && typeof entry.role === 'string' && entry.role.trim() !== '') {
+      names.push(entry.role.trim())
+    } else if (entry && typeof entry === 'object' && typeof entry.name === 'string' && entry.name.trim() !== '') {
+      names.push(entry.name.trim())
+    }
+  }
+  return names
+}
+
+/**
+ * L4：这活交给现有团队，还是另起一支。
+ *
+ * 只做建议：reuse 到 'existing' 只是说「接在已有的单后面更省」，
+ * 真正建团队、派活、开单都在别处，这里一个副作用都没有。
+ *
+ * @param {{ request?: string, leaf?: object, taskState?: object, roster?: unknown }} input
+ * @returns {{ ok: true, level: 'teamPlan', reuse: 'existing'|'new', memberRole: string,
+ *             effortHint: 'low'|'medium'|'high', dependsOnExisting: string[],
+ *             sideEffect: string, reason: string, roster: string[], note?: string }}
+ */
+export function planTeam(input = {}) {
+  const leaf = input.leaf && typeof input.leaf === 'object' ? input.leaf : {}
+  const taskState = input.taskState && typeof input.taskState === 'object' ? input.taskState : {}
+  const roster = roleNamesOf(input.roster)
+
+  const branchId = typeof leaf.branchId === 'string' ? leaf.branchId : ''
+  const domain = branchId.includes('/') ? branchId.split('/')[0] : ''
+  const preference = ROLE_PREFERENCES[branchId]
+    ?? (domain === 'A-文学' ? ROLE_PREFERENCES['A-文学/A1-创作'] : DEFAULT_ROLE_ORDER)
+
+  // 按「偏好顺序」找名单里的人，不是按名单顺序——名单顺序是用户随手给的，不代表优先级。
+  const memberRole = preference.find((role) => roster.includes(role)) ?? roster[0] ?? ''
+
+  const sideEffect = typeof leaf.sideEffect === 'string' ? leaf.sideEffect : 'none'
+  const effortHint = sideEffect === 'irreversible' ? 'high' : sideEffect === 'draft' ? 'medium' : 'low'
+
+  const orderId = taskState.kind === 'continue' && typeof taskState.orderId === 'string' ? taskState.orderId : ''
+  const reuse = orderId !== '' ? 'existing' : 'new'
+  const dependsOnExisting = reuse === 'existing' ? [orderId] : []
+
+  const result = {
+    ok: true,
+    level: 'teamPlan',
+    reuse,
+    memberRole,
+    effortHint,
+    dependsOnExisting,
+    sideEffect,
+    reason: reuse === 'existing'
+      ? '接着「' + orderId + '」那一单做：沿用原班底，省一次磨合。'
+      : '这是新活：另起一份派活，别去动旧单。',
+    roster,
+  }
+
+  if (roster.length === 0) result.note = '没给 roster：这里只报偏好角色，具体派给谁由调用方注入的名单决定。'
+  else if (memberRole === '') result.note = 'roster 里没有 ' + preference.join(' / ') + ' 中的任何一个，先按名单第一项。'
+
+  return result
+}
+
+
+
+

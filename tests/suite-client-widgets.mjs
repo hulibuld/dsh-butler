@@ -774,6 +774,39 @@ check('语音：写设置只认 saved === true，失败如实报',
     && saveSpeechBody.includes("callBridge('settings', { speech: patch })"),
   '界面先跳、盘没写上是用户最难受的一种失败；这里端不说存成功就当没存')
 
+// ── 15. 看板「取消」的行内二次确认 ───────────────────────────────────────
+//
+// 说明书（src/core/guide.js 与 docs/使用说明.md）对用户承诺「会停掉活的那颗要点
+// 两次」。这条承诺曾经是假的：ADVANCE_ACTIONS 里「取消」和「确认」一样一点就走。
+// 手滑停掉一个正在跑的任务代价太大，所以这里既有实现也有断言，两头都不许单飞。
+const BOARD_ITEM = bodyOf('boardItem')
+
+check('看板「取消」要点两次：先换成「确定？」并标记 armed，再点才真执行',
+  BOARD_ITEM.includes("to === 'cancelled' && armedBtn !== btn")
+    && BOARD_ITEM.includes("btn.textContent = '确定？'")
+    && BOARD_ITEM.includes("btn.dataset.armed = 'true'"),
+  '说明书对用户承诺过这条；一点就停掉正在跑的任务是真实的踩坑路径')
+
+check('只有「取消」被武装，「确认 / 收工 / 接着干」仍是一次点到底',
+  /if \(to !== 'cancelled'\) btn\.dataset\.tone = 'accent'/.test(BOARD_ITEM)
+    && (BOARD_ITEM.match(/to === 'cancelled' && armedBtn !== btn/g) || []).length === 1,
+  '把推进也改成两次确认会让每次派活都多点一下，那是拿主路径给边缘风险买单')
+
+check('武装状态会被清掉：推进时、展开详情时都不留一颗半举着的「确定？」',
+  /function disarm\(\)/.test(BOARD_ITEM)
+    && /async function advance\(to, label\) \{\s*if \(key === ''\) return\s*disarm\(\)/.test(BOARD_ITEM)
+    && /function flip\(\) \{\s*if \(key === ''\) return\s*disarm\(\)/.test(BOARD_ITEM),
+  '不在两个出口复位，按钮会永远显示「确定？」，第二次点击的语义就不确定了')
+
+check('原文案存在 dataset.label 里（换字之后还得能换回来）',
+  BOARD_ITEM.includes('btn.dataset.label = label')
+    && /armedBtn\.textContent = textOf\(armedBtn\.dataset\.label\)/.test(BOARD_ITEM),
+  '只存「上一次点过」而不存原文案，复位时就只能硬编码一串字符串，改文案必忘')
+
+check('武装态有样式（看板按钮不吃 .dbw-btn 的那条规则）',
+  CODE_ONLY.includes('.dbutler-btn[data-armed="true"]'),
+  '看板按钮用的是 .dbutler-btn，只加 data-armed 而没有对应 CSS 就是点了没有任何视觉反馈')
+
 console.log('')
 // 末行必须是 `N/N 通过`：tests/smoke.mjs 靠这个正则汇总各套件的通过数。
 console.log(`${passed}/${passed + failed} 通过`)

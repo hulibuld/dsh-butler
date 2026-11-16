@@ -2,6 +2,50 @@
 
 版本号与 `package.json` 的 `version` 保持一致。
 
+### 看板「取消」补行内二次确认 + 文档端点计数改到十二（2026-11-16，未发版）
+
+这一批收的是上一批留下的两处不一致：说明书对用户承诺了一句实现里没有的话；文档里「十一条端点」在 `beacon` 加进来之后已经不成立。都不改运行时行为，只补一处实现、改一批计数。
+
+**A. 看板「取消」真的要点两次了（`client.js`）**
+- 起因：`src/core/guide.js:157` 与 `docs/使用说明.md:64` 都写「**会停掉活的那颗要点两次**：第一次点变成「确定？」，再点一次才真执行」，但 `boardItem()` 的 `advance()` 里没有任何 arming —— 点一下就把活停了。说明书对用户是假承诺。
+- 收法是补实现而不是改措辞：手滑停掉一个正在跑的任务，代价远大于多点一下；而且设置页本来就有同一套 arming 写法（`confirmButton`），复用即可。
+- `boardItem()` 新增局部状态 `armedBtn` 与 `disarm()`；按钮循环里每颗先 `btn.dataset.label = label` 存原文案，点击时若 `to === 'cancelled'` 且尚未武装，则只换字成「确定？」、`dataset.armed = 'true'`、补 `aria-label`（读屏听到「取消：再点一次确定」），再点才走 `advance()`。
+- **只有「取消」被武装**：确认 / 收工 / 接着干仍一次点到底 —— 把主路径也改成两次确认，是拿每次派活都多点一下给边缘风险买单。
+- 两个复位出口：`advance()` 开头与 `flip()` 开头都调 `disarm()`（失败回来、展开详情时都不留一颗半举着的「确定？」）。
+- 新增一条 CSS：`.dbutler-btn[data-armed="true"]{border-color:var(--dsh-danger);color:var(--dsh-danger);}`。必须新增是因为看板按钮用 `.dbutler-btn`，而原有 arming 样式只挂在 `.dbw-btn`（设置页那套）下面。
+
+**B. 冒烟基线 987 → 992**
+- `tests/suite-client-widgets.mjs` 新增 §15 五条断言（函数体静态断言，用 `bodyOf('boardItem')` 取）：武装三件套齐备 / 只有 cancelled 被武装 / 两个出口都复位 / 原文案存在 `dataset.label` / 武装态有对应 CSS。
+- `tests/smoke.mjs` 的 `BASELINE` 跟着抬到 **992**，合并读数 987 → 992。
+
+**C. 文档里的端点计数改到十二（`docs/交接.md` 八处、`README.md` 四处）**
+- 真值：`BRIDGE_PATHS` 十二个键（`board` / `advance` / `dashboard` / `policy` / `audit` / `rate` / `settings` / `presets` / `events` / `speech` / `speechCapabilities` / `beacon`）；`createBridgeRoutes()` 仍返回**十条** exact；`advance` 与 `beacon` 都在 `src/web/index.js` 用 `registerRouteOnce` 单独注册 → **总计十二条**。
+- `docs/交接.md`：§8 标题、目录行、文件清单、`BRIDGE_PATHS` 键数与列表、「通用约定（对十二条都成立）」、「唯一拒收参数 / 唯一自己写文件 / 唯一回二进制」三处、写面段「十一个端点里只有两个会改盘 → 十二个端点里只有三个会改盘」（把 beacon 追加 JSONL 列进去）、`verify-real-context.mjs` 的说明行。第 7 批那句历史口径保留原文，只加一句「此句记的是当时的数，之后 beacon 又来一条」。
+- `README.md`：桥标题、`src/web/routes.js` 清单行、`suite-bridge.mjs` 描述（改成「十条 exact 端点」，因为它断言的就是 `createBridgeRoutes` 的返回值）、`suite-client-widgets.mjs` 描述（补「含『取消』两次确认」并把条数 133 → 138）。
+- 刻意没动三处 `十一条`：`docs/交接.md:22` / `:616` / `:618` 与 `README.md:313` 讲的是 `CHROME_HIDE` 十一条，那确实还是十一条，改了反而错。
+- `tests/suite-bridge.mjs` 里「桥恰好十条路由」那条断言不动：它断言的是 `createBridgeRoutes()` 的返回值，仍是 10。
+
+**读数**：`npm run check:all` 88 个文件通过；`node --check client.js` 通过；`npm run smoke` **992/992**（基线 992，差额 +0）；`node tests/suite-client-widgets.mjs` **138/138**。
+### 用户说明书重写（GUIDE_VERSION 1 → 2）（2026-11-16，未发版）
+
+原正文是第 3 版界面写的，还留着三处会直接把人带错的陈述：八种小组件、时钟第四款是便签、快捷操作卡占满窗口。这一批只做「让桌面那份说明书与现在的界面一致」，不动任何运行时行为。
+
+**A. `src/core/guide.js` 的 `buildGuideText()` 整段重写**
+- 正文从七节换成八节（130 行，渲染后 7591 字节）：一 界面在哪里 / 二 五种小组件 / 三 工单看板怎么用 / 四 几个容易忽略的动作 / 五 命令 / 六 想让自己的小组件也进来 / 七 现在还不行的（如实写）/ 八 卸载。
+- 承重事实按现状重写：五种小组件（board / dashboard / audit / clock / notes —— policy / quick / lampbar 三卡早已削掉）；便签是独立 notes 卡、不再是时钟的第四款（`LAYOUT_REV` 4→5）；默认三张卡 board / audit / clock，其余点「＋」；卡片没有标题栏，款式 / 放到 / 大小 / 刷新 / 置顶 / 移除都在右键菜单里；工单看板是唯一可写的卡（`POST /api/dsh-butler/advance`），状态→按钮对照表直接给在正文里；入口在侧栏底部「Butler」与设置页「管家界面」两处；灯柱默认开、没有任务时画 24 根空柱（静息态）而不是整条消失。
+- 「现在还不行的」如实列五条，不粉饰：灯柱语音态没实听到 / 灯柱任务态没实拍 / 「派活默认」三行思考档位在本机读出来都是空数组 / 卡片观感只在一档窗口尺寸上推算过、没有跨 DPR 实拍 / 屏幕太窄放不下时会明说且不叠盖。
+- 「卸载」一节写清为什么界面里没有「关掉自己」这颗按钮（宿主插件页只读；关掉之后点不回来），以及真要停用的两步：`~/.dsh/profiles/desktop/cordis.patch.yml` 给 `dsh-butler:root` 加 `disabled: true`，**并且** `~/.dsh/.dsh-market/state.json` 的 `disabled` 数组加 `"dsh-butler"`，缺一步都停不掉，改完必须完全退出 DSH 再开。
+- `GUIDE_VERSION` 由 1 抬到 2。老的 `firstRunDone` 仍然生效 —— 不会因为改了正文就在用户桌面重刷一遍；要让已经拿到过说明的人换新版，走 `/butler doctor --rewrite-guide`。
+
+**B. 仓库里有了同一份正文的镜像**
+- 新增 `docs/使用说明.md`（132 行）：由 `buildGuideText()` 直接渲染出来。改正文只改 `guide.js`，不要手改这份 md，否则两处会漂。
+- 提醒一句：`docs/` 不在 `package.json` 的 `files` 白名单里，这份镜像**不随 npm 包发出**。用户最终拿到的仍是插件首次启动时写到桌面的 `DSH-Butler-使用方式.md`，两者同源。
+
+**C. 断言与文档同步**
+- `tests/suite-guide.mjs` 里两条正文口径跟着改：`## 二、八种小组件` → `## 二、五种小组件`、`## 六、现在还不行的` → `## 七、现在还不行的`（断言名也一并改）。其余五条（版本号插值、`registerWidget`、`--rewrite-guide`、三条「已与 Japlos 打通」类禁语、`还没实听到`）原样保留。
+- `README.md` 目录清单补一行 `docs/使用说明.md`；`docs/交接.md` 的 guide.js 段按现状重写（301 → 352 行、`GUIDE_VERSION` = 2、`buildGuideText` 在 :95-234、`ensureGuide` :260-313、`guideDoctor` :321-352），并补一段「正文是唯一真源」。
+
+**读数**：`node tests/suite-guide.mjs` **31/31**；`npm run check:all` **88 个文件**；`node --check client.js` 通过；`npm run smoke` **987/987**（基线 987，差额 +0）。
 ### 启动取证口径收口 + 冒烟收入 suite-boot-inject（2026-11-16，未发版）
 
 接上一批（inject 收敛 + 分段降级 + 信标），这一条只做三件事：把新套件并进冒烟基线、把「怎么判断插件跑没跑」写成可执行的一条命令、把一次误判的判据钉死在墙上。

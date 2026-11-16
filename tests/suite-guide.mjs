@@ -191,8 +191,8 @@ function main() {
   {
     const text = buildGuideText({ version: '9.9.9' })
     ok('正文标出传入的版本号', text.includes('9.9.9'))
-    ok('正文含八种小组件表头', text.includes('## 二、八种小组件'))
-    ok('正文含「现在还不行的」一节', text.includes('## 六、现在还不行的'))
+    ok('正文含五种小组件表头', text.includes('## 二、五种小组件'))
+    ok('正文含「现在还不行的」一节', text.includes('## 七、现在还不行的'))
     ok('正文给出 registerWidget 示例', text.includes('window.__DSH_BUTLER__.registerWidget'))
     ok('正文给出去哪重要一份', text.includes('/butler doctor --rewrite-guide'))
     const banned = ['已与 Japlos 打通', '完全复刻 Japlos', '已与Japlos打通']

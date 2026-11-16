@@ -365,7 +365,7 @@ window.__DSH_BUTLER__.registerWidget({ id, name, size: { w, h }, render(containe
 
 最后一条是有代价的决定：叠着加的那张会盖住底下的卡，而被盖住的卡既拖不动也点不到 ×，用户看到的是一块点不动的板——比不加更糟。
 
-### `/api/dsh-butler` 桥（十一个端点；十条 exact 路由 + 一条 advance）
+### `/api/dsh-butler` 桥（十二条端点；十条 exact 路由 + advance + beacon）
 
 实现在 `src/web/`：`http.js`（守卫）/ `routes.js`（路由与入参）/ `events.js`（SSE）/ `changed.js`（事件源中转）/ `index.js`（装到 `webServer` 的 effect）。
 
@@ -472,6 +472,7 @@ LICENSE / CHANGELOG.md   # 许可与版本记录
 DECISIONS.md             # 合并期的取舍记录（唯一真源写在这里）
 docs/交接.md              # 唯一一份交接文档：架构、契约、视觉取值、逆向取证、事故复盘（34 节）
 docs/小组件接入.md        # 第三方 registerWidget 的接口约定（会被写进给用户的首次使用说明）
+docs/使用说明.md          # 给用户看的那份（与桌面生成的同源：buildGuideText 的渲染产物）
 src/index.js             # 装配：name / inject / apply（落盘根派生、扫描、反序回收）
 src/config.js            # 配置默认值与校验（两包并集）
 ```
@@ -527,7 +528,7 @@ src/tools/index.js               # 四个工具一份工厂
 src/effects/index.js             # 成对回收的订阅
 src/web/index.js                 # 桥的装配（webServer 子 fiber + effect）
 src/web/http.js                  # 守卫 / JSON 读写 / 信封（十条 exact 路由共用；advance 走同一套 guard + writeFailure）
-src/web/routes.js                # 十一个端点：board / dashboard / policy / audit / rate / settings / presets / events / speech / speech-capabilities + advance
+src/web/routes.js                # 十二个端点：board / dashboard / policy / audit / rate / settings / presets / events / speech / speech-capabilities + advance + beacon
 src/core/speech.js               # 语音合成的服务端能力（小米 MiMo）：归一 / 清洗 / 切块 / base64 解码 + 魔数校验 / 密钥脱敏
 src/web/changed.js               # 三处事件源共用的静默中转（emitChanged / attachChangedChannel）
 src/model/channels.js            # 运行时渠道枚举（llm.listProviders/listModels/resolveModel，60s TTL）
@@ -551,8 +552,8 @@ tests/suite-team.mjs               # 工单与团队服务 / 停滞标记 / 通�
 tests/suite-t41.mjs                # schema / 状态机 / 发布脚本 / 唤醒 / 记忆（26 条）
 tests/suite-wechat.mjs             # 企业微信 webhook companion 桥（19 条）
 tests/suite-repair2.mjs            # 修复轮回归网：审计项 F-10 ~ F-13（20 条）
-tests/suite-bridge.mjs             # 客户端桥：守卫 / 信封 / 十一个端点 / settings 读写 / presets 转述 / 语音两条 / JSONL 尾部读（167 条）
-tests/suite-client-widgets.mjs     # 客户端小组件：factory 契约 / 存档迁移 / 五种类型 / 款式持久化 / 右键菜单 / 抓取条 / 看板详情与推进 / 设置页 / 语音朗读八行 / 视觉纪律（133 条）
+tests/suite-bridge.mjs             # 客户端桥：守卫 / 信封 / 十条 exact 端点 / settings 读写 / presets 转述 / 语音两条 / JSONL 尾部读（167 条）
+tests/suite-client-widgets.mjs     # 客户端小组件：factory 契约 / 存档迁移 / 五种类型 / 款式持久化 / 右键菜单 / 抓取条 / 看板详情与推进（含「取消」两次确认）/ 设置页 / 语音朗读八行 / 视觉纪律（138 条）
 tests/suite-speech.mjs             # 语音：归一器 / 白名单 / 密钥脱敏 / 文本清洗 / 切块 / MP3·WAV 魔数 / 上游错误翻译 / 路由 409 与 502 分支（112 条）
 tests/suite-guide.mjs              # 首次使用说明：四道判定 / 坏状态 / 写失败 / 正文口径 / doctor（31 条）
 tests/suite-workspace-guide.mjs    # Butler 工作区首启引导（42 条；需宿主模块，缺则整条跳过）

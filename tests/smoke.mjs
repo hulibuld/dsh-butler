@@ -69,7 +69,7 @@ const SUITES = [
   'suite-router.mjs',
   'suite-boot-inject.mjs',
 ]
-const BASELINE = 987
+const BASELINE = 992
 
 /**
  * @param {string} file

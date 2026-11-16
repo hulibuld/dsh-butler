@@ -492,6 +492,8 @@ window.__ModuleLoader__.load({
       '.dbutler-btn:hover{background:var(--dsh-bg-hover);color:var(--dsh-text);}',
       '.dbutler-btn[data-tone="accent"]{background:var(--dsh-accent-strong);',
       'border-color:var(--dsh-accent-strong);color:var(--dsh-text);}',
+      // 行内二次确认（看板「取消」）：第一次点只换字并转警示色，再点才真动手。
+      '.dbutler-btn[data-armed="true"]{border-color:var(--dsh-danger);color:var(--dsh-danger);}',
       '.dbutler-body{flex:1;padding:10px 12px;overflow:auto;font-size:var(--dsh-font-12,12px);}',
       '.dbutler-muted{color:var(--dsh-text-muted);font-size:var(--dsh-font-11,11px);line-height:1.6;}',
       '.dbutler-note{margin-top:8px;padding:6px 8px;border-radius:6px;border:1px solid var(--dsh-border);',
@@ -1182,14 +1184,35 @@ window.__ModuleLoader__.load({
 
       const pushes = key === '' ? [] : (ADVANCE_ACTIONS[textOf(item.status)] || [])
       const buttons = []
+      // 「取消」是唯一会真的把活停下来的那颗：第一次点只把字换成「确定？」并转成
+      // 警示色，再点才执行 —— 手滑停掉一个正在跑的任务，代价远大于多点一下。
+      let armedBtn = null
+      function disarm() {
+        if (!armedBtn) return
+        armedBtn.textContent = textOf(armedBtn.dataset.label)
+        armedBtn.dataset.armed = 'false'
+        armedBtn.removeAttribute('aria-label')
+        armedBtn = null
+      }
       for (const [label, to] of pushes) {
         const btn = node('button', 'dbutler-btn', label)
         btn.type = 'button'
+        // 原文案要留着：换字之后再取消瞄准，得知道该换回什么。
+        btn.dataset.label = label
         // 推进那颗给主色，「取消」保持静音：两颗都亮就分不出主次了。
         if (to !== 'cancelled') btn.dataset.tone = 'accent'
         btn.addEventListener('click', (event) => {
           // 行本身也能展开，按钮的点击不能再冒泡上去把行收起来。
           event.stopPropagation()
+          if (to === 'cancelled' && armedBtn !== btn) {
+            disarm()
+            armedBtn = btn
+            btn.textContent = '确定？'
+            btn.dataset.armed = 'true'
+            // 读屏听到「取消：再点一次确定」，而不是孤零零一个「确定？」。
+            btn.setAttribute('aria-label', label + '：再点一次确定')
+            return
+          }
           advance(to, label)
         })
         buttons.push(btn)
@@ -1204,6 +1227,7 @@ window.__ModuleLoader__.load({
       // 推进：成功整块重画（服务端的顺序与状态才是真源）；失败把服务给的理由留在这一行里。
       async function advance(to, label) {
         if (key === '') return
+        disarm()
         errorSlot.textContent = ''
         setBusy(true)
         try {
@@ -1239,6 +1263,7 @@ window.__ModuleLoader__.load({
 
       function flip() {
         if (key === '') return
+        disarm()
         if (boardExpanded.has(key)) boardExpanded.delete(key)
         else boardExpanded.add(key)
         paint()

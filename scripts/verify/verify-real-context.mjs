@@ -195,7 +195,7 @@ await guard('真 Context：pluginTeam 服务真的挂上了', async () => {
   return { ok: Boolean(service), evidence: `ctx.get('pluginTeam') = ${service ? 'object' : 'undefined'}` }
 })
 
-await guard('真 Context：客户端桥十二条路由注册成功（十条 exact + advance + beacon）', async () => {
+await guard('真 Context：客户端桥十三条路由注册成功（十条 exact + advance + beacon + session）', async () => {
   const expected = [
     'exact:/api/dsh-butler/board',
     'exact:/api/dsh-butler/dashboard',
@@ -213,6 +213,8 @@ await guard('真 Context：客户端桥十二条路由注册成功（十条 exac
     'exact:/api/dsh-butler/advance',
     // 第 9 批 A 加的客户端自证信标：同样挂在数组外面，所以排在最后一条。
     'exact:/api/dsh-butler/beacon',
+    // t8 加的会话写口（/session）：同样挂在数组外面，排在 beacon 之后。
+    'exact:/api/dsh-butler/session',
   ]
   const actual = [...stateA.routes.keys()]
   // 等长比对，不是「包含」：少一条要红，多挂一条也要红。

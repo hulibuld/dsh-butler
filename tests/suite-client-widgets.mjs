@@ -156,14 +156,31 @@ const withExtra = load({
       { key: 'dashboard-1', type: 'dashboard', anchor: 'tl', ox: 20, oy: 20, w: 320, h: 220, style: 'compact' },
       { key: 'bogus', type: 'nope' },
     ],
-    hidden: ['audit', ''],
+    hidden: ['dashboard-1', ''],
   }),
 }).plugin.loadState()
 check('extra 里已注册的类型保留、未注册的丢弃',
   withExtra.extra.length === 1 && withExtra.extra[0].type === 'dashboard',
   `extra=${withExtra.extra.length} 项`)
 check('extra 的款式只在注册表声明内接受', withExtra.extra[0].style === 'compact')
-check('hidden 只收非空字符串', withExtra.hidden.join(',') === 'audit', JSON.stringify(withExtra.hidden))
+check('hidden 只收非空字符串', withExtra.hidden.join(',') === 'dashboard-1', JSON.stringify(withExtra.hidden))
+
+// 自愈：默认三键即使被写进 hidden 也不许生效，否则一张默认卡都不建、界面只剩灯柱。
+// 真机上撞见过（存档 hidden 含默认键，applied 信标照样报 registered:5，排查被带偏）。
+const healedHidden = load({
+  [KEY]: JSON.stringify({
+    layoutRev: 4,
+    hidden: ['board', 'audit', 'clock', 'dashboard-1', ''],
+  }),
+}).plugin.loadState()
+check('默认三键被 hidden 时自愈：不隐藏它们',
+  healedHidden.hidden.indexOf('board') === -1
+  && healedHidden.hidden.indexOf('audit') === -1
+  && healedHidden.hidden.indexOf('clock') === -1,
+  JSON.stringify(healedHidden.hidden))
+check('自愈只清默认三键，用户自己关的动态组件照旧隐藏',
+  healedHidden.hidden.join(',') === 'dashboard-1',
+  JSON.stringify(healedHidden.hidden))
 
 const withExternal = load({
   [KEY]: JSON.stringify({
@@ -413,16 +430,28 @@ check('loading 锁有寿命，过期就当作没占（宁可多发一次也不�
     && !/if \(boardState\.phase === 'loading'\) return/.test(CODE_ONLY),
   '只看相位不看时刻，一次没回来的请求会让界面永远卡在「读取中…」')
 
-// 壳元素清单只覆盖空会话态是不够的：有正文之后宿主会换成另一套标题行与输入卡，
-// 「上下文 23% / 缓存命中 98%」那条状态行、面包屑、视图标签、宽度拖拽条都还在。
-// 这组断言钉住「正文态的壳也要清」，并且钉住三条**不能碰**的：
-// `_header` 是 darwin 唯一的窗口拖动区、`_overlayLayer` 承载全站弹窗、`_centerCol` 用来定位 root。
-const chromeBlock = (CODE_ONLY.match(/const CHROME_HIDE = \[([\s\S]*?)\n    \]/) || [])[1] || ''
+// 2026-11-16 用户投诉「顶栏没了，底栏也没了」之后，遮罩清单从 11 条收到 2 条。
+// 上一版为了「主页只留鲸鱼」，把宿主壳整组藏了：首页标题组、预览版角标、空会话标题行、
+// 权限切换器、输入卡下方状态行（上下文占用 / 速度 / 缓存命中 / token 累计）、正文态标题行
+// （面包屑 + 右侧动作：预设选择、子代理数、智能体团队入口）、info 横幅、视图标签行。
+// 代价是这个界面**唯一能读运行状态的地方**被一起藏了 —— 那不是「壳」，是状态与入口。
+// 这组断言现在反过来钉：那批壳**不许再被藏**，清单里只准留下两条透明拖拽命中带；
+// 同时钉住三条**永远不能碰**的：`_header` 是 darwin 唯一的窗口拖动区、
+// `_overlayLayer` 承载全站弹窗、`_centerCol` 用来定位 root。
+// 用 SOURCE 而不是 CODE_ONLY 抓这一段：CODE_ONLY 会整行滤掉注释，
+// 而「为什么必须藏」恰恰写在注释里 —— 下面那条断言要数注释里的理由句。
+const chromeBlock = (SOURCE.match(/const CHROME_HIDE = \[([\s\S]*?)\n    \]/) || [])[1] || ''
 const chromeSelectors = [...chromeBlock.matchAll(/'\[class\*="(_[A-Za-z]+)"\]'/g)].map((m) => m[1])
-for (const suffix of ['_dock', '_titleCluster', '_headerUtilities', '_notice', '_widthHandle', '_tabs']) {
-  check(`正文态的壳也隐藏：${suffix}`, chromeSelectors.includes(suffix),
-    '空会话态与正文态是两套壳，只清前者会在有内容时露出来')
+for (const suffix of ['_dock', '_titleCluster', '_headerUtilities', '_notice', '_modes', '_tabs', '_headerBlank', '_titleGroup', '_previewBadge']) {
+  check(`宿主顶栏底栏不许再被藏：${suffix}`, !chromeSelectors.includes(suffix),
+    '这些不是挡卡片的壳，是读状态与进功能的入口（上下文占用 / 预设 / 子代理数 / 团队入口 / 视图标签 / 权限）')
 }
+check('遮罩清单只剩两条透明拖拽命中带（_handle 与 _widthHandle）',
+  chromeSelectors.length === 2 && chromeSelectors.includes('_handle') && chromeSelectors.includes('_widthHandle'),
+  '清单一旦重新变长，就意味着又有内容型的宿主壳被当成「壳」藏掉了')
+check('遮罩清单每一条都写了「为什么必须藏」',
+  chromeSelectors.length > 0 && (chromeBlock.match(/为什么必须藏/g) || []).length >= chromeSelectors.length,
+  '没写清压住了哪块像素的条目，就是下一次「顶栏没了」的来源')
 for (const suffix of ['_header', '_overlayLayer', '_centerCol']) {
   check(`不许隐藏 ${suffix}`, !chromeSelectors.includes(suffix),
     '_header 是窗口拖动区、_overlayLayer 承载全站弹窗、_centerCol 用来定位 root')
@@ -504,17 +533,65 @@ check('停止跟随会清掉 observer 与等待计数',
 // 灯柱静息态：没有任务跑的时候不许把整条细条藏掉。
 // 藏掉等于这条不存在 —— 用户既不知道它是什么，也不知道它在等任务；
 // 早先 lampbar 默认还关着，两条叠在一起等于永远看不见这盏灯。
+// 柱高原先钉的是 3px。真机上 3px 在 2 倍屏只有 6 个物理像素，再乘 opacity .22
+// 与深底几乎同色（实测亮度差 <5 级）—— 「灯柱显示不出来」就是这么来的：画了，看不见。
+// 现在钉的是「≥6px」。断言写成数值解析而不是字面量，改高度时不必再改测试，
+// 但下限是硬的：谁把它调回 3px 一定红。
+const restingBarHeight = (SOURCE.match(/const RESTING_BAR_HEIGHT = '(\d+)px'/) || [])[1]
 check('没有任务时画静息态（低亮度空柱 + 一句说明），不是整条 return',
   !/if \(runs\.length === 0\) return/.test(CODE_ONLY)
   && /const drawResting = \(caption\) => \{[\s\S]{0,400}strip\.dataset\.resting = 'true'/.test(CODE_ONLY)
   && /if \(runs\.length === 0\) \{\s*drawResting\('现在没有在跑的任务'\)/.test(CODE_ONLY)
-  && CODE_ONLY.includes("bar.style.height = '3px'"),
+  && CODE_ONLY.includes('bar.style.height = RESTING_BAR_HEIGHT'),
   '静息态与任务态列宽位置一致，只有亮度和高度不同')
+check('静息态柱高 ≥6px（3px 在 2 倍屏上等于没画：实测与背景亮度差 <5 级）',
+  Number(restingBarHeight) >= 6,
+  'RESTING_BAR_HEIGHT=' + String(restingBarHeight) + 'px')
+check('静息态亮度 ≥.35 且有底线（只有高度不够，还得有形）',
+  /\.dbutler-strip\[data-resting="true"\] \.dbutler-lamp-bar\{background:var\(--dsh-text-muted\);opacity:\.(3[5-9]|[4-9]\d)/.test(SOURCE)
+  && /\.dbutler-strip\[data-resting="true"\] \.dbutler-lamp\{[\s\S]{0,120}border-bottom:1px solid var\(--dsh-line\)/.test(SOURCE),
+  '低亮度不等于看不见：柱子要有高度、有不透明度和一条底线')
 check('还没拿到速率时也画静息态（细条不会先空一下再冒出来）',
   /if \(rateState\.phase !== 'ready'\) \{\s*drawResting\('正在看有没有任务在跑…'\)/.test(CODE_ONLY))
 check('静息态每次重画先清掉标记（切回任务态不残留）',
   /strip\.textContent = ''[\s\S]{0,80}delete strip\.dataset\.resting/.test(CODE_ONLY))
 
+// 灯柱落位（第 7 批）：早先靠 CSS 的 bottom:12px 硬贴容器底，容器底就是会话框那一行，
+// 所以它压在输入框与会话框上。现在挂到「量出来的输入区顶边」之上，关掉开关时整条不出现。
+// 这两条钉的是「位置来自测量、开关来自 state.lampbar」—— 改回硬贴底或改回只看界面里有没有卡就红。
+check('灯柱挂输入区上沿（不再是 CSS 贴底），且用 top 定位后清掉 bottom',
+  /function placeLampStrip\(composer\)/.test(CODE_ONLY)
+  && /composer\.top - LAMP_GAP - LAMP_HEIGHT/.test(CODE_ONLY)
+  && /strip\.style\.bottom = 'auto'/.test(CODE_ONLY),
+  '位置来自 measureComposer 的实测值；残留 bottom:12px 会把元素拉成上下都贴')
+check('灯柱开关只看 state.lampbar：关掉时整条不出现（不是「界面上有没有这张卡」）',
+  /strip\.hidden = state\.lampbar !== true/.test(CODE_ONLY)
+  && /if \(!strip \|\| strip\.hidden\) return/.test(CODE_ONLY),
+  '开开关在设置里；判据不能跟着 widgets 列表走')
+check('layoutAll 里先量输入区再摆灯柱（顺序反了就用的是上一帧的旧矩形）',
+  /const composer = measureComposer\(overlay\.getBoundingClientRect\(\)\)[\s\S]{0,400}placeLampStrip\(composer\)/.test(CODE_ONLY),
+  '宿主重排时跟着重排靠的就是这条链')
+
+
+
+// ── 8.6 骨架实测信标：一条能分开「没建」与「建了看不见」 ─────────────────
+//
+// 背景：apply 末尾原来只有一条 `phase:'applied'`，而它发在骨架段之前 ——
+// 它只证明「apply 进了 mountSlots、槽注册上了」，界面一张卡都没有时它照样报
+// registered:5，真机排查被它带偏过很久（真因是 render() 里未声明的 eventState）。
+// 现在骨架段跑完之后必须再发一条，带实测字段；下面钉住字段名，动了就红。
+// 它是箭头函数，bodyOf() 只认 `function name(` 声明，这里单独切一段。
+const SNAPSHOT_HEAD = SOURCE.indexOf('const skeletonSnapshot = () => {')
+const SNAPSHOT = SNAPSHOT_HEAD < 0 ? '' : SOURCE.slice(SNAPSHOT_HEAD, SNAPSHOT_HEAD + 3000)
+check('骨架实测快照存在（箭头函数，便于挂在 apply 末尾）', SNAPSHOT !== '')
+for (const field of ['rootInDom', 'rootChildren', 'cards', 'cardsInDoc', 'hiddenJoined', 'stripHidden', 'stages', 'failed']) {
+  check(`骨架信标带 ${field} 实测字段`, SNAPSHOT.includes(field + ':'), '缺了就无法区分「没建」与「建了看不见」')
+}
+check('骨架信标发在全部 step 之后（applied 那条在骨架之前，不能当渲染凭据）',
+  /step\('挂小组件 API'[\s\S]{0,400}beacon\(\{ phase: 'applied'[\s\S]{0,120}extra: skeletonSnapshot\(\)/.test(SOURCE),
+  '顺序反了就等于回到「注册成功 = 渲染成功」的老误判')
+check('骨架信标自己不许抛（快照挂了比没快照更糟）',
+  /const skeletonSnapshot = \(\) => \{\s*try \{/.test(SOURCE))
 
 // ── 9. 挂槽：四条都要有，且都包了 guard ─────────────────────────────────
 
@@ -544,21 +621,30 @@ check('右键菜单从卡上开，且是 root 里的单例（不在卡里，才�
     && /menu\.setAttribute\('role', 'menu'\)/.test(MENU) && /overlay\.appendChild\(menu\)/.test(MENU)
     && MENU.includes('dbutler-menu'),
   '六组动作：款式 / 放到 / 大小 / 刷新 / 置顶 / 移除')
-check('菜单六组都在：款式 · 放到四角 · 大小三档 · 刷新 · 置顶 · 移除',
-  MENU.includes("menuLabel('款式')") && MENU.includes("menuLabel('放到')")
-    && MENU.includes("menuLabel('大小')") && MENU.includes("menuItem('刷新'")
-    && MENU.includes("menuItem('置顶'") && MENU.includes("menuItem('移除'")
-    && /\['tl', 'tr', 'bl', 'br'\]/.test(MENU),
+// 第 6 版把卡片改成自由拖动（ox/oy 是绝对坐标），「放到」四角与「置顶」两组的语义
+// 都随之下线：位置由拖拽决定，层级由 z-index 顺序决定，菜单里留着一个「挪到某个角」
+// 只会把用户刚拖好的卡弹回去。所以这条从「六组」改成「四组」，并补反向断言钉住
+// 那两个动作不许被改回来 —— 删功能不钉反向，下次谁写回来都没人知道。
+check('菜单四组都在：款式 · 大小三档 · 刷新 · 移除',
+  MENU.includes("menuLabel('款式')") && MENU.includes("menuLabel('大小')")
+    && MENU.includes("menuItem('刷新'") && MENU.includes("menuItem('移除'")
+    && !MENU.includes("menuLabel('放到')") && !MENU.includes("menuItem('置顶'"),
   '刷新只在有数据源时出现；移除标 danger、排在最后')
+// 注意别用 includes('moveWidget')：removeWidget 里含这三个字母组合，会误判成还在。
+// 只钉「有没有这个函数声明」。
+check('「放到四角」与「置顶」都已下线，不许改回来',
+  !CODE_ONLY.includes('ANCHOR_LABELS')
+    && !/function moveWidget\(/.test(CODE_ONLY) && !/function raiseWidget\(/.test(CODE_ONLY)
+    && !/\['tl', 'tr', 'bl', 'br'\]/.test(MENU)
+    && !MENU.includes("'放到'") && !MENU.includes("'置顶'"),
+  '位置只由拖拽决定，层级只由 DOM 顺序决定；两组动作连同实现一起删净，不留死代码')
 check('大小三档：小 = 0.72 倍、中 = 出厂尺寸、大 = 1.45 倍，都夹在下限之上',
   /Math\.round\(factory\.w \* 0\.72\)/.test(MENU) && /Math\.round\(factory\.w \* 1\.45\)/.test(MENU)
     && /SIZE_OF_TYPE\[typeOfSpec\(spec\)\]/.test(MENU)
     && /spec\.w = Math\.max\(MIN_W, w\)/.test(MENU) && /spec\.h = Math\.max\(MIN_H, h\)/.test(MENU),
   '「中」就是注册表里的出厂尺寸，不是另一套魔法数')
-check('置顶 = 挪到集合末尾（DOM 顺序与布局顺序一起变）',
-  /function raiseWidget\(spec\)/.test(CODE_ONLY)
-    && /list\.splice\(list\.indexOf\(spec\), 1\)[\s\S]{0,80}list\.push\(spec\)/.test(bodyOf('raiseWidget')),
-  '放到末尾之后 render() 重建，最后一张卡排最上')
+// 「置顶 = 挪到集合末尾」这条断言随功能一起删掉了（不是改成能过）：raiseWidget 已经
+// 删净，它的墓碑是上面那条反向断言里的 !CODE_ONLY.includes('raiseWidget')。
 check('菜单能键盘走：打开聚焦首项，上下移动，Escape 关并把焦点还给卡',
   /items\[0\]\.focus\(\)/.test(MENU) && /menuEvent\.key === 'ArrowDown'/.test(MENU)
     && /menuEvent\.key === 'ArrowUp'/.test(MENU) && /menuEvent\.key === 'Escape'/.test(MENU)
@@ -674,6 +760,49 @@ check('派活默认：三行下拉 + 保存条 + 状态行都在设置页',
     && /saveSettingsPick\(\)/.test(SETTINGS) && SETTINGS.includes('dbw-set-status'),
   '选择落在下拉里，结果落在状态行上')
 
+// ── 12b. 按这份默认开一个会话：那三条下拉总得真的被用一次 ────────────────
+//
+// 存默认解决的是「派活那一刻没人能点下拉」，但设置页上如果只有存没有用，用户仍
+// 不知道这份默认到底会建出什么样的会话。这个按钮就是把同一份默认送进 /session 的那一步。
+// 档位一律原样递：空串照带（端 EFFORT_TO_HOST 第一条就是 ''，语义同继承宿主），
+// 客户端不许自己补一个 default —— 否则面板写「跟随宿主」、建出来的却是别的档。
+
+const OPEN_SESSION = bodyOf('openButlerSession')
+
+check('开会话：走 callBridge(\'session\', …)，档位原地取自 settingsPick.reasoningEffort',
+  /callBridge\('session', body\)/.test(OPEN_SESSION)
+    && /effort: settingsPick\.reasoningEffort/.test(OPEN_SESSION),
+  '空串照带，不在客户端补档位')
+check('开会话：客户端不另立档位词汇表（换算只在 src/session/launcher.js）',
+  OPEN_SESSION !== '' && !/'(medium|high|low|max|minimal|inherited)'/.test(OPEN_SESSION)
+    && !/\bmedium\b/.test(OPEN_SESSION),
+  '同一份默认不许有两种说法')
+check('开会话：空串照带，不拿 || / ?? 兜一个默认档',
+  /const body = \{ effort: settingsPick\.reasoningEffort \}/.test(OPEN_SESSION)
+    && !/reasoningEffort \|\|/.test(OPEN_SESSION) && !/reasoningEffort \?\?/.test(OPEN_SESSION),
+  '空串就是「继承宿主」，补一个默认档会和面板上写的那句对不上')
+check('开会话：有档位时原样带出（不 trim、不改大小写、不顺手改设置里的值）',
+  !/settingsPick\s*=\s*\{/.test(OPEN_SESSION) && !/\.trim\(\)/.test(OPEN_SESSION)
+    && !/toLowerCase\(\)|toUpperCase\(\)/.test(OPEN_SESSION)
+    && /\{ effort: settingsPick\.reasoningEffort \}/.test(OPEN_SESSION),
+  '客户端只搬运，不解释这个字符串')
+check('开会话：失败有可见反馈、不 throw（不拖垮存默认 / 重读设置）',
+  /saveNotice = notice/.test(OPEN_SESSION) && /ok: false/.test(OPEN_SESSION)
+    && /catch \(error\)/.test(OPEN_SESSION) && /没开成会话/.test(OPEN_SESSION)
+    && !/\bthrow\b/.test(OPEN_SESSION),
+  '写进 dispatch-status 那一行，不 alert')
+check('开会话：单飞，连点不建两个会话',
+  /if \(openingSession\) return null/.test(OPEN_SESSION)
+    && /openingSession = false/.test(OPEN_SESSION),
+  '同一趟只放行一个')
+check('开会话：成功文案带上是哪一个会话（端的 sessionId，不在这里编）',
+  /const which = textOf\(data\.sessionId\)/.test(OPEN_SESSION)
+    && /'：' \+ which/.test(OPEN_SESSION),
+  '点了按钮总得知道建出来的是哪一个')
+check('设置页：有按钮真的调用它（否则那三条下拉没有使用口）',
+  SETTINGS.includes("row('开一个会话'") && /openButlerSession\(\)/.test(SETTINGS),
+  '按钮挂在「派活默认」下一行，结果落同一行状态位')
+
 // ── 13. 启动时收起一次宿主侧栏（第6批C）────────────────────────────────
 //
 // 这条路径的价值全在「只做一次」与「先看状态再动手」两件事上：
@@ -700,6 +829,46 @@ check('侧栏不许再被藏：没有任何对 _sidebarCol 写 visibility/displa
   !/_sidebarCol[\s\S]{0,80}style\.(visibility|display)/.test(SOURCE)
     && !/style\.(visibility|display)[\s\S]{0,80}_sidebarCol/.test(SOURCE),
   '收起是宿主的事，插件只调一次服务；写样式会跟宿主抢同一份布局')
+
+// 侧栏收起是插件施加给宿主的唯一一个**不由 framePatches 管**的副作用，restoreChrome() 覆盖不到，
+// 所以必须自己记账、自己还原：热卸 / 停用插件之后侧栏不能永远停在我们收起的那一格。
+const sidebarRestore = bodyOf('restoreSidebarCollapsedByUs')
+check('侧栏收起要记账：只有 toggleSidebar() 真的调成功了才置位',
+  sidebarOnce.indexOf('layout.toggleSidebar()') >= 0
+    && sidebarOnce.indexOf('sidebarCollapsedByUs = true') > sidebarOnce.indexOf('layout.toggleSidebar()'),
+  '置位写在 toggle 之后；toggle 抛错就进 catch，不会留下假标记')
+
+check('宿主本来就收着的那条分支不许置位（那是用户的收，不是我们的）',
+  (() => {
+    const head = sidebarOnce.indexOf('if (sidebarCollapsedNow()) {')
+    const tail = sidebarOnce.indexOf("const layout = serviceOf('layout')")
+    if (head < 0 || tail <= head) return false
+    return sidebarOnce.slice(head, tail).indexOf('sidebarCollapsedByUs') === -1
+  })(),
+  '已收起分支只写 sessionStorage 一次性标记就 return')
+
+check('dispose 会把我们收起的侧栏展开回去',
+  bodyOf('dispose').indexOf('restoreSidebarCollapsedByUs()') >= 0
+    && /function dispose\(\)[\s\S]{0,1200}restoreSidebarCollapsedByUs\(\)/.test(SOURCE),
+  '卸载还原两件事：framePatches 走 restoreChrome()，侧栏走这条')
+
+check('侧栏还原排在 hostCtx 清空之前（layout 服务是从 hostCtx 上取的）',
+  (() => {
+    const body = bodyOf('dispose')
+    const restore = body.indexOf('restoreSidebarCollapsedByUs()')
+    const clear = body.indexOf('hostCtx = null')
+    return restore >= 0 && clear >= 0 && restore < clear
+  })(),
+  '排在后面就只剩一句「宿主没有 layout 服务」的 warn，等于没还原')
+
+check('展开只在「我们收的 + 现在还收着」时做一次，不加重试也不加定时器',
+  sidebarRestore !== ''
+    && sidebarRestore.indexOf('if (sidebarCollapsedByUs !== true) return') >= 0
+    && sidebarRestore.indexOf('sidebarCollapsedNow()') >= 0
+    && sidebarRestore.indexOf('toggleSidebar()') >= 0
+    && sidebarRestore.indexOf('sidebarCollapsedNow()') < sidebarRestore.indexOf("serviceOf('layout')")
+    && !/setTimeout|setInterval|MutationObserver|requestAnimationFrame/.test(sidebarRestore),
+  '用户自己已按 ⌘B 打开时不碰；服务缺失或抛错只 warn 一次')
 
 // ── 14. 语音朗读（浏览器侧）──────────────────────────────────────────────
 //
@@ -806,6 +975,122 @@ check('原文案存在 dataset.label 里（换字之后还得能换回来）',
 check('武装态有样式（看板按钮不吃 .dbw-btn 的那条规则）',
   CODE_ONLY.includes('.dbutler-btn[data-armed="true"]'),
   '看板按钮用的是 .dbutler-btn，只加 data-armed 而没有对应 CSS 就是点了没有任何视觉反馈')
+
+// ── 16. 看板卡底「下一张」：一次点击就把工单推进到下一状态 ───────────────
+//
+// 闭环的最后一公里曾经断在这里：卡底只有一行只读的「谁判断 / 谁执行」，
+// 要推进得先在下面几十行里找到那一张、再展开、再点。而 attentionBudget.interrupt
+// 在真机上几乎恒为 null（工单没有工具白名单就够不上「值得打断」），所以卡底不能
+// 只认 interrupt —— 它必须能退到第一张还推得动的活单，否则这块在最常见的情形下是空的。
+const NEXT_ORDER = bodyOf('boardNextOrder')
+const NEXT_FOOT = bodyOf('boardNextFoot')
+const CAN_ADVANCE = bodyOf('canAdvance')
+const RENDER_BOARD = bodyOf('renderBoard')
+
+check('卡底挑「下一张」：interrupt 优先，其次退到第一张还推得动的活单',
+  NEXT_ORDER.includes('attentionBudget') && NEXT_ORDER.includes('interrupt')
+    && NEXT_ORDER.includes('canAdvance(interrupt)')
+    && NEXT_ORDER.includes('workOrders') && NEXT_ORDER.includes('canAdvance(item)')
+    && NEXT_ORDER.includes("textOf(item.attention) === 'blocked'")
+    && /return live\.length > 0 \? live\[0\] : null/.test(NEXT_ORDER),
+  '真机上 interrupt 恒为 null；只认 interrupt 的话卡底动作区就没有可点的东西')
+
+check('「推得动」的判据就是 ADVANCE_ACTIONS 有边：不另造一套状态白名单',
+  CAN_ADVANCE.includes('ADVANCE_ACTIONS[textOf(item.status)]')
+    && CAN_ADVANCE.includes("textOf(item.id) === ''")
+    && !/\['draft'|'reported'|'confirmed'/.test(CAN_ADVANCE.replace(/ADVANCE_ACTIONS\[textOf\(item\.status\)\]/g, '')),
+  '服务端只认 ADVANCE_TARGETS 那四个 to，客户端再写一份状态表就是第二套真源，迟早对不上')
+
+check('卡底动作区复用行内那套按钮：同一份 ADVANCE_ACTIONS、同一个 /advance 端点',
+  NEXT_FOOT.includes('ADVANCE_ACTIONS[textOf(order.status)]')
+    && NEXT_FOOT.includes("callBridge('advance', { workOrderId: key, to })")
+    && (NEXT_FOOT.match(/callBridge\(/g) || []).length === 1
+    && !/BRIDGE_PATHS|\/api\/dsh-butler/.test(NEXT_FOOT),
+  '不新增桥端点、不新增服务端字段：验收要求「复用 ADVANCE_ACTIONS」')
+
+check('卡底推进成功后整块重读看板（下一张自己顶到首行）',
+  /await callBridge\('advance', \{ workOrderId: key, to \}\)[\s\S]*await refreshBoard\(true\)/.test(NEXT_FOOT),
+  '只改本地状态就画不出服务端排序后的「下一张」；重读一次才是真源')
+
+check('卡底不替用户切会话：动作区里没有 openSession',
+  !NEXT_FOOT.includes('openSession') && !NEXT_ORDER.includes('openSession'),
+  '推进是一件事、切会话是另一件事；自动切会和宿主的会话选择记忆打架')
+
+check('卡底「取消」同样要点两次（和行内同一颗手滑）',
+  NEXT_FOOT.includes("to === 'cancelled' && armed !== btn")
+    && NEXT_FOOT.includes("btn.textContent = '确定？'")
+    && NEXT_FOOT.includes("btn.dataset.armed = 'true'")
+    && NEXT_FOOT.includes('function unarm()'),
+  '同一颗手滑，落在卡底和落在行上后果一样大，不能只在行上设防')
+
+check('卡底动作区接进了 renderBoard，且排在「谁判断 / 谁执行」之前',
+  RENDER_BOARD.includes('const nextFoot = boardNextFoot(data)')
+    && RENDER_BOARD.indexOf('boardNextFoot(data)') < RENDER_BOARD.indexOf("谁判断：")
+    && RENDER_BOARD.includes('if (nextFoot) body.appendChild(nextFoot)'),
+  '挑单失败（没有可推的单 / 没有 id）时这块整段不出现，不留一个空壳占高')
+
+check('卡底动作区有样式（上下分开工单列表）',
+  CODE_ONLY.includes('.dbutler-foot{'),
+  '只加结构不加上边线，动作区会和上面最后一行糊在一起')
+
+// 「会话框回新会话态」= 推进/封板之后把输入框复位，**不是**切宿主会话。
+// clearDraft() 曾经全仓库零调用点：定义写好了，但没人调 —— 于是封完板、推完单，
+// 输入框里上一轮的话还在，同一段草稿会被再封一遍，而人以为它已经交出去了。
+const SEAL = bodyOf('SealButton')
+
+check('clearDraft 真的有调用点（从 0 处到至少 2 处：卡底/行内推进 + 封板）',
+  (SOURCE.match(/clearDraft\(\)/g) || []).length >= 3,
+  '只有定义没有调用点等于没实现：封完板输入框里那段话还在，会被再封一遍')
+
+check('推进成功路径里复位输入框（卡底 runNext 与行内 advance 各一处）',
+  /await callBridge\('advance', \{ workOrderId: key, to \}\)[\s\S]*clearDraft\(\)[\s\S]*await refreshBoard\(true\)/.test(NEXT_FOOT)
+    && /await callBridge\('advance', \{ workOrderId: key, to \}\)[\s\S]*clearDraft\(\)[\s\S]*await refreshBoard\(true\)/.test(BOARD_ITEM),
+  '推进是一件事、复位输入框是同一件事的收尾；漏了的话「回到新会话态」这一半没落地')
+
+check('封板成功路径里复位输入框（预览与输入框一起清空）',
+  SEAL.includes("setPreview('')") && SEAL.includes('clearDraft()')
+    && SEAL.indexOf("setPreview('')") < SEAL.indexOf('clearDraft()'),
+  '只清预览不清输入框，人看着空预览、输入框里却还留着同一段草稿')
+
+check('clearDraft 返回 false 不被当失败（没有可见输入框是正常情形）',
+  !/if \(!clearDraft\(\)\)/.test(CODE_ONLY)
+    && !/clearDraft\(\) === false/.test(CODE_ONLY)
+    && !/clearDraft\(\)\) \{/.test(CODE_ONLY)
+    && !/clearDraft\(\).*errorSlot/.test(CODE_ONLY),
+  '人不在会话页时本来就没有输入框；把它当失败会对着空气报错、还会占掉错误槽')
+
+// ── 17. 进 Butler 工作区的幂等：重复调用不建第二份 ───────────────────────
+//
+// 曾经的问题：快捷键（⌘⇧B）与按钮挨着按下时，两个调用都读到「还没有主会话」，
+// 然后各建一个工作区、各连一个主会话 —— 用户看见两份 Butler 会话，设置里只记下
+// 后一个，前一个从此成了飘着的孤儿。
+const ENTER = bodyOf('enterButler')
+const ENTER_ONCE = bodyOf('enterButlerOnce')
+
+check('enterButler 单飞：同一趟只有一个在跑，第二个搭第一个的车',
+  ENTER.includes('if (enteringButler !== null) return enteringButler')
+    && /enteringButler = enterButlerOnce\(ui, workspaces\)/.test(ENTER)
+    && ENTER.includes('finally') && ENTER.includes('enteringButler = null'),
+  '不单飞就会并发建出两个 workspace + 两个主会话，设置文件只记得住后一个')
+
+check('单飞不许把「缺服务」那条降级路径吞掉（先判缺服务，再排队）',
+  ENTER.indexOf('missingServicesText') < ENTER.indexOf('enteringButler !== null')
+    && ENTER.includes("console.warn('[dsh-butler] ' + missing)")
+    && /return null/.test(ENTER),
+  '缺服务时排队会把一个必然为 null 的结果发给后面所有调用方，错误还被 Promise 链吃掉')
+
+check('建出来过的会话记在内存里：设置文件写失败也不重建第二份',
+  ENTER_ONCE.includes("if (builtButlerSession !== '' && sessionKnown(ui, builtButlerSession) !== false)")
+    && ENTER_ONCE.includes('await saveButlerSessionId(builtButlerSession)')
+    && ENTER_ONCE.includes('builtButlerSession = sessionId'),
+  '写盘失败时用户再点一次，旧代码会重建一个；补记账比让会话飘着更省事')
+
+check('幂等不靠定时器：这一段没有任何 setTimeout / setInterval',
+  !ENTER.includes('setTimeout') && !ENTER.includes('setInterval')
+    && !ENTER_ONCE.includes('setTimeout') && !ENTER_ONCE.includes('setInterval')
+    && /const enteringButler = null|let enteringButler = null/.test(SOURCE)
+    && /let builtButlerSession = ''/.test(SOURCE),
+  '拿 setTimeout 当「防抖」会让第二次点击静默失效，那是更坏的失败')
 
 console.log('')
 // 末行必须是 `N/N 通过`：tests/smoke.mjs 靠这个正则汇总各套件的通过数。

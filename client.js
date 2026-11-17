@@ -57,7 +57,13 @@ window.__ModuleLoader__.load({
     //
     // 4 → 5：时钟的「便签模式」拆成独立的 notes 卡（一个组件只干一件事）。旧档里
     // clock + mode:'notes' 的那张会迁成 notes 卡，时钟自己回到默认几何。
-    const LAYOUT_REV = 5
+    //
+    // 5 → 6：卡片改成自由拖动，ox/oy 的语义从「距某个角的边距」变成「距 overlay 左上角的
+    // 绝对偏移」。用户的卡因此能停在任意位置，右键菜单里那组「放到」四角随之拆掉。
+    // 第 4、5 版存下的 anchor + ox/oy 还在同一套「整窗」坐标系里，所以不丢：loadState()
+    // 把它们原样读进来，第一次量到视口时由 anchorToAbsolute() 换算成绝对坐标再落盘
+    // （见 settleAnchors）。只有第 3 版及更早的坐标是中栏坐标系，照旧整批作废。
+    const LAYOUT_REV = 6
 
     // 审计流：向端点要多少条、卡里最多铺多少条。两者都不大 —— 这是一块便签大小的卡，
     // 不是日志查看器；要更多就点刷新，端点自己也会把上限夹在 200。
@@ -161,10 +167,14 @@ window.__ModuleLoader__.load({
     }
 
     // 新加的小组件按这个顺序找空位：右上 → 右下 → 左下 → 左上，每格步进 24px。
+    // 这张表只在「找空位」与「重排出厂位置」时当扫描顺序用，不再是卡片的位置语义。
     const ANCHOR_ORDER = ['tr', 'br', 'bl', 'tl']
 
-    // 右键菜单「放到」的四个角，按人读的顺序排（左→右、上→下），不用 ANCHOR_ORDER 的搜索顺序。
-    const ANCHOR_LABELS = { tl: '左上', tr: '右上', bl: '左下', br: '右下' }
+    // 第 6 版起卡片存绝对坐标（ox/oy = 距 overlay 左上角）。但出厂默认位与「重排出厂位置」
+    // 仍然按四角描述（右上/左下/左上），老存档里也还留着 anchor —— 所以这几个角只是
+    // 「一次性落位提示」：第一次量到视口时由 settleAnchors() 换算成绝对坐标并落盘，
+    // 之后再没有任何代码按角反算位置。右键菜单里那组「放到」已经拆掉了。
+    const LEGACY_ANCHORS = ['tl', 'tr', 'bl', 'br']
 
     // 各类型新加时的出厂尺寸。默认四卡不从这里取（它们的尺寸在 defaults() 里，被 22 条
     // 几何断言钉死），只有用户点「＋」加出来的实例才用这张表。
@@ -224,7 +234,10 @@ window.__ModuleLoader__.load({
         return {
           key: extKey,
           type: 'external',
-          anchor: ['tl', 'tr', 'bl', 'br'].indexOf(textOf(item.anchor)) === -1 ? 'tr' : textOf(item.anchor),
+          // '' 表示已经是绝对坐标（见 loadState 里的同款注释），一律原样收下。
+          anchor: textOf(item.anchor) === ''
+            ? ''
+            : (LEGACY_ANCHORS.indexOf(textOf(item.anchor)) === -1 ? 'tr' : textOf(item.anchor)),
           ox: Number.isFinite(item.ox) ? item.ox : 16,
           oy: Number.isFinite(item.oy) ? item.oy : 16,
           w: Math.max(MIN_W, Number.isFinite(item.w) ? item.w : 280),
@@ -245,7 +258,7 @@ window.__ModuleLoader__.load({
       const spec = {
         key,
         type: resolved,
-        anchor: ['tl', 'tr', 'bl', 'br'].includes(item.anchor) ? item.anchor : 'tr',
+        anchor: item.anchor === '' ? '' : (LEGACY_ANCHORS.includes(item.anchor) ? item.anchor : 'tr'),
         ox: Number.isFinite(item.ox) ? Math.max(0, item.ox) : 16,
         oy: Number.isFinite(item.oy) ? Math.max(0, item.oy) : 16,
         w: Number.isFinite(item.w) ? Math.max(MIN_W, item.w) : 300,
@@ -275,8 +288,16 @@ window.__ModuleLoader__.load({
           }
         }
         const policy = parsed.policy && typeof parsed.policy === 'object' ? parsed.policy : {}
-        // 几何只在同一个布局版本内可信：跨版本一律以新默认值为准（见 LAYOUT_REV 注释）。
-        const sameLayout = parsed.layoutRev === LAYOUT_REV
+        // 几何能不能沿用，取决于存档那套坐标是不是同一个坐标系，不是版本号相等。
+        // 第 4 版起都是「整窗」坐标：4、5、6 之间 ox/oy 指的仍是同一块屏幕，
+        // 5 → 6 只是把「距某个角的边距」重解释成「距左上角的偏移」—— 这件事由
+        // settleAnchors() 拿真实视口换算一次完成，换完用户看见的还是原地那块。
+        // 所以 4/5 的几何必须读进来，不能像 3 → 4 那样整批作废（那条才是有理由的：
+        // 第 3 版按中栏算，坐标系本身变了）。没有 layoutRev（第 3 版及更早）与 3
+        // 一律走默认几何。
+        const savedRev = Number(parsed.layoutRev)
+        const sameLayout = savedRev === LAYOUT_REV
+        const keepGeometry = sameLayout || savedRev === 4 || savedRev === 5
         // 旧档里的「时钟 / 便签」合体卡：clock 带 mode:'notes'。便签已经拆成独立组件，
         // 这种条目迁成一张 notes 额外卡 —— 同一版布局内几何照抄（用户看见的还是原地那块），
         // 跨版本就按新坐标系的出厂位放。时钟自己回到时间卡，位置与款式偏好照旧。
@@ -300,7 +321,7 @@ window.__ModuleLoader__.load({
             notesKey = 'notes-' + suffix
             suffix += 1
           }
-          const box = sameLayout ? mergedNotes : {}
+          const box = keepGeometry ? mergedNotes : {}
           extra.push({
             key: notesKey,
             type: 'notes',
@@ -313,10 +334,21 @@ window.__ModuleLoader__.load({
           })
         }
         // 关掉的组件只记 key（不记款式与几何，重新打开时用默认值）。
+        //
+        // 自愈：默认三键（board / audit / clock）一律不允许留在 hidden 里。
+        // 为什么：hidden 记的是「用户关掉的组件」，而这套界面的默认四卡就是它的全部内容 ——
+        // 三张默认卡同时被记成「关掉」，界面只剩一条灯柱，等于整个插件没装。
+        // 这种存档不是用户在本版点出来的：老版本把「隐藏 = 关掉整块」写进同一个键，
+        // 跨版本又被原样读回来；真机排查时撞见过（hidden 含默认键，applied 信标照样报
+        // registered:5，界面上一张卡都不建，排查方向被带偏很久）。
+        // 自愈放在读这一侧而不是另写一段迁移：不需要版本号、不新增存储，每次启动清一遍，
+        // 下次 persist() 存盘时脏键自然消失（与「不新增第二套存储」的约束一致）。
         const hidden = new Set()
         if (Array.isArray(parsed.hidden)) {
           for (const item of parsed.hidden) {
-            if (typeof item === 'string' && item !== '') hidden.add(item)
+            if (typeof item !== 'string' || item === '') continue
+            if (DEFAULT_KEYS.indexOf(item) !== -1) continue
+            hidden.add(item)
           }
         }
         return {
@@ -335,11 +367,13 @@ window.__ModuleLoader__.load({
             // 款式只在注册表声明过的范围内接受（clock 是 digital/analog/electronic）。
             const styles = stylesOf(spec)
             const style = styles !== null && styles.includes(item.style) ? item.style : ''
-            // 布局版本变了：几何回到默认，但款式是用户偏好，照旧保留。
-            if (!sameLayout) return { ...spec, ...(style ? { style } : {}) }
+            // 坐标系变了（第 3 版及更早）：几何回到默认，但款式是用户偏好，照旧保留。
+            if (!keepGeometry) return { ...spec, ...(style ? { style } : {}) }
             return {
               ...spec,
-              anchor: ['tl', 'tr', 'bl', 'br'].includes(item.anchor) ? item.anchor : spec.anchor,
+              // '' = 这一格已经换算成绝对坐标了（settleAnchors 换算完就把 anchor 清空并落盘）。
+              // 必须原样保留：退回默认角会被当成「还没换算」，下次再翻一遍就翻到屏幕外。
+              anchor: item.anchor === '' ? '' : (LEGACY_ANCHORS.includes(item.anchor) ? item.anchor : spec.anchor),
               ox: Number.isFinite(item.ox) ? Math.max(0, item.ox) : spec.ox,
               oy: Number.isFinite(item.oy) ? Math.max(0, item.oy) : spec.oy,
               w: Number.isFinite(item.w) ? Math.max(MIN_W, item.w) : spec.w,
@@ -531,6 +565,9 @@ window.__ModuleLoader__.load({
       // 看板行上的这排按钮必须常驻可见：推进键是这张卡的主操作，不能藏到悬停里。
       '.dbutler-item-actions{display:flex;gap:4px;justify-content:flex-end;flex-wrap:wrap;margin-top:6px;}',
       '.dbutler-item-actions .dbutler-btn:disabled{opacity:.5;cursor:default;}',
+      // 卡底「下一张」动作区：动作条与行尾那排共用 .dbutler-item-actions 的排布，
+      // 这里只补一条上边线，把「下一张」和上面的工单列表分开。
+      '.dbutler-foot{margin-top:8px;padding-top:8px;border-top:1px solid var(--dsh-line);}',
       // 展开后的详情：字段表自己带间距，和行尾按钮分开。
       '.dbutler-detail{margin-top:6px;}',
       // 推进失败的红字留在那一行里：不用 alert 打断，也不静默吞掉服务的理由。
@@ -618,12 +655,18 @@ window.__ModuleLoader__.load({
       '.dbutler-lamp-bar{width:100%;border-radius:3px;min-height:3px;',
       'background:var(--dsh-accent);transition:height .15s;}',
       '.dbutler-lamp[data-mode="task"] .dbutler-lamp-bar{background:var(--dsh-accent-strong);}',
-      // 静息态：没有任务跑的时候不藏整条，画一排低亮度空柱 + 一句 muted。
-      // 柱高 3px、亮度 .22，存在感刚好到「这里有一条灯，它在等任务」，
-      // 不足以让人以为有流量；一有任务就无缝换成真柱（位置与高度都不变）。
+      // 静息态：没有任务跑的时候不藏整条，画一排低亮度空柱 + 一条底线 + 一句 muted。
+      //
+      // 早先这里画的是「24 根 height:3px、opacity:.22」的空柱，理由是"存在感刚好"。
+      // 真机上那是错的：2 倍屏下 3px 只有 6 个物理像素、再乘 .22 亮度，落在深色底上
+      // 实测亮度差不到 5 级（背景 42、柱 60 上下），肉眼等于没有 —— 用户反馈的
+      // 「灯柱显示不出来」就是这么来的，不是没画，是画了看不见。
+      // 改成「低亮度但有形」的刻度带：柱高 ≥6px、亮度 ≥.35，底下垫一条 1px 底线
+      // 把整排柱串成一条刻度带。仍然只有语音/任务真起时的几分之一亮，不会喧宾夺主。
       '.dbutler-strip[data-resting="true"]{flex-direction:column;align-items:stretch;gap:4px;}',
-      '.dbutler-strip[data-resting="true"] .dbutler-lamp{flex:0 0 10px;align-items:flex-end;}',
-      '.dbutler-strip[data-resting="true"] .dbutler-lamp-bar{background:var(--dsh-text-muted);opacity:.22;}',
+      '.dbutler-strip[data-resting="true"] .dbutler-lamp{flex:0 0 14px;align-items:flex-end;',
+      'border-bottom:1px solid var(--dsh-line);padding-bottom:1px;}',
+      '.dbutler-strip[data-resting="true"] .dbutler-lamp-bar{background:var(--dsh-text-muted);opacity:.35;}',
       '.dbutler-strip[data-resting="true"] .dbutler-muted{font-size:var(--dsh-font-11,11px);',
       'line-height:1;padding-left:2px;}',
       '.dbutler-lamp-name{font-size:9px;color:var(--dsh-text-muted);',
@@ -829,6 +872,20 @@ window.__ModuleLoader__.load({
     let clockSecond = -1
     let clockRefs = null
     let notesTimer = 0
+
+    // SSE 通道健康度。buildCard 建事件角标时要读它，所以必须早于任何渲染声明。
+    // phase: idle（没连过）| live（连着）| down（断了 / 构造失败）
+    //
+    // **这张表本来是漏掉的**：updateEventBadge()、connectEvents()、buildCard() 里一共 8 处
+    // 读写它（client.js 的 :2766 / :2796-2797 / :2802-2803 / :2807-2808 / :3063-3064），
+    // 全文件却没有声明行。引用点全在函数体内，所以 node --check 过得去、模块能加载、
+    // apply 也能一路跑到 render —— 直到 buildCard 建第一张看板卡真读 `eventState.phase`
+    // 才抛 ReferenceError。render() 的建卡循环当场断在头一张，后面的审计流、时钟与灯柱
+    // 全都轮不到，真机上就是「五张卡和灯柱一张都不出来」；而 applied 信标在骨架段之前
+    // 就发了，宿主控制台那条 warn 又被 step() 吞掉，于是表现成「注册成功但界面全空」。
+    // 声明放在模块级 let 区，不放进 connectEvents()：updateEventBadge 要在通道还没连上
+    // 时就能读到 'idle'。
+    let eventState = { phase: 'idle', error: '' }
 
     // 各卡的数据状态。phase: idle | loading | ready | error
     // 同一类型被用户加出第二张卡时，它们共享同一份数据（一次拉取，多处显示）——
@@ -1087,6 +1144,111 @@ window.__ModuleLoader__.load({
       ['ended', '已结束']
     ]
 
+    // 卡底「下一张」要挑谁：服务端 attentionBudget.interrupt 指名的那张优先（它认定这张
+    // 非推不可）；真机上绝大多数时候没有中断单（工具白名单空就够不上「值得打断」），
+    // 于是退到第一张还推得动的活单 —— 否则这块在最常见的情形下是空的，
+    // 「一次点击把工单推进到下一状态」就无从谈起。
+    function boardNextOrder(data) {
+      const budget = data && isPlainObject(data.attentionBudget) ? data.attentionBudget : null
+      const interrupt = budget && isPlainObject(budget.interrupt) ? budget.interrupt : null
+      if (canAdvance(interrupt)) return interrupt
+      const list = data && Array.isArray(data.workOrders) ? data.workOrders : []
+      const live = list.filter((item) => canAdvance(item) && item.archived !== true)
+      // 先挑「等你动手」的：看板卡底的承诺是把你该做的事顶到眼前，不是替你继续跑那些在跑的。
+      for (const item of live) {
+        if (textOf(item.attention) === 'blocked' || item.needsYou === true) return item
+      }
+      return live.length > 0 ? live[0] : null
+    }
+
+    // 能不能推：服务端只认 ADVANCE_TARGETS 那四个 to，所以判据就是这张单在
+    // ADVANCE_ACTIONS 里有没有至少一条边，别的状态一个都不猜。
+    function canAdvance(item) {
+      if (!isPlainObject(item)) return false
+      if (textOf(item.id) === '') return false
+      return (ADVANCE_ACTIONS[textOf(item.status)] || []).length > 0
+    }
+
+    // 卡底的「下一张」动作区：一次点击就能推进，不用先在列表里找到那一行再展开。
+    // 复用 ADVANCE_ACTIONS 与 /advance 桥端点，不新增端点、不新增服务端字段，
+    // 也不替用户切会话 —— 推进完只重读看板，下一张会自己顶到首行。
+    function boardNextFoot(data) {
+      const order = boardNextOrder(data)
+      if (order === null) return null
+      const key = textOf(order.id)
+      const pushes = ADVANCE_ACTIONS[textOf(order.status)] || []
+      if (pushes.length === 0) return null
+
+      const wrap = node('div', 'dbutler-foot')
+      const lead = node('div', 'dbutler-sub',
+        '下一张：' + (textOf(order.digest) || textOf(order.goal) || textOf(order.humanStatus) || key))
+      lead.style.marginTop = '10px'
+      wrap.appendChild(lead)
+
+      const bar = node('div', 'dbutler-item-actions')
+      const errorSlot = node('div', 'dbutler-item-error')
+      const buttons = []
+      // 「取消」在这里同样要点两次：同一颗手滑，落在卡底和落在行上后果一样大。
+      let armed = null
+      function unarm() {
+        if (!armed) return
+        armed.textContent = textOf(armed.dataset.label)
+        armed.dataset.armed = 'false'
+        armed.removeAttribute('aria-label')
+        armed = null
+      }
+      for (const [label, to] of pushes) {
+        const btn = node('button', 'dbutler-btn', label)
+        btn.type = 'button'
+        btn.dataset.label = label
+        if (to !== 'cancelled') btn.dataset.tone = 'accent'
+        btn.addEventListener('click', (event) => {
+          event.stopPropagation()
+          if (to === 'cancelled' && armed !== btn) {
+            unarm()
+            armed = btn
+            btn.textContent = '确定？'
+            btn.dataset.armed = 'true'
+            btn.setAttribute('aria-label', label + '：再点一次确定')
+            return
+          }
+          runNext(to, label)
+        })
+        buttons.push(btn)
+        bar.appendChild(btn)
+      }
+      wrap.appendChild(bar)
+      wrap.appendChild(errorSlot)
+
+      function setBusy(busy) {
+        for (const btn of buttons) btn.disabled = busy
+      }
+
+      // 推进：成功整块重画（服务端的顺序与状态才是真源，下一张由此顶到首行）；
+      // 失败把服务给的理由留在这块里，不 alert、不跳走。
+      async function runNext(to, label) {
+        unarm()
+        errorSlot.textContent = ''
+        setBusy(true)
+        try {
+          await callBridge('advance', { workOrderId: key, to })
+          announce('工单 ' + key + '：' + label)
+          setBusy(false)
+          // 推进完把输入框复位回新会话态。复位的是输入框，**不是**切宿主会话：
+          // 自动切会和宿主的会话选择记忆打架，也会把人正看着的会话换掉，那个决定不改。
+          // clearDraft 返回 false 表示当前没有可见输入框（不在会话页），那不是失败，静默跳过。
+          clearDraft()
+          await refreshBoard(true)
+        } catch (error) {
+          errorSlot.textContent = error instanceof Error ? error.message : String(error)
+          setBusy(false)
+          announce('推进失败：' + errorSlot.textContent)
+        }
+      }
+
+      return wrap
+    }
+
     // 详情只列这张单上真有的字段。/board 的 list 投影不带 done_when / verdict / 派发任务 id，
     // 那几行就干脆不画 —— 画一行「未知」比不画更糟。
     function boardDetail(item) {
@@ -1234,6 +1396,8 @@ window.__ModuleLoader__.load({
           await callBridge('advance', { workOrderId: key, to })
           announce('工单 ' + key + '：' + label)
           setBusy(false)
+          // 行上的按钮与卡底是同一件事，复位输入框的口径必须一致（见 boardNextFoot 的同一条）。
+          clearDraft()
           await refreshBoard(true)
         } catch (error) {
           // 不 alert：断线、契约不满足、状态已经变了都要能读到完整理由，且行留在原地不跳。
@@ -1392,6 +1556,11 @@ window.__ModuleLoader__.load({
         }
       }
 
+      // 卡底「下一张」动作区：闭环的最后一公里。列表里每行也有同样的按钮，
+      // 但用户从「等你确认」这一步进来时不该先去找那一行 —— 一次点击就该推进下一步。
+      const nextFoot = boardNextFoot(data)
+      if (nextFoot) body.appendChild(nextFoot)
+
       // 卡底「谁判断 / 谁执行」：同一份 /policy 数据（契约 §4.1 最后一行）。
       if (policyState.phase === 'ready' && isPlainObject(policyState.data.decision)) {
         const decision = policyState.data.decision
@@ -1535,6 +1704,49 @@ window.__ModuleLoader__.load({
       }
       announce(saveNotice.text)
       renderSettings()
+    }
+
+    // ── 按「派活默认」开一个会话 ──────────────────────────────────────────
+    //
+    // 设置页那句 hint 写的是「之后新建的子会话按这份渠道 / 模型 / 档位派活」，
+    // 这个函数就是那句话的后续动作：把同一份默认真的送进 /session，建一个会话。
+    //
+    // 思考档位**原样递**：settingsPick.reasoningEffort 是空串就照带（服务端
+    // src/session/launcher.js 的 EFFORT_TO_HOST 第一条就是 ''，语义等于继承宿主）。
+    // 客户端不把空串换成 inherited / medium —— 页面上那一格写的是「用这个模型的
+    // 默认档」，这里自己补一个档位，面板说的和建出来的会话就成了两套账；
+    // 档位词汇表与换算只许有一份，在 launcher.js 里。
+    //
+    // 失败写进设置页现有的状态位（saveNotice → dispatch-status 那行），不 alert、
+    // 不 throw：开会话是顺带做的事，它失败不该把存默认、重新读设置一起带崩。
+    let openingSession = false
+    async function openButlerSession() {
+      // 连点两颗不建两个会话：同一趟只放行一个，第二个直接跳过。
+      if (openingSession) return null
+      openingSession = true
+      const body = { effort: settingsPick.reasoningEffort }
+      let notice
+      try {
+        const data = await callBridge('session', body)
+        // 端只回「档位有没有真的写进宿主 agentOptions」：没生效就照实说，不假装。
+        const requested = textOf(data.effortRequested)
+        const detail = data.effortApplied === true
+          ? '档位 ' + requested
+          : (textOf(data.effortSource) === 'unknown'
+            ? '档位「' + requested + '」端不认识，按宿主默认'
+            : '档位跟随宿主')
+        // 会话 id 照抄端的返回值（不在这里补、不自己编）：点了按钮总得知道建出的是哪一个。
+        const which = textOf(data.sessionId)
+        notice = { ok: true, text: '已按这份默认开了会话（' + detail + '）' + (which === '' ? '' : '：' + which) }
+      } catch (error) {
+        notice = { ok: false, text: '没开成会话：' + messageOf(error) }
+      } finally {
+        openingSession = false
+      }
+      saveNotice = notice
+      announce(notice.text)
+      renderSettings()
+      return notice
     }
 
     // ── 卡三：审计流 ─────────────────────────────────────────────────────
@@ -2182,12 +2394,16 @@ window.__ModuleLoader__.load({
         return
       }
       // 还没有速率数据（首帧 / 正在拉）也画静息态：否则细条会先空一下再冒出来。
+      // 静息态的柱高必须 ≥6px：3px 在 2 倍屏上只有 6 个物理像素、乘 .22 亮度后
+      // 与背景几乎同色（实测亮度差 <5 级），真机上看就是没画。6px + .35 才成形。
+      // 与 CSS 的 .dbutler-strip[data-resting] 那几条是同一个决定的两半，改一处要改另一处。
+      const RESTING_BAR_HEIGHT = '6px'
       const drawResting = (caption) => {
         strip.dataset.resting = 'true'
         for (let index = 0; index < LAMP_MAX_COLUMNS; index += 1) {
           const column = node('div', 'dbutler-lamp-col')
           const bar = node('div', 'dbutler-lamp-bar')
-          bar.style.height = '3px'
+          bar.style.height = RESTING_BAR_HEIGHT
           column.appendChild(bar)
           holder.appendChild(column)
         }
@@ -2201,7 +2417,7 @@ window.__ModuleLoader__.load({
       const runs = rateState.data && Array.isArray(rateState.data.runs) ? rateState.data.runs : []
       // 没有任务跑的时候不再把整条细条藏掉：藏掉等于这条不存在，用户既不知道它是什么，
       // 也不知道它在等任务（早先只在有任务时才画，默认关着的情况下等于永远看不见）。
-      // 改成静息态：24 根 3px 空柱 + 一句 muted 说明；位置、列宽都与有任务时一致。
+      // 改成静息态：24 根 6px 空柱 + 一条底线 + 一句 muted 说明；位置、列宽都与有任务时一致。
       if (runs.length === 0) {
         drawResting('现在没有在跑的任务')
         return
@@ -2818,15 +3034,23 @@ window.__ModuleLoader__.load({
         event.preventDefault()
         const startX = event.clientX
         const startY = event.clientY
-        const ox0 = spec.ox
-        const oy0 = spec.oy
+        // 拖到哪停哪：老版本按「四角 + 边距」记账，拖动时还要按角翻符号，
+        // 于是卡片永远被四个角拽着，「自由拖动」这件事根本做不到。
+        // 现在一律存绝对坐标（距 overlay 左上角），拖动就是简单的 +dx / +dy。
+        // 起点仍走 placeCard 算一次 —— 万一这条 spec 还带着老 anchor（首次渲染前就按住了），
+        // 也能先换算成它此刻真正所在的位置，不会一跳跳到原点。
+        const base = placeCard(layoutViewport(), null, spec)
+        const ox0 = base.left
+        const oy0 = base.top
+        spec.anchor = ''
         const move = (moveEvent) => {
           const dx = moveEvent.clientX - startX
           const dy = moveEvent.clientY - startY
-          if (spec.anchor === 'tr' || spec.anchor === 'br') spec.ox = Math.max(0, ox0 - dx)
-          else spec.ox = Math.max(0, ox0 + dx)
-          if (spec.anchor === 'bl' || spec.anchor === 'br') spec.oy = Math.max(0, oy0 - dy)
-          else spec.oy = Math.max(0, oy0 + dy)
+          // 夹到视口内：拖出去一半就再也抓不回来的事不该发生（右/下边也要夹，
+          // 老版本只夹了 ox/oy ≥ 0，卡能整块拖出右下角）。
+          const viewport = layoutViewport()
+          spec.ox = clamp(ox0 + dx, 0, Math.max(0, viewport.w - spec.w))
+          spec.oy = clamp(oy0 + dy, 0, Math.max(0, viewport.h - spec.h))
           layoutCard(card, spec)
         }
         const up = () => {
@@ -2864,7 +3088,8 @@ window.__ModuleLoader__.load({
     }
 
     // ── 右键菜单 ─────────────────────────────────────────────────────────
-    // 卡头拆掉之后，款式/放到/大小/刷新/置顶/移除都在这里。
+    // 卡头拆掉之后，款式/大小/刷新/移除都在这里。位置不在这里换 —— 卡是自由拖动的，
+    // 拖到哪就在哪（第 6 版起 ox/oy 是绝对值），所以「放到」那组四角动作整块拆掉。
     // 菜单是 root 里的单例（绝对定位），不挂在卡里：卡有 overflow:hidden，放进去会被裁掉。
     let menuEl = null
 
@@ -2925,13 +3150,6 @@ window.__ModuleLoader__.load({
         menu.appendChild(menuSeparator())
       }
 
-      menu.appendChild(menuLabel('放到'))
-      for (const anchorKey of ['tl', 'tr', 'bl', 'br']) {
-        menu.appendChild(menuItem(ANCHOR_LABELS[anchorKey], () => { moveWidget(spec, anchorKey) },
-          { checked: spec.anchor === anchorKey }))
-      }
-      menu.appendChild(menuSeparator())
-
       // 三档都按出厂尺寸算，不按当前尺寸算：否则连点两次「小」会一路缩到下限，
       // 用户想回到「中」还得自己找。这样三档是三个确定的预设，点几次都一样。
       menu.appendChild(menuLabel('大小'))
@@ -2957,7 +3175,6 @@ window.__ModuleLoader__.load({
       }
 
       menu.appendChild(menuSeparator())
-      menu.appendChild(menuItem('置顶', () => { raiseWidget(spec) }))
       menu.appendChild(menuItem('移除', () => { removeWidget(spec.key) }, { tone: 'danger' }))
 
       overlay.appendChild(menu)
@@ -3013,26 +3230,6 @@ window.__ModuleLoader__.load({
       renderBody(spec)
     }
 
-    // 换角落：ox/oy 是相对那个角的偏移，整体挪角时归零重算，否则卡片会跳出去。
-    function moveWidget(spec, anchor) {
-      if (spec.anchor === anchor) return
-      spec.anchor = anchor
-      spec.ox = 16
-      spec.oy = 16
-      scheduleLayout()
-      persist()
-    }
-
-    // 置顶 = 挪到集合末尾：DOM 顺序与布局顺序都跟着它走。
-    function raiseWidget(spec) {
-      const list = state.widgets.indexOf(spec) !== -1 ? state.widgets
-        : (state.extra.indexOf(spec) !== -1 ? state.extra : null)
-      if (!list) return
-      list.splice(list.indexOf(spec), 1)
-      list.push(spec)
-      persist()
-      render()
-    }
     // 卡片没有「头」：整块只留 body，时钟与便签因此吃满整张卡。
     // 原来头里的四件事（款式 / 刷新 / 关闭 / 事件角标）分别去了右键菜单与右上角圆点。
     function buildCard(spec) {
@@ -3139,23 +3336,33 @@ window.__ModuleLoader__.load({
 
     // 卡片与输入区之间留的缝（像素）。
     const AVOID_GAP = 12
-    // 底部底板占的竖向空间（灯柱细条是 bottom:16、高 28）＝ 28 + 12 留白。
-    const CHROME_FOOTPRINT = 40
+    // 底部常驻物占的竖向空间。现在底部只剩灯柱一条（CSS 里 `.dbutler-strip`
+    // bottom:12、height:34），占掉的是「34 高 + 12 贴底」＝ 46，再加上卡片与它的
+    // 12px 留白（与 AVOID_GAP 同值）＝ 58。
+    //
+    // 这个数以前是 40，注释写的是「bottom:16、高 28」—— 那是早已拆掉的右下四按钮行
+    // （见 CHANGELOG 第 1 批）。底板换成 34 高的灯柱后
+    // 没人回来改它，于是贴底的卡会压住灯柱下沿 6px：卡片按 40 反算，卡底落在
+    // 距底 40+oy 处，而灯柱上沿在距底 46 处。改成 58 之后卡底距底 ≥ 58，灯柱与留白都在卡外。
+    //
+    // 只影响贴底的卡（anchor bl/br）：layoutViewport 把可用高度整体减一档再交给 placeCard，
+    // placeCard 本身不动（它有 22 条断言与 verify-layout-avoid.mjs 钉着）。
+    const CHROME_FOOTPRINT = 58
 
     // 纯函数：给定窗口尺寸、输入区矩形、卡片规格，算出卡片左上角坐标。
     // 不读 DOM、不改 spec、不写 style —— 这样才能在 node 里逐值验（见 scripts/verify/）。
     //
-    // 旧算法（不相交时必须逐值一致）：
-    //   left = ox                    | width  - ox - w
-    //   top  = oy                    | height - oy - h
-    // 新算法在其后加一步「躲开输入区」，只在矩形真的相交时改 top。
+    // 第 6 版起 ox/oy 就是「距 overlay 左上角的绝对偏移」，这里不再按四角做镜像换算：
+    // 卡片在哪个角只由它自己的 ox/oy 决定。自由拖动因此只是 (x,y) → (x+dx, y+dy)。
+    // 老存档里那种「角落 + 边距」的几何不在这里解释，由 anchorToAbsolute() 一次性
+    // 换算成绝对坐标（见 settleAnchors），换算完 anchor 就清空，之后这条路径不再出现。
+    //
+    // 这里只做两件事：躲开输入区（只在矩形真的相交时改 top）、把矩形夹回视口。
     function placeCard(viewport, composer, spec) {
       const width = viewport.w
       const height = viewport.h
       let left = spec.ox
       let top = spec.oy
-      if (spec.anchor === 'tr' || spec.anchor === 'br') left = width - spec.ox - spec.w
-      if (spec.anchor === 'bl' || spec.anchor === 'br') top = height - spec.oy - spec.h
 
       if (composer && overlaps(left, top, spec.w, spec.h, composer)) {
         // 先试下方：放得下就下去。
@@ -3184,6 +3391,49 @@ window.__ModuleLoader__.load({
     function clamp(value, min, max) {
       if (!Number.isFinite(value)) return min
       return Math.min(max, Math.max(min, value))
+    }
+
+    // 老坐标 → 绝对坐标的一次性换算：把「角落 + 边距」算成左上角偏移。
+    //
+    // 只服务第 4、5 版的存档与出厂默认位（defaults() 仍然按角描述），跑一次就写回
+    // ox/oy 并清掉 anchor（见 settleAnchors），之后全流程只认绝对坐标。
+    // 纯函数、不读 DOM、不改入参；夹视口的口径与 placeCard 完全一致，
+    // 这样「换算出来的位置」与「本来就按绝对坐标存的位置」落在同一个坐标空间里。
+    function anchorToAbsolute(viewport, spec) {
+      const width = viewport.w
+      const height = viewport.h
+      let left = spec.ox
+      let top = spec.oy
+      if (spec.anchor === 'tr' || spec.anchor === 'br') left = width - spec.ox - spec.w
+      if (spec.anchor === 'bl' || spec.anchor === 'br') top = height - spec.oy - spec.h
+      left = clamp(left, 0, Math.max(0, width - spec.w))
+      top = clamp(top, 0, Math.max(0, height - spec.h))
+      return { left, top }
+    }
+
+    // 老坐标落定：把还带 anchor 的卡片换算成绝对坐标并落盘。
+    //
+    // 第 6 版改了 ox/oy 的语义（距某个角的边距 → 距 overlay 左上角的偏移），但老存档里的
+    // anchor + ox/oy 仍属于同一套「整窗」坐标系，换算成左上角偏移是无损的 —— 所以不整批作废
+    // （那会让用户升级后所有卡跳回出厂位、甚至跳进输入区），而是第一次量到视口时换算一次。
+    // 换完把 anchor 清成 ''：'' 就是「这一格已经是绝对坐标」的标记，loadState/restoreExtra
+    // 原样保留它，于是不会二次换算（二次换算会把本来贴右上角的卡再翻一遍，直接翻到屏幕外）。
+    // 只有第 3 版及更早的坐标是中栏坐标系，那批照旧由 LAYOUT_REV 整批作废。
+    //
+    // 每次 layoutAll 都跑：出厂默认位与「重排出厂位置」给的是角落语义，需要在这里落地；
+    // 已经没有 anchor 的卡是空转（'' 不在 LEGACY_ANCHORS 里，直接跳过），不动轴。
+    function settleAnchors(viewport) {
+      let changed = false
+      for (const spec of state.widgets.concat(state.extra)) {
+        if (!LEGACY_ANCHORS.includes(spec.anchor)) continue
+        const absolute = anchorToAbsolute(viewport, spec)
+        spec.ox = Math.round(absolute.left)
+        spec.oy = Math.round(absolute.top)
+        spec.anchor = ''
+        changed = true
+      }
+      if (changed) persist()
+      return changed
     }
 
     // 取宿主输入区矩形，换算成**相对 overlay** 的坐标。
@@ -3237,6 +3487,43 @@ window.__ModuleLoader__.load({
       // placeCard（它是纯函数、有 22 条断言钉着），而是把可用高度缩小一档再交给它 ——
       // 贴底的卡自然上移到灯柱之上。
       return { w: overlay.clientWidth, h: Math.max(MIN_H, overlay.clientHeight - CHROME_FOOTPRINT) }
+    }
+
+    // 灯柱落在哪：输入区正上方，而不是窗口绝对底部。
+    //
+    // 早先它靠 CSS 的 bottom:12px 贴底，脚下就是窗口底边 —— 真机上正好压在输入框那一行上，
+    // 与会话框、输入框叠在一起（用户原话「灯柱压在输入框那一行、与会话框重叠」）。
+    // 现在改成量出来的：底边 = 输入区顶边 - LAMP_GAP，横向仍铺满 overlay 的左右留白。
+    // 量不到输入区（hero 态、宿主类名变了）时退回 CSS 的贴底值 —— 宁可位置不理想，
+    // 也不能让它消失，那等于这条状态线不存在。
+    //
+    // 落位改了，layoutViewport() 的 CHROME_FOOTPRINT 仍是 58：底部常驻物占的竖向空间没变
+    // （34 高 + 12 贴底 + 12 与卡片之间的留白），变的只是它挂在哪条基线上。改这个函数
+    // 不要顺手改 CHROME_FOOTPRINT —— 它管的是「卡不能被底部挡住」，与基线无关。
+    // 灯柱自己的高度，必须与 CSS 里 `.dbutler-strip{height:34px}` 一致（那边是排版，这里是几何）。
+    const LAMP_HEIGHT = 34
+    const LAMP_GAP = 10
+    function placeLampStrip(composer) {
+      if (!strip || strip.hidden) return
+      if (!composer) {
+        strip.style.top = ''
+        strip.style.bottom = ''
+        return
+      }
+      const above = Math.round(composer.top - LAMP_GAP - LAMP_HEIGHT)
+      if (above >= 0) {
+        strip.style.top = above + 'px'
+      } else {
+        // 抬到输入区上沿会顶出容器（窗口矮到几十像素才会发生）。这时先试输入区**下面**：
+        // 垫在输入区底下虽然离底部近，至少不压输入框；下面也塞不下就钉在 0，
+        // 位置不理想也不让它消失 —— 这是唯一「两头都放不下」的退路。
+        const below = Math.round(composer.bottom + LAMP_GAP)
+        const limit = Math.round((overlay ? overlay.clientHeight : 0) - LAMP_HEIGHT)
+        strip.style.top = (below <= limit ? below : 0) + 'px'
+      }
+      // 一旦用 top 定位就必须显式清掉 CSS 的 bottom:12px，否则两条一起生效，
+      // 元素被拉成「上下都贴」的整段高度，柱子的基线全歪。
+      strip.style.bottom = 'auto'
     }
 
     /**
@@ -3484,7 +3771,8 @@ window.__ModuleLoader__.load({
         if (w > width || h > height) continue
         const spot = scan(w, h)
         if (spot) {
-          return { anchor: 'tl', ox: spot.left, oy: spot.top, w, h, shrunk: scale < 1 }
+          // anchor 给 ''：这一组是绝对坐标（见 settleAnchors 的注释），不是「左上角的边距」。
+        return { anchor: '', ox: spot.left, oy: spot.top, w, h, shrunk: scale < 1 }
         }
         if (w === MIN_W && h === MIN_H) break
       }
@@ -3616,11 +3904,17 @@ window.__ModuleLoader__.load({
       return parts.join(' · ')
     }
 
-    // 清掉宿主自己的界面壳：拖拽把手、首页标题组、预览版角标。用户要的是「主页只留鲸鱼」，
-    // 所以这不是开关，是常驻状态 —— 只有插件卸载时才还原。
+    // 清掉宿主自己的界面壳 —— 现在只剩两条，而且都不是「内容」，是两条肉眼看不见的
+    // 拖拽命中带（见 CHROME_HIDE）。这不是开关，是常驻状态：只有插件卸载时才还原。
     //
-    // 侧边栏与输入框上方的「默认工作区 / 标准模式」行**不藏**（见 CHROME_HIDE 头注释）：
-    // 侧栏是工作区切换与原生设置入口，藏掉它等于把这插件唯一的那节设置也藏了。
+    // 历史（2026-11-16，用户原话「顶栏没了，底栏也没了」）：上一版为了「主页只留鲸鱼」，
+    // 把宿主壳整组藏了 9 条 —— 首页标题组、预览版角标、空会话标题行、权限切换器、输入卡
+    // 下方状态行、正文态标题行、info 横幅、视图标签行。代价是把这个界面**唯一能读状态的
+    // 地方**一起藏了：上下文占用、生成速度、缓存命中、token 累计、子代理数、预设选择、
+    // 智能体团队入口、轨迹/统计视图全都没了。那 9 条全部撤除，不许再加回来（tests 有反向断言）。
+    //
+    // 侧边栏与输入框上方的「默认工作区 / 标准模式」行本来就不在表里：侧栏是工作区切换与
+    // 原生设置入口，藏掉它等于把这插件唯一的那节设置也藏了。
     //
     // 可逆性靠**先记原值再改**：每一项都记下改之前的 inline 值（哪怕是空串），
     // 还原时逐项写回，不删 className、不猜宿主本来是什么。
@@ -3633,36 +3927,34 @@ window.__ModuleLoader__.load({
     // AppFrame.module.css:60/:69/:265）。插件只要写一次列定义，就会把宿主的三轨压成
     // 自己想象的两轨 —— 那正是「界面全空只剩右下角按钮」那场事故的根。
     const CHROME_HIDE = [
-      // 侧边栏**不在这里**（曾经是 `visibility:hidden`，再把首轨写成 0px 来补偿）。
+      // 侧边栏**不在这里**（曾经是 visibility:hidden，再把首轨写成 0px 来补偿）。
       // 那套的代价是把宿主的工作区切换与原生设置入口一起藏了 —— 侧栏是本插件
       // 「管家界面」设置页的唯一入口，藏它等于把自己的设置页也藏了。宿主的三条轨道原样保留。
+      //
+      // ① 第一轨的列拖拽把手（AppFrame 的 .handle：position:absolute、top:0、bottom:0、
+      // width:8px、margin-left:-4px，8px 命中带正骑在侧栏与正文的列边界上）。
+      // **为什么必须藏**：它是一条透明命中带，悬停变 col-resize。管家界面把 overlay 铺满正文，
+      // 这条带子就压在左侧卡片的边缘上 —— 想拖卡片会误触成拖列宽，一拖宿主三轨列定义就变。
       ['[class*="_handle"]', 'display', 'none'],
-      // 首页标题「探索未至之境」+「预览版」角标：整组都不显示，只留 slot 里的鲸鱼。
-      ['[class*="_titleGroup"]', 'display', 'none'],
-      ['[class*="_previewBadge"]', 'display', 'none'],
-      // 输入框上方的「默认工作区」与「标准模式」那行**不藏**：工作区选择必须能点，
-      // 否则换了工作区也看不出来当前在哪个。
-      // 空白会话顶部那条「DeepSeek · 新会话」标题行：主页只留鲸鱼，
-      // 这行既不是内容也没法点（`_headerBlank` 只在没有会话内容时出现，有正文时它变成真标题，得留着）。
-      ['[class*="_headerBlank"]', 'display', 'none'],
-      // 输入框左下的「工作区内修改」权限切换器：默认就是完全权限（profile 里
-      // `permission.defaultPreset: danger-full-access`），留着这颗只能让人担心自己
-      // 是不是被降权了。收起来，权限仍可在宿主设置里改。
-      ['[class*="_modes"]', 'display', 'none'],
-      // 下面六条补的是「有正文的会话」里仍然露出来的壳。上面那些只覆盖空会话态，
-      // 一旦会话有内容，宿主就换成另一套标题行与输入卡，壳又回来了。
-      // 输入卡下方那条状态行（上下文占用 / 速度 / 缓存命中 / token 累计）。
-      ['[class*="_dock"]', 'display', 'none'],
-      // 正文态标题行：面包屑 + 右侧动作。`_header` 本体不动 —— 它是 darwin 唯一的
-      // 窗口拖动区，隐藏了窗口就拖不动。
-      ['[class*="_titleCluster"]', 'display', 'none'],
-      ['[class*="_headerUtilities"]', 'display', 'none'],
-      // 输入卡里的 info 横幅（「已复制」这类反馈）。报错走 Toast，不走这里。
-      ['[class*="_notice"]', 'display', 'none'],
-      // 会话宽度拖拽条：界面已经铺满，没有可拖的余地。
-      ['[class*="_widthHandle"]', 'display', 'none'],
-      // 视图标签行（轨迹 / 统计 …）。管家界面只该有一屏，视图切换仍在快捷键里。
-      ['[class*="_tabs"]', 'display', 'none']
+      // ② 会话宽度拖拽条（ConversationRoot 的 .widthHandle：position:absolute、top:0、bottom:0、
+      // width:min(10px, ...)）。**为什么必须藏**：正文宽度由管家界面自己定，这条带子拖了也没
+      // 效果，只剩「吃掉右侧 10px 命中区」——正好落在右上那张看板卡的右缘，截走卡的点击。
+      ['[class*="_widthHandle"]', 'display', 'none']
+
+      // 撤掉的 9 条与各自当初的理由（2026-11-16 用户投诉后全部作废，不许再加回来）：
+      // · _titleGroup / _previewBadge：为了「主页只留鲸鱼」藏掉首页标题与「预览版」角标。
+      //   但它们只在空会话 hero 里出现，挡不住任何卡片；藏掉的纯粹是「这是哪」的标识。
+      // · _headerBlank：空会话顶部「DeepSeek · 新会话」行。它同时是空会话态唯一的状态行。
+      // · _modes：输入框左下权限切换器（「工作区内修改」）。用户要能一眼看到当前权限 ——
+      //   「默认就是完全权限」不是理由，看不见权限本身就是风险。
+      // · _dock：输入卡下方状态行（上下文占用 / 速度 / 缓存命中 / token 累计）。
+      //   这是整个界面里唯一能读运行状态的地方，也是用户点名要的第一件东西。
+      // · _titleCluster / _headerUtilities：正文态标题行（面包屑 + 右侧动作：预设选择、
+      //   子代理数、智能体团队入口都挂在这一行上）。藏了等于把入口全删了。
+      // · _notice：输入卡里的 info 横幅（「已复制」这类反馈）。报错走 Toast，但这层不是报错。
+      // · _tabs：视图标签行（轨迹 / 统计）。管家界面只该有一屏不成立 —— 这两屏是宿主的能力。
+      // 共同教训：这些条目没有一条是「挡住卡片的壳」，全是「读状态与进功能的入口」。
+      // 遮罩式的清场只能在真的压住卡片时才做，且要能指着具体像素说清压了哪里。
     ]
 
     function restoreChrome() {
@@ -3798,7 +4090,14 @@ window.__ModuleLoader__.load({
         // 先把所有卡的矩形算出来、再统一解互压、最后一次性写样式：单张算的时候看不见别人，
         // 算完再解才能同时避让输入区与彼此。
         const viewport = layoutViewport()
+        // 老存档（layoutRev 5 及以前）里 anchor 是有意义的角落语义，ox/oy 是到那条边的距离；
+        // 这里量到真实视口后一次性换算成绝对坐标并落盘，之后 anchor 一律是空串。
+        // 必须排在建卡之前：换算完 computeCard 才只认 ox/oy。
+        settleAnchors(viewport)
         const composer = measureComposer(overlay.getBoundingClientRect())
+        // 灯柱贴着输入区上沿走，不再用 CSS 的 bottom:12px 硬贴容器底 ——
+        // 容器底就是会话框那一行，贴上去正好压在输入框上（用户原话）。
+        placeLampStrip(composer)
         const specs = visibleSpecs()
         const rects = specs.map((spec) => computeCard(viewport, composer, spec))
         resolveCardCollisions(rects, viewport, composer)
@@ -3869,6 +4168,9 @@ window.__ModuleLoader__.load({
       if (observer) { observer.disconnect(); observer = null }
       document.removeEventListener('visibilitychange', onVisibilityChange)
       document.removeEventListener('keydown', onGlobalKeyDown)
+      // 侧栏是第二类副作用（不由 framePatches 管），单独还原。**必须排在 hostCtx 清空之前**：
+      // 展开要的 layout 服务是从 hostCtx 上取的，清空之后再调就只剩一句 warn。
+      restoreSidebarCollapsedByUs()
       hostCtx = null
       window.removeEventListener('resize', scheduleLayout)
       // 卸载时必须把宿主的骨架与文字还回去 —— 否则插件一卸，侧边栏就永远没了。
@@ -3991,6 +4293,10 @@ window.__ModuleLoader__.load({
     const SIDEBAR_WAIT_MS = 2000
     let sidebarWaitFrame = 0
     let sidebarWaitStart = 0
+    // 侧栏是插件施加给宿主的**第二类**副作用：它不由 framePatches 管，restoreChrome() 覆盖不到。
+    // 这个标记只在「toggleSidebar() 真的调成功了」之后置位 —— 宿主本来就收着那条分支不置位，
+    // 那是用户（或宿主自己）的收，跟我们无关，卸载时也就不该去展开。
+    let sidebarCollapsedByUs = false
 
     // sessionStorage 在隐私模式 / 沙箱 iframe 里可能直接抛（访问本身就抛），所以连取都要包起来。
     function sidebarOnceStore() {
@@ -4049,12 +4355,34 @@ window.__ModuleLoader__.load({
         }
         try {
           layout.toggleSidebar()
+          sidebarCollapsedByUs = true
           if (store) store.setItem(SIDEBAR_ONCE_KEY, '1')
         } catch (error) {
           console.warn('[dsh-butler] 收起侧栏失败：' + messageOf(error))
         }
       }
       sidebarWaitFrame = requestAnimationFrame(step)
+    }
+
+    // 卸载时把「我们收起来的侧栏」还回去。只还原我们自己收的那一次：
+    // ① 标记没置位（宿主本来就收着 / 我们没动过）→ 一律不碰；
+    // ② 宿主现在已经开着（用户自己按 ⌘B 打开了）→ 不碰，否则就把它又关回去；
+    // ③ 一次同步尝试，拿不到服务或抛错就 warn 一次算了，不重试、不加定时器、不弹窗。
+    function restoreSidebarCollapsedByUs() {
+      if (sidebarCollapsedByUs !== true) return
+      const stillCollapsed = sidebarCollapsedNow()
+      sidebarCollapsedByUs = false
+      if (!stillCollapsed) return
+      const layout = serviceOf('layout')
+      if (!layout || typeof layout.toggleSidebar !== 'function') {
+        console.warn('[dsh-butler] 宿主没有 layout 服务，卸载时展开侧栏这一步跳过')
+        return
+      }
+      try {
+        layout.toggleSidebar()
+      } catch (error) {
+        console.warn('[dsh-butler] 展开侧栏失败：' + messageOf(error))
+      }
     }
 
     // 任何东西（字符串 / Error / 宿主 RPC 错误）都能翻成一句人能读的话。
@@ -4169,6 +4497,13 @@ window.__ModuleLoader__.load({
     }
 
     // 进入 Butler 工作区：记过且会话还在就直接进（不重建）；否则建一次再进。
+    //
+    // 同一趟只能有一个：快捷键（⌘⇧B）与按钮挨着按下时，两个调用都会读到「还没有主会话」，
+    // 然后各建一个工作区、各连一个主会话 —— 用户看见两份 Butler 会话，设置里只记下后一个，
+    // 前一个从此成了飘着的孤儿。所以第二个调用直接复用第一个的 Promise，不重跑。
+    let enteringButler = null
+    // 本页面这一趟已经建出来的主会话：设置文件写失败时靠它兜底，避免重建成第二份。
+    let builtButlerSession = ''
     async function enterButler() {
       const ui = serviceOf('uiWorkspace')
       const workspaces = serviceOf('workspaces')
@@ -4179,6 +4514,17 @@ window.__ModuleLoader__.load({
         console.warn('[dsh-butler] ' + missing)
         return null
       }
+      // 同一趟已经在走了就搭它的车（理由见上）。
+      if (enteringButler !== null) return enteringButler
+      enteringButler = enterButlerOnce(ui, workspaces)
+      try {
+        return await enteringButler
+      } finally {
+        enteringButler = null
+      }
+    }
+
+    async function enterButlerOnce(ui, workspaces) {
       const data = await readButlerSettings()
       const saved = data && isPlainObject(data.settings) ? textOf(data.settings.butlerSessionId) : ''
       if (saved && sessionKnown(ui, saved) !== false) {
@@ -4189,9 +4535,21 @@ window.__ModuleLoader__.load({
           // 记下的会话已经不在了：往下重建一次并覆盖编号。
         }
       }
+      // 上一次已经建出主会话、只是没记进设置文件（写盘失败时就会这样）：直接复用，
+      // 别再建第二个。记不下的账要在这里补记，否则下次刷新界面又走上重建那条路。
+      if (builtButlerSession !== '' && sessionKnown(ui, builtButlerSession) !== false) {
+        try {
+          await saveButlerSessionId(builtButlerSession)
+        } catch (error) {
+          // 还是写不进去就先认这个会话用着正确的那一个；不因为记不下账而丢弃它。
+        }
+        ui.openSession(builtButlerSession)
+        return builtButlerSession
+      }
       const sessionId = await buildButlerWorkspace(ui, workspaces, data)
       // 建不出来（服务中途没了 / 目录拿不到）就到此为止，别再拿 null 去 openSession。
       if (!sessionId) return null
+      builtButlerSession = sessionId
       ui.openSession(sessionId)
       return sessionId
     }
@@ -4353,7 +4711,12 @@ window.__ModuleLoader__.load({
           setBusy(true)
           const result = sealDraft()
           setBusy(false)
-          if (result.ok) setPreview('')
+          // 封板成功 = 这段草稿已经变成工单，输入框里不该还留着同一段话（留着会被再封一遍，
+          // 而人以为它已经交出去了）。预览和输入框一起清空；clearDraft 返回 false 不算失败。
+          if (result.ok) {
+            setPreview('')
+            clearDraft()
+          }
         }
 
         // 三行草稿预览：派给谁 / 工单落哪 / 谁接手。拿不到的一律写「不可得」。
@@ -4903,6 +5266,16 @@ window.__ModuleLoader__.load({
           modelRow,
           effortRow,
           dispatchSaveRow,
+          // 这份默认存下去之后总得有个地方真的用一次，否则它只是三条下拉。
+          // 结果仍落下面那行状态行，不另起一套提示。
+          row('开一个会话', '按上面这份渠道 / 模型 / 档位建一个会话；没存下来的话用宿主当前的默认',
+            h('button', {
+              type: 'button',
+              className: 'dbw-btn',
+              onClick: () => {
+                openButlerSession()
+              },
+            }, '按这份默认开一个会话'), 'dispatch-session'),
           // 状态行单独一条：保存结果（成功与失败）都落在这里，也念给读屏。
           h('div', { key: 'dispatch-status', className: 'dbw-set-status', 'data-tone': saveTone },
             statusText),
@@ -5174,6 +5547,19 @@ window.__ModuleLoader__.load({
         }
       }
       // 分段降级用的小工具：一段挂了只 warn，不许把后面各段和前面已经画出来的东西一起带走。
+      //
+      // 同时把每段的结果记进 stages / failed：真机上「界面 0 命中」时，光有 applied 信标
+      // 分不清是骨架段没跑、跑挂了、还是跑完 DOM 里没人。这两张表由 apply 末尾的
+      // skeleton 信标一起报出去，让每条 step 都有回音。
+      const stages = {}
+      const failed = []
+      const stageErrors = {}
+      const markFailed = (what, error) => {
+        stages[what] = 'fail'
+        failed.push(what)
+        // 留下原文：真机上唯一能拿到 render() 抛的是什么的地方（宿主控制台看不到）。
+        stageErrors[what] = messageOf(error).slice(0, 300)
+      }
       const step = (what, run) => {
         try {
           const result = run()
@@ -5181,14 +5567,72 @@ window.__ModuleLoader__.load({
           // 否则会变成 unhandled rejection，在宿主控制台里看着像本插件崩了。
           if (result && typeof result.catch === 'function') {
             return result.catch((error) => {
+              markFailed(what, error)
               console.warn('[dsh-butler] ' + what + '失败：' + messageOf(error))
               return undefined
             })
           }
+          stages[what] = 'ok'
           return result
         } catch (error) {
+          markFailed(what, error)
           console.warn('[dsh-butler] ' + what + '失败：' + messageOf(error))
           return undefined
+        }
+      }
+      // 骨架段的实测快照 —— 这条信标是「界面到底建出来没有」的唯一凭据。
+      //
+      // 为什么非有不可：apply 末尾那条 `phase:'applied'` 发在骨架段之前，它只证明
+      // 「apply 进了 mountSlots、5 个槽注册上了」，证明不了 DOM。真机排查时界面上一张卡
+      // 都没有，而信标一路报 registered:5，方向被带偏很久（真正的原因是 render() 里
+      // 一个未声明的 eventState 让循环第一张卡就抛，被 step() 吞成 warn）。
+      // 所以这里在全部 step 跑完之后再发一条，带上每段的 ok/fail、根节点是否在文档里、
+      // 根节点子节点数、卡数、hidden 内容、灯柱是否被隐藏 —— 一条就能把
+      // 「没建」和「建了看不见」分开。
+      //
+      // 只产出标量：beacon.js 的 extra 会整条丢掉对象/数组，所以坐标拼成字符串、
+      // 数组 join 成字符串，布尔和数字原样给。自己也不许抛 —— 快照挂了比没快照更糟。
+      const skeletonSnapshot = () => {
+        try {
+          const body = document.body
+          const el = root && body && body.contains(root) ? root : null
+          const card = el ? el.querySelector('.dbutler-card') : null
+          const rect = el ? el.getBoundingClientRect() : null
+          const cardRect = card ? card.getBoundingClientRect() : null
+          const cardStyle = card ? getComputedStyle(card) : null
+          return {
+            stage: 'skeleton',
+            failed: failed.length === 0 ? 'none' : failed.join(','),
+            stageErrors: Object.keys(stageErrors).map((key) => key + '=' + stageErrors[key]).join(' | ') || 'none',
+            stages: Object.keys(stages).map((key) => key + '=' + stages[key]).join(';'),
+            rootInDom: el ? true : false,
+            rootChildren: el ? el.children.length : -1,
+            rootIdCount: document.querySelectorAll('#' + ROOT_ID).length,
+            styleId: document.getElementById(STYLE_ID) ? 1 : 0,
+            cards: el ? el.querySelectorAll('.dbutler-card').length : -1,
+            cardsInDoc: document.querySelectorAll('.dbutler-card').length,
+            hiddenCount: state && Array.isArray(state.hidden) ? state.hidden.length : -1,
+            hiddenJoined: state && Array.isArray(state.hidden) ? state.hidden.join(',') : '?',
+            widgetCount: state && Array.isArray(state.widgets) ? state.widgets.length : -1,
+            stripHidden: strip ? strip.hidden : null,
+            centerCol: document.querySelector('[class*="_centerCol"]') ? 1 : 0,
+            bodyChildren: body ? body.children.length : -1,
+            rootRect: rect
+              ? Math.round(rect.left) + ',' + Math.round(rect.top) + ',' + Math.round(rect.width) + 'x' + Math.round(rect.height)
+              : 'none',
+            card0Rect: cardRect
+              ? Math.round(cardRect.left) + ',' + Math.round(cardRect.top) + ',' + Math.round(cardRect.width) + 'x' + Math.round(cardRect.height)
+              : 'none',
+            card0Display: cardStyle ? String(cardStyle.display) : 'none',
+            card0Visibility: cardStyle ? String(cardStyle.visibility) : 'none',
+            card0Opacity: cardStyle ? String(cardStyle.opacity) : 'none',
+          }
+        } catch (error) {
+          return {
+            stage: 'skeleton',
+            failed: 'snapshot-threw',
+            snapshotError: messageOf(error).slice(0, 300),
+          }
         }
       }
       // 记下宿主上下文：侧栏入口与设置页里的「进入 Butler 工作区」都要在点击时才取服务，
@@ -5263,6 +5707,9 @@ window.__ModuleLoader__.load({
         // 侧栏收起必须在 mountSlots 之后：layout 服务要靠 hostCtx 才取得到。
         step('收起侧栏（一次性）', ensureSidebarCollapsedOnce)
         step('挂小组件 API', installWidgetApi)
+        // 骨架段跑完之后补一条实测信标（见 skeletonSnapshot 上方注释：这条才是
+        // 「界面建出来了没有」的凭据，上面那条 applied 不是）。
+        beacon({ phase: 'applied', pluginVersion: PLUGIN_VERSION, extra: skeletonSnapshot() })
       } catch (error) {
         // 兜底：任何一段漏出 step() 的异常都在这里收住，并报一次信标。
         // 已经画出来的东西不回滚 —— 界面上有半张卡，比整块消失好排查。

@@ -37,6 +37,7 @@ import {
   presetsRoute,
   settingsRoute,
   beaconRoute,
+  sessionRoute,
 } from '../src/web/routes.js'
 import { recordAudit } from '../src/core/audit.js'
 import {
@@ -1696,6 +1697,157 @@ async function main() {
       normalizeBeacon({ phase: 'nope' }).ok === false &&
       normalizeBeacon({}).ok === false,
     JSON.stringify([normalizeBeacon({ phase: 'loaded' }).ok, normalizeBeacon({ phase: 'nope' }).ok]),
+  )
+
+  // —— t8 会话写口（/session）：只追加，上面一条断言都没改 ——
+
+  ok('t8 /session 路径逐字', BRIDGE_PATHS.session === '/api/dsh-butler/session', BRIDGE_PATHS.session)
+
+  ok(
+    't8 /session 不进 createBridgeRoutes：那张表仍然是十条读端点',
+    createBridgeRoutes({ runtime, channel: createEventChannel() }).length === 10,
+    String(createBridgeRoutes({ runtime, channel: createEventChannel() }).length),
+  )
+
+  const sessionCalls = []
+  const sessionService = {
+    createSession: async (input) => {
+      sessionCalls.push(input)
+      return { ok: true, sessionId: 'sess-t8', preset: input?.preset ?? '', effortApplied: true, effortSource: 'policy' }
+    },
+  }
+  const sessionHandler = sessionRoute({ runtime: makeRuntime(sessionService) })
+
+  const sessionMedium = makeRes()
+  await sessionHandler(makeReq({ body: { effort: 'medium', preset: 'write' } }), sessionMedium)
+  ok(
+    't8 合法 effort 开成功：200 + 两层信封，服务收到原样 medium',
+    sessionMedium.status === 200 &&
+      sessionMedium.json?.ok === true &&
+      sessionMedium.json?.data?.ok === true &&
+      sessionMedium.json?.data?.sessionId === 'sess-t8' &&
+      sessionCalls.at(-1)?.effort === 'medium' &&
+      sessionCalls.at(-1)?.preset === 'write',
+    sessionMedium.text.slice(0, 240),
+  )
+
+  const sessionDecision = makeRes()
+  await sessionHandler(makeReq({ body: { decision: { effort: 'low', model: 'x' } } }), sessionDecision)
+  ok(
+    't8 decision.effort 同样透传：路由层不重算、不替换档位',
+    sessionDecision.status === 200 &&
+      sessionCalls.at(-1)?.decision?.effort === 'low' &&
+      sessionCalls.at(-1)?.decision?.model === 'x',
+    sessionDecision.text.slice(0, 200),
+  )
+
+  const sessionNoEffort = makeRes()
+  await sessionHandler(makeReq({ body: { workOrderId: 'wo-1' } }), sessionNoEffort)
+  ok(
+    't8 缺 effort 不算错：照样开，且路由层不替调用方补一个档位',
+    sessionNoEffort.status === 200 &&
+      sessionNoEffort.json?.ok === true &&
+      !('effort' in (sessionCalls.at(-1) ?? {})) &&
+      sessionCalls.at(-1)?.workOrderId === 'wo-1',
+    sessionNoEffort.text.slice(0, 200),
+  )
+
+  const sessionInherited = makeRes()
+  await sessionHandler(makeReq({ body: { effort: 'inherited' } }), sessionInherited)
+  ok(
+    't8 effort「inherited」在词汇里：放行、原样透传（不是路由层翻成空串）',
+    sessionInherited.status === 200 && sessionCalls.at(-1)?.effort === 'inherited',
+    sessionInherited.text.slice(0, 200),
+  )
+
+  const sessionWild = makeRes()
+  await sessionHandler(makeReq({ body: { effort: 'turbo' } }), sessionWild)
+  ok(
+    't8 非法 effort 被拒：400 + 点出收到的是什么、允许哪几个，且一个会话都不开',
+    sessionWild.status === 400 &&
+      sessionWild.json?.ok === false &&
+      sessionWild.json?.code === BRIDGE_CODES.badRequest &&
+      String(sessionWild.json?.message ?? '').includes('turbo') &&
+      String(sessionWild.json?.message ?? '').includes('medium') &&
+      sessionCalls.length === 4,
+    sessionWild.text.slice(0, 260),
+  )
+
+  const sessionBadEffortType = makeRes()
+  await sessionHandler(makeReq({ body: { effort: 42 } }), sessionBadEffortType)
+  ok(
+    't8 effort 不是字符串 → 400，不按继承悄悄放过',
+    sessionBadEffortType.status === 400 &&
+      sessionBadEffortType.json?.code === BRIDGE_CODES.badRequest &&
+      String(sessionBadEffortType.json?.message ?? '').includes('字符串') &&
+      String(sessionBadEffortType.json?.message ?? '').includes('number'),
+    sessionBadEffortType.text.slice(0, 200),
+  )
+
+  const sessionUnknownKey = makeRes()
+  await sessionHandler(makeReq({ body: { effort: 'low', schedual: 'typo' } }), sessionUnknownKey)
+  ok(
+    't8 未知键 → 400 并列出白名单：静默忽略会让人以为传了生效',
+    sessionUnknownKey.status === 400 &&
+      sessionUnknownKey.json?.code === BRIDGE_CODES.badRequest &&
+      String(sessionUnknownKey.json?.message ?? '').includes('schedual') &&
+      String(sessionUnknownKey.json?.message ?? '').includes('effort'),
+    sessionUnknownKey.text.slice(0, 240),
+  )
+
+  const sessionBadDecision = makeRes()
+  await sessionHandler(makeReq({ body: { decision: ['not', 'an', 'object'] } }), sessionBadDecision)
+  ok(
+    't8 decision 不是对象 → 400',
+    sessionBadDecision.status === 400 && sessionBadDecision.json?.code === BRIDGE_CODES.badRequest,
+    sessionBadDecision.text.slice(0, 200),
+  )
+
+  const sessionBadJson = makeRes()
+  await sessionHandler(makeReq({ body: JSON.stringify(['not', 'an', 'object']) }), sessionBadJson)
+  ok(
+    't8 body 不是 JSON 对象 → 400',
+    sessionBadJson.status === 400 && sessionBadJson.json?.code === BRIDGE_CODES.badRequest,
+    sessionBadJson.text.slice(0, 160),
+  )
+
+  const sessionNoService = makeRes()
+  await sessionRoute({ runtime: makeRuntime(undefined) })(makeReq({ body: {} }), sessionNoService)
+  ok(
+    't8 团队服务没挂上时回 500 说清楚，不假装开成功、也不抛',
+    sessionNoService.status === 500 &&
+      sessionNoService.json?.ok === false &&
+      String(sessionNoService.json?.message ?? '').includes('createSession'),
+    sessionNoService.text.slice(0, 240),
+  )
+
+  const sessionFailService = {
+    createSession: async () => ({ ok: false, code: 'session-preset-unresolved', message: '没有可用的预设「x」。' }),
+  }
+  const sessionFail = makeRes()
+  await sessionRoute({ runtime: makeRuntime(sessionFailService) })(makeReq({ body: { preset: 'x' } }), sessionFail)
+  ok(
+    't8 服务层的失败原样转出：中文原因带到界面，不压成一句 bridge failed',
+    sessionFail.status === 500 &&
+      sessionFail.json?.ok === false &&
+      String(sessionFail.json?.message ?? '').includes('预设'),
+    sessionFail.text.slice(0, 240),
+  )
+
+  const sessionBadBody = makeRes()
+  await sessionHandler(makeReq({ body: 'not-json-at-all{' }), sessionBadBody)
+  ok(
+    't8 坏 JSON → 400 bridge-bad-request',
+    sessionBadBody.status === 400 && sessionBadBody.json?.code === BRIDGE_CODES.badRequest,
+    sessionBadBody.text.slice(0, 160),
+  )
+
+  const sessionNoBody = makeRes()
+  await sessionHandler(makeReq({}), sessionNoBody)
+  ok(
+    't8 省略 body 当 {} 处理：照开（与 /board、/dashboard 同一条读法）',
+    sessionNoBody.status === 200 && sessionNoBody.json?.ok === true,
+    sessionNoBody.text.slice(0, 160),
   )
 
   console.log(lines.join('\n'))

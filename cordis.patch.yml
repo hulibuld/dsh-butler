@@ -22,7 +22,7 @@
 #   butler.permission.mode normal       动作面三档：full 不问 / normal 核心批准要同意 / readonly 只读放行其余先问
 # 另外 routing.* 是预留键，本版不生效（空串 = 继承宿主运行时路由，不写死任何 provider）。
 - insert:
-    - id: dsh-butler:root
+    - id: dsh-butler-root
       name: dsh-butler
       config:
         routing:

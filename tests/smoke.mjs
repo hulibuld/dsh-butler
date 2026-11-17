@@ -68,8 +68,10 @@ const SUITES = [
   'suite-speech.mjs',
   'suite-router.mjs',
   'suite-boot-inject.mjs',
+  'suite-health-note.mjs',
+  'suite-deliver.mjs',
 ]
-const BASELINE = 992
+const BASELINE = 1128
 
 /**
  * @param {string} file

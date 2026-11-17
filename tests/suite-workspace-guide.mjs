@@ -21,7 +21,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import {
   AGENTS_FILE_NAME,
@@ -132,7 +132,11 @@ function main() {
   // 路径与常量
   ok('工作区目录名是 butler-workspace', BUTLER_WORKSPACE_DIR_NAME === 'butler-workspace')
   ok('说明文件名是 AGENTS.md', AGENTS_FILE_NAME === 'AGENTS.md')
-  ok('版本号是正整数', Number.isInteger(AGENTS_GUIDE_VERSION) && AGENTS_GUIDE_VERSION >= 1)
+  ok(
+    '版本号是正整数，且不低于补『看到的 ≠ 做过的』那一版（v3）',
+    Number.isInteger(AGENTS_GUIDE_VERSION) && AGENTS_GUIDE_VERSION >= 3,
+    `AGENTS_GUIDE_VERSION=${AGENTS_GUIDE_VERSION}`,
+  )
   ok(
     '工作区是落盘根的上两级兄弟目录（$DSH_HOME/butler/work_orders → $DSH_HOME/butler-workspace）',
     butlerWorkspaceDir('/x/dsh-home/butler/work_orders') === join('/x/dsh-home', BUTLER_WORKSPACE_DIR_NAME),
@@ -232,11 +236,51 @@ function main() {
     ok('语义⑤不许掐着时间轮询进度', text.includes('轮询'))
     ok('语义⑤嵌套最多三层', text.includes('嵌套最多三层'))
     ok('语义⑤不许自作主张加自检', text.includes('自检'))
+    // 语义⑤的推广（Japlos 借鉴③）：读数不是动作。只看关键词，不钉整句。
+    ok(
+      '语义⑤推广到读数：看板状态也是读数、不是动作结果',
+      text.includes('读数') && text.includes('不是动作结果') && text.includes('回执'),
+      text.includes('读数') ? '含「读数」' : '缺「读数」',
+    )
     ok('正文末行是版本标记（便于日后比对）', text.trimEnd().endsWith(`<!-- dsh-butler:butler-workspace-guide v${AGENTS_GUIDE_VERSION} -->`))
     const custom = buildAgentsText({ version: 7 })
     ok('可以显式传版本号', custom.includes('butler-workspace-guide v7'))
     const bad = buildAgentsText({ version: Number.NaN })
     ok('版本号非数时退回常量（不写 NaN 进文件）', bad.includes(`v${AGENTS_GUIDE_VERSION}`) && !bad.includes('NaN'))
+  }
+
+  // ⑧ 提示词侧也写了「看到的 ≠ 做过的」（Japlos 借鉴③：不只在服务层拦）
+  //
+  // 只断言关键词：这两份是给人读的话术，句子随时会被润色，钉整句等于钉死措辞。
+  // 三条语义各要一条 —— ①读数是读数不是动作；②要成功回执；③既有状态不能冒充本次成功。
+  {
+    const promptsDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'prompts')
+    const report = readFileSync(join(promptsDir, 'report.md'), 'utf8')
+    const confirm = readFileSync(join(promptsDir, 'confirm.md'), 'utf8')
+
+    ok(
+      '⑧ report.md 写了「看到的 ≠ 做过的」这一节',
+      report.includes('看到的 ≠ 做过的'),
+      report.includes('看到的 ≠ 做过的') ? '含小节标题' : '缺小节标题',
+    )
+    ok(
+      '⑧ report.md：读数不是动作（含「读数」，且点明不是动作结果）',
+      report.includes('读数') && report.includes('不是动作结果'),
+    )
+    ok('⑧ report.md：要成功回执才算做成（含「回执」）', report.includes('回执'))
+    ok('⑧ report.md：既有状态不能冒充本次成功', report.includes('冒充'))
+
+    ok(
+      '⑧ confirm.md 也写了同一节（两文件措辞不必逐字相同，语义得一致）',
+      confirm.includes('看到的 ≠ 做过的'),
+      confirm.includes('看到的 ≠ 做过的') ? '含小节标题' : '缺小节标题',
+    )
+    ok('⑧ confirm.md：读数不是动作结果', confirm.includes('读数') && confirm.includes('不是动作结果'))
+    ok('⑧ confirm.md：要成功回执', confirm.includes('回执'))
+    ok(
+      '⑧ confirm.md：既有状态不能冒充本次成功',
+      confirm.includes('冒充'),
+    )
   }
 }
 

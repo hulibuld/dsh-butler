@@ -198,6 +198,17 @@ function main() {
     const banned = ['已与 Japlos 打通', '完全复刻 Japlos', '已与Japlos打通']
     ok('正文不写没发生的事', banned.every((phrase) => !text.includes(phrase)))
     ok('正文如实写明灯柱语音态未实听', text.includes('还没实听到'))
+
+    // 「你会看到」是给眼睛验证的现象，不是承诺：每节至少一处，全文不少于 8 处。
+    const seenCount = (text.match(/你会看到/g) || []).length
+    ok('正文里「你会看到」出现不少于 8 次', seenCount >= 8, 'seenCount=' + seenCount)
+    for (const heading of ['## 一、界面在哪里', '## 二、五种小组件', '## 三、工单看板怎么用',
+      '## 四、几个容易忽略的动作', '## 五、命令', '## 六、想让自己的小组件也进来']) {
+      const start = text.indexOf(heading)
+      const next = text.indexOf('\n## ', start + heading.length)
+      const body = start < 0 ? '' : text.slice(start, next < 0 ? text.length : next)
+      ok('「' + heading + '」一节里有「你会看到」', body.includes('你会看到'))
+    }
   }
 
   // ⑧ /butler doctor 的解析与报告

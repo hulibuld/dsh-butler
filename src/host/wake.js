@@ -12,7 +12,8 @@
  *   4. **不做主动心跳、不做定时轮询**。本文件不引入任何 timer：唤醒的触发点只有两个，
  *      都是宿主事件 —— 子代理结算，或回合/会话收尾时做一次 `listTasks` 对账。
  *
- * 回报话术由 surface 层渲染（一句话 + ≤3 要点 + 一个下一步），本文件不拼文案。
+ * 回报正文由 surface 层渲染（一句话 + ≤3 要点 + 一个下一步），本文件只拼两处给主会话的短句：
+ * 结论回流的 butlerNoteOf，以及紧随其后的工作区健康一句（healthNoteOf，口径与看板同一套）。
  */
 
 import { CODES, fail } from '../lib/errors.js'
@@ -28,6 +29,7 @@ import {
   reconcileFromListTasks,
   reportFromSubagentEnd,
 } from './terminal-events.js'
+import { aggregateBacklog, computeHealth } from '../services/dashboard.js'
 import { emitChanged } from '../web/changed.js'
 
 /**
@@ -133,13 +135,88 @@ export function butlerNoteOf(workOrderId, oneLine, outcome) {
   return `工单 ${workOrderId}：${clipped}（${outcome}）。要细看回会话。`
 }
 
+/** 健康摘要里三项的名字（拼给人看的句子用，不是键名）。 */
+const HEALTH_LABELS = Object.freeze({
+  runningSessions: '在跑会话',
+  stalledOrders: '卡住超 24 小时的工单',
+  totalActiveOrders: '未终结工单',
+})
+
+/**
+ * 给主会话的工作区健康一句话 —— 与看板「工作区健康」同一套算法、同一条口径。
+ *
+ * 三件硬约束：
+ *   1. **不新开投递通道、不加定时器**：这只是一句话，随终态回流的第 5 步一起发出去
+ *      （同一次 deliver 调用，同一个 butlerSessionId）。
+ *   2. **不填 0**：取不到的项照实说「读不到」，算法本身来自 `computeHealth`（拿不到就不给该键），
+ *      本函数只负责把「缺了什么」说成一句人话，不补数。
+ *   3. **不假装全量**：`store.list()` 报了 degradedListing（盘上有目录却读不出整单）时明说
+ *      「数字只覆盖读到的那部分」，因为这时 0 张与 1 张的意思完全不同。
+ *
+ * 取不到清单（没有 store / list 抛错 / 不是函数）时返回空串：回流是附加动作，读不到就不发，不报错。
+ *
+ * @param {{ store?: object, runningSessions?: unknown, now?: number, logger?: object }} deps
+ * @returns {string}
+ */
+export function healthNoteOf(deps = {}) {
+  const store = deps.store
+  if (!store || typeof store.list !== 'function') return ''
+
+  let listed
+  try {
+    listed = store.list()
+  } catch (error) {
+    // 列不出来就不发这一句：不把「读不到」冒充成「一切正常」。
+    if (deps.logger && typeof deps.logger.warn === 'function') {
+      const message = error instanceof Error ? error.message : String(error)
+      deps.logger.warn(`工作区健康取不到工单清单（${message}）：这句播报跳过，不影响上面的结论。`)
+    }
+    return ''
+  }
+  if (!listed || listed.ok !== true || !Array.isArray(listed.workOrders)) return ''
+
+  const orders = listed.workOrders
+  const backlog = aggregateBacklog(orders)
+  // 时间基准用调用方给的，没给就取「现在」：这一句是随回流即时播报，此刻就是读数时刻。
+  // 给了非法值（NaN / 负数 / 非数）也退回 Date.now()，不让一句播报因为参数脏就整句消失。
+  const now = typeof deps.now === 'number' && Number.isFinite(deps.now) && deps.now > 0 ? deps.now : Date.now()
+  const health = computeHealth({
+    orders,
+    backlog,
+    runningSessions: deps.runningSessions,
+    now,
+  })
+
+  const parts = []
+  if (typeof health.runningSessions === 'number') parts.push(`${HEALTH_LABELS.runningSessions} ${health.runningSessions} 个`)
+  if (typeof health.stalledOrders === 'number') parts.push(`${HEALTH_LABELS.stalledOrders} ${health.stalledOrders} 张`)
+  if (typeof health.totalActiveOrders === 'number') parts.push(`${HEALTH_LABELS.totalActiveOrders} ${health.totalActiveOrders} 张`)
+
+  const missing = Object.keys(HEALTH_LABELS).filter((key) => typeof health[key] !== 'number')
+  const degraded = listed.degradedListing && typeof listed.degradedListing === 'object'
+
+  if (parts.length === 0) {
+    // 三项全缺：明说读不到，不写「一切正常」。
+    return '工作区健康：读不到健康数据（在跑会话 / 卡住张数 / 未终结张数三项都取不到），这三项不填 0。'
+  }
+
+  let line = `工作区健康：${parts.join(' / ')}。`
+  if (missing.length > 0) {
+    line += `读不到：${missing.map((key) => HEALTH_LABELS[key]).join('、')}（不填 0，原因见看板「工作区健康」）。`
+  }
+  if (degraded) line += '注意工单清单读不全，上面几个数只覆盖读到的那部分。'
+  return line
+}
+
 /**
  * 处理一条终态报告：验任务号 → 验推进者 → 落盘 → 渲染 → 唤醒。
  *
  * @param {{ workOrderId?: string, taskId?: string, outcome?: string, summary?: string[], evidence?: string[] }} report
- * @param {{ store?: object, logger?: object, deliver?: (sessionId: string, text: string) => Promise<object> | object, settings?: object, workOrderRoot?: string }} deps
+ * @param {{ store?: object, logger?: object, deliver?: (sessionId: string, text: string) => Promise<object> | object, settings?: object, workOrderRoot?: string, runningSessions?: unknown }} deps
  *   `settings` / `workOrderRoot` 只用来找「结果回流的那个主会话」（`butlerSessionId`）：
  *   给了 settings 就直接读，只给 workOrderRoot 就读同级的 settings.json，都没有就不回流。
+ *   `runningSessions` 可选：宿主注入的在跑会话清单，只用于回流里那句工作区健康（与看板同一套算法）；
+ *   不给就把「在跑会话」那一项照实说成读不到，不填 0。
  * @returns {Promise<object>}
  */
 export async function handleTerminalReport(report, deps = {}) {
@@ -243,7 +320,13 @@ export async function handleTerminalReport(report, deps = {}) {
     const butlerSession = await butlerSessionFor({ settings: deps.settings, workOrderRoot: deps.workOrderRoot, logger })
     if (butlerSession !== '' && butlerSession !== originSession) {
       try {
-        const again = await deliver(butlerSession, butlerNoteOf(workOrderId, rendered.text.split('\n')[0], outcome))
+        // 结论一行 + 工作区健康一行，走同一次投递。
+        // 健康那句读不到就整句不出（healthNoteOf 返回空串），不留半句空壳、不填 0。
+        const healthLine = healthNoteOf({ store, runningSessions: deps.runningSessions, logger })
+        const text = healthLine === ''
+          ? butlerNoteOf(workOrderId, rendered.text.split('\n')[0], outcome)
+          : `${butlerNoteOf(workOrderId, rendered.text.split('\n')[0], outcome)}\n${healthLine}`
+        const again = await deliver(butlerSession, text)
         butlerWoken = !again || again.ok !== false
         if (!butlerWoken) butlerWakeError = again && again.message ? again.message : '投递失败'
       } catch (error) {

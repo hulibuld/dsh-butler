@@ -22,7 +22,7 @@ import { resolveWebServer } from '../lib/host-api.js'
 import { createRateTracker } from '../host/rate-tracker.js'
 import { attachChangedChannel } from './changed.js'
 import { createEventChannel } from './events.js'
-import { BRIDGE_PATHS, advanceRoute, beaconRoute, createBridgeRoutes } from './routes.js'
+import { BRIDGE_PATHS, advanceRoute, beaconRoute, createBridgeRoutes, sessionRoute } from './routes.js'
 
 /** 子 fiber 的名字（出现在宿主日志里，便于定位）。 */
 export const BRIDGE_EFFECT_LABEL = 'dsh-butler: client bridge'
@@ -99,6 +99,11 @@ export function applyClientBridge(host, { runtime, logger }) {
       // 客户端自证信标（/beacon）同理单独注册：它是诊断旁路，不读 store、不派生
       // 看板字段，也不进上面那张「与客户端卡片逐一对应」的读端点表。
       routes.push({ kind: 'exact', path: BRIDGE_PATHS.beacon, handler: beaconRoute({ runtime }) })
+      // 开新会话（/session）同样单独注册：它是一条写口，形状（入参白名单 + effort
+      // 透传）与上面那批「只读、原样出口」的读端点无关，塞进 createBridgeRoutes 会
+      // 连带打乱那组被钉死的条数/顺序断言。三个单独注册的端点在这里排成
+      // /advance（看板写口）、/beacon（诊断旁路）、/session（会话写口）。
+      routes.push({ kind: 'exact', path: BRIDGE_PATHS.session, handler: sessionRoute({ runtime }) })
       const disposers = routes.map((route) => registerRouteOnce(webServer, route, logger))
       // 日志里把 /events 标成 GET，其余是 POST —— 这是六个端点唯一的方法差异。
       const described = routes

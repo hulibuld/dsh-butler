@@ -1,5 +1,5 @@
 /**
- * `/api/dsh-butler` 的十二条路由 —— 数据端点是源函数的原样出口。
+ * `/api/dsh-butler` 的十三条路由 —— 数据端点是源函数的原样出口。
  *
  * 设计口径（契约 §0.1 / §1.1）：
  *   - 桥**不新增数据源、不新增派生字段、不填 0、不估算**；
@@ -31,6 +31,7 @@ import {
   synthesizeSpeech,
 } from '../core/speech.js'
 import { appendBeacon, normalizeBeacon } from '../core/beacon.js'
+import { EFFORT_TO_HOST } from '../session/launcher.js'
 import { guard, eventsRequestAllowed, readJsonBody, writeJson } from './http.js'
 import { resolveService } from '../lib/host-api.js'
 
@@ -51,6 +52,7 @@ export const BRIDGE_PATHS = Object.freeze({
   speech: `${BRIDGE_PREFIX}/speech`,
   speechCapabilities: `${BRIDGE_PREFIX}/speech-capabilities`,
   beacon: `${BRIDGE_PREFIX}/beacon`,
+  session: `${BRIDGE_PREFIX}/session`,
 })
 
 /** 桥自己的传输层错误码（不往 `lib/errors.js` 的 `E_*` 业务码里塞）。 */
@@ -906,5 +908,119 @@ export function beaconRoute({ runtime }) {
       data: { file: written.file, entry: written.entry, dropped: normalized.dropped },
     })
   })
+}
+
+/**
+ * `POST /session`：按调用方给的思考档位开一个会话。
+ *
+ * 为什么单独一条、也不进 `createBridgeRoutes`：那张表是契约 §1 逐条写死、与客户端
+ * 卡片一一对应的读端点（条数、字符串、顺序都被 tests/suite-bridge.mjs 钉着），
+ * 往里插一条写口会连带打乱断言与文档。/advance 与 /beacon 已经是「数组外单独 push」
+ * 的先例，这里照第三条办。
+ *
+ * 思考强度这一格**只透传**：档位归 `model/policy.js` 的 `chooseModel()` 算，
+ * 算出来的 `effort`（或等价的 `decision.effort`）原样递给
+ * `team-service.createSession` → `session/launcher.js` 翻成宿主枚举。
+ * 本文件**不重算、不替换、不补默认档位** —— 策略算第二次就会出现「面板说 medium、
+ * 建会话按 high」这种对不上的账。
+ *
+ * 缺 `effort` 不算错：空串与 `inherited` 在 `EFFORT_TO_HOST` 里都表示「继承宿主」，
+ * 那不是一个值、而是不设这个键。但也不静默 —— 响应里的 `effortApplied` /
+ * `effortSource` 会如实说出「这一格到底落没落、落的是谁给的」。
+ * 传了表外的野值则直接 400：那多半是调用方打错了字，按继承建会话等于让他以为生效了。
+ *
+ * @param {{ runtime: object }} deps
+ * @returns {(req: object, res: object) => Promise<void>}
+ */
+export function sessionRoute({ runtime }) {
+  return guardedDataRoute(async (req, res) => {
+    const read = await readObjectBody(req)
+    if (!read.ok) return writeFailure(res, read)
+
+    const allowed = Object.keys(SESSION_BODY_KEYS)
+    const unknown = Object.keys(read.body).filter((key) => !Object.prototype.hasOwnProperty.call(SESSION_BODY_KEYS, key))
+    if (unknown.length > 0) {
+      return writeFailure(res, {
+        ok: false,
+        code: BRIDGE_CODES.badRequest,
+        message: `/session 只认 ${allowed.join(' / ')}，收到的是：${unknown.join(', ')}`,
+      })
+    }
+
+    const effort = checkEffort(read.body.effort, 'effort')
+    if (!effort.ok) {
+      return writeFailure(res, { ok: false, code: BRIDGE_CODES.badRequest, message: effort.message })
+    }
+
+    const decision = read.body.decision
+    if (decision !== undefined) {
+      if (decision === null || typeof decision !== 'object' || Array.isArray(decision)) {
+        return writeFailure(res, {
+          ok: false,
+          code: BRIDGE_CODES.badRequest,
+          message: '/session 的 decision 必须是 policy 决策对象（含 effort）',
+        })
+      }
+      const decided = checkEffort(decision.effort, 'decision.effort')
+      if (!decided.ok) {
+        return writeFailure(res, { ok: false, code: BRIDGE_CODES.badRequest, message: decided.message })
+      }
+    }
+
+    const service = runtime?.service
+    if (!service || typeof service.createSession !== 'function') {
+      return writeFailure(res, {
+        ok: false,
+        code: BRIDGE_CODES.failed,
+        message: '团队服务未挂上：createSession 不可用，开不了会话。',
+      })
+    }
+
+    const data = await service.createSession(read.body)
+    if (!data || data.ok !== true) return writeFailure(res, data)
+    writeJson(res, 200, { ok: true, data })
+  })
+}
+
+/**
+ * `/session` 认的六个键（多一个 400，见 `dashboardRoute` 的同款判断）。
+ *
+ * 只列名字不列类型：类型校验分散在下面各自那一段里（`effort` / `decision`），
+ * 其余四个由 `session/launcher.js` 自己归一，本文件不替它立第二套规则。
+ */
+const SESSION_BODY_KEYS = Object.freeze({
+  workOrderId: true,
+  sessionId: true,
+  preset: true,
+  effort: true,
+  decision: true,
+  agentOptions: true,
+})
+
+/**
+ * 校验一个档位值是否在 `EFFORT_TO_HOST` 的词汇里。
+ *
+ * 不传（`undefined`）合法 —— 那是「没给，按继承」；非字符串、或表外的字符串都是
+ * 调用方的错，要回可读原因而不是悄悄按继承处理。空串合法（`EFFORT_TO_HOST` 里
+ * 第一条就是 `''`，语义同 `inherited`）。
+ *
+ * @param {unknown} value
+ * @param {string} label 出现在错误文案里的键名
+ * @returns {{ ok: true } | { ok: false, message: string }}
+ */
+function checkEffort(value, label) {
+  if (value === undefined) return { ok: true }
+  const vocabulary = Object.keys(EFFORT_TO_HOST)
+  if (typeof value !== 'string') {
+    return { ok: false, message: `/session 的 ${label} 必须是字符串，收到的是 ${typeof value}` }
+  }
+  if (!vocabulary.includes(value)) {
+    const shown = vocabulary.filter((item) => item !== '').join(' / ')
+    return {
+      ok: false,
+      message: `/session 的 ${label} 只认 ${shown}（缺省或空串表示继承宿主），收到的是「${value}」`,
+    }
+  }
+  return { ok: true }
 }
 

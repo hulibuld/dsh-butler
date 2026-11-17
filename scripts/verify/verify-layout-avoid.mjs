@@ -47,13 +47,35 @@ if (typeof placeCard !== 'function') {
   process.exit(1)
 }
 
-// —— 旧算法：锚点四角 + 固定 ox/oy/w/h。这是「零退化」的对照基准。 ——
+// —— 第 4/5 版的旧算法：锚点四角 + 边距。现在只用来解释「老存档怎么被换算」。 ——
+// 第 6 版起卡片自由拖动，ox/oy 改成「距 overlay 左上角的绝对偏移」，四角镜像那一层没了；
+// 老存档不整批作废，而是由 settleAnchors 拿这套算法换算一次（client.js 的 anchorToAbsolute）。
 function legacy(viewport, spec) {
   let left = spec.ox
   let top = spec.oy
   if (spec.anchor === 'tr' || spec.anchor === 'br') left = viewport.w - spec.ox - spec.w
   if (spec.anchor === 'bl' || spec.anchor === 'br') top = viewport.h - spec.oy - spec.h
   return { left, top }
+}
+
+// —— 第 6 版的规格：ox/oy 就是左上角偏移，anchor 只是「待换算」的标记。 ——
+// 与 legacy() 同一个理由：这里不复制实现，而是把「应该算出什么」写成几行可读的话。
+function absOf(viewport, spec) {
+  const fit = (value, max) => Math.min(Math.max(0, value), Math.max(0, max))
+  return { left: fit(spec.ox, viewport.w - spec.w), top: fit(spec.oy, viewport.h - spec.h) }
+}
+
+// 模拟 layoutAll 里「先 settleAnchors、再 placeCard」那一步：带老锚点的卡先换算成
+// 绝对坐标并清掉 anchor，之后才轮到 placeCard。默认位与老存档都走这条路。
+function settle(viewport, spec) {
+  const converted = { ...spec }
+  if (['tl', 'tr', 'bl', 'br'].includes(converted.anchor)) {
+    const box = legacy(viewport, converted)
+    converted.ox = Math.round(box.left)
+    converted.oy = Math.round(box.top)
+    converted.anchor = ''
+  }
+  return converted
 }
 
 function hits(left, top, spec, rect) {
@@ -102,12 +124,13 @@ const GAP = 12 // 与 client.js 的 AVOID_GAP 同值；下面第 1 条用例会�
   check('用例③仍然没被推出视口', got.left >= 0 && got.top >= 0 && got.top + spec.h <= viewport.h, `顶边 ${got.top}、底边 ${got.top + spec.h} 都在 0–${viewport.h} 内`)
 }
 
-// —— 用例 4：完全不相交 → 与旧算法逐值一致（防退化的关键一条） ——
+// —— 用例 4：不相交的卡一律原地不动（第 6 版语义：ox/oy 就是最终位置） ——
+// 第 6 版之前这条对照的是「旧算法」；现在旧算法只剩「老存档怎么换算」一个用途，
+// 换算完的落点就是 ox/oy，所以规格变成更硬的一条：不相交 ⇒ placeCard 不许改任何一个轴。
 {
   const viewport = { w: 1280, h: 813 }
   const composer = { left: 0, right: 1000, top: 308, bottom: 546 }
-  // 输入的组合里，有的锚点会天然落进输入区（如 bl + h=280 → top=517 < 546），
-  // 那种属于「相交」不归本用例管。这里先按旧算法筛出真正不相交的，再要求逐值一致。
+  // 有的组合天然落进输入区（如 bl + h=280 → top=517 < 546），那种属于「相交」，归用例①②③。
   const anchors = ['tl', 'tr', 'bl', 'br']
   const specs = [
     { ox: 16, oy: 16, w: 360, h: 280 },
@@ -122,29 +145,31 @@ const GAP = 12 // 与 client.js 的 AVOID_GAP 同值；下面第 1 条用例会�
   let firstDiff = ''
   for (const anchor of anchors) {
     for (const base of specs) {
-      const spec = { anchor, ...base }
-      const want = legacy(viewport, spec)
+      const spec = settle(viewport, { anchor, ...base })
+      const want = absOf(viewport, spec)
       if (hits(want.left, want.top, spec, composer)) continue // 相交的留给用例①②③
       const got = placeCard(viewport, composer, spec)
       total += 1
       if (want.left === got.left && want.top === got.top) same += 1
-      else if (!firstDiff) firstDiff = `${anchor} ${JSON.stringify(base)}：旧 ${want.left},${want.top} 新 ${got.left},${got.top}`
+      else if (!firstDiff) firstDiff = `${anchor} ${JSON.stringify(base)}：应 ${want.left},${want.top} 实 ${got.left},${got.top}`
     }
   }
   check(
-    '用例④不相交时与旧算法逐值一致',
+    '用例④不相交的卡原地不动（换算后的 ox/oy 就是最终位置）',
     total >= 12 && same === total,
     firstDiff || `不相交组合 ${total} 组，${same}/${total} 逐值一致`
   )
 }
 
-// —— 用例 5：composer 拿不到（null）→ 退回旧算法 ——
+// —— 用例 5：composer 拿不到（null）→ 完全按 ox/oy 落位，不做任何避让 ——
+// 注意先 settle：量不到输入区的时候卡片一定已经过 settleAnchors 了（layoutAll 里
+// 换算排在测量之后、建卡之前），带着 anchor 直接进 placeCard 是第 5 版的走法。
 {
   const viewport = { w: 1280, h: 813 }
-  const spec = { anchor: 'br', ox: 16, oy: 16, w: 360, h: 236 }
-  const want = legacy(viewport, spec)
+  const spec = settle(viewport, { anchor: 'br', ox: 16, oy: 16, w: 360, h: 236 })
+  const want = absOf(viewport, spec)
   const got = placeCard(viewport, null, spec)
-  check('用例⑤量不到输入区（null）时不做避让', got.left === want.left && got.top === want.top, `旧 ${want.left},${want.top} 新 ${got.left},${got.top}`)
+  check('用例⑤量不到输入区（null）时不做避让', got.left === want.left && got.top === want.top, `应 ${want.left},${want.top} 实 ${got.left},${got.top}（换算后 ox/oy=${spec.ox},${spec.oy}）`)
 }
 
 // —— 用例 6：宽高比视口还大时也不出负坐标 ——
@@ -191,6 +216,8 @@ const GAP = 12 // 与 client.js 的 AVOID_GAP 同值；下面第 1 条用例会�
   // _centerCol 在 x280 y0 w1000 h813；overlay 铺在它上面，故这里用 overlay 内坐标。
   const viewport = { w: 1000, h: 813 }
   // 与 client.js 的 defaults() 同值（改了默认值这里要跟着改，用例 9 就是它的守门人）。
+  // 默认位仍按「角落 + 边距」写：出厂值就这么描述，settleAnchors 在第一次 layoutAll
+  // 换算成绝对坐标。这里用 settle() 走同一条路，算出来的数才和真机一致。
   // 模型路由卡在 2026-11-13 收进了工单卡底部那一行（不再是一张卡），默认三张。
   const defaults = [
     { key: 'board', anchor: 'tr', ox: 16, oy: 16, w: 360, h: 256 },
@@ -201,14 +228,15 @@ const GAP = 12 // 与 client.js 的 AVOID_GAP 同值；下面第 1 条用例会�
   const placed = {}
   for (const composerTop of [288, 308]) {
     const composer = { left: 0, right: 993, top: composerTop, bottom: composerTop + 238 }
-    for (const spec of defaults) {
+    for (const raw of defaults) {
+      const spec = settle(viewport, raw)
       const got = placeCard(viewport, composer, spec)
       placed[spec.key] = got
-      const want = legacy(viewport, spec)
+      const want = absOf(viewport, spec)
       const tag = `${spec.key}@${composerTop}`
       if (hits(got.left, got.top, spec, composer)) problems.push(`${tag} 仍压住输入区（${got.left},${got.top} w=${spec.w} h=${spec.h}）`)
       if (got.left < 0 || got.top < 0 || got.left + spec.w > viewport.w || got.top + spec.h > viewport.h) problems.push(`${tag} 出视口（${got.left},${got.top}）`)
-      if (got.left !== want.left || got.top !== want.top) problems.push(`${tag} 默认位置被避让挪动（旧 ${want.left},${want.top} 新 ${got.left},${got.top}）—— 默认值应自己就不相交`)
+      if (got.left !== want.left || got.top !== want.top) problems.push(`${tag} 默认位置被避让挪动（应 ${want.left},${want.top} 实 ${got.left},${got.top}）—— 默认值应自己就不相交`)
     }
   }
   check('用例⑨1280×813 下三张默认卡都不压输入区、不出视口、且无需避让（输入区顶边 288 与 308 两档）', problems.length === 0, problems.length ? problems.join('；') : `board ${placed.board.left},${placed.board.top} / audit ${placed.audit.left},${placed.audit.top} / clock ${placed.clock.left},${placed.clock.top}`)
@@ -237,7 +265,9 @@ const GAP = 12 // 与 client.js 的 AVOID_GAP 同值；下面第 1 条用例会�
         for (const top of [80, 200, 308, 420]) {
           for (const bottom of [top + 120, top + 238]) {
             const composer = { left: 0, right: viewport.w - 7, top, bottom }
-            const spec = { anchor, ox: 16, oy: 16, w: Math.min(360, viewport.w), h }
+            // settle 一下再扫：不换算的话 anchor 就是个被忽略的字段，四角扫出来
+            // 全是同一个 (16,16)，这条用例的覆盖面会悄悄蒸发。
+            const spec = settle(viewport, { anchor, ox: 16, oy: 16, w: Math.min(360, viewport.w), h })
             const got = placeCard(viewport, composer, spec)
             count += 1
             if (got.left < 0 || got.top < 0) bad = bad || `负坐标 ${got.left},${got.top}`
@@ -263,17 +293,20 @@ const GAP = 12 // 与 client.js 的 AVOID_GAP 同值；下面第 1 条用例会�
 }
 
 // —— 用例 12：避让只改 top，不改 left（卡片横向不跳） ——
+// 四个角落换算出来的绝对坐标各不相同，但每一个都必须在避让前后保持 left 不变。
 {
   const viewport = { w: 1280, h: 813 }
   const composer = { left: 0, right: 1000, top: 308, bottom: 546 }
   let drift = ''
+  const seen = []
   for (const anchor of ['tl', 'tr', 'bl', 'br']) {
-    const spec = { anchor, ox: 16, oy: 16, w: 360, h: 300 }
-    const want = legacy(viewport, spec)
+    const spec = settle(viewport, { anchor, ox: 16, oy: 16, w: 360, h: 300 })
+    const want = absOf(viewport, spec)
     const got = placeCard(viewport, composer, spec)
-    if (got.left !== Math.min(Math.max(0, want.left), viewport.w - spec.w)) drift = `${anchor}: 旧 left ${want.left} 新 ${got.left}`
+    seen.push(`${anchor}→left ${spec.ox}`)
+    if (got.left !== want.left) drift = `${anchor}: 换算后 left ${want.left} 避让后 ${got.left}`
   }
-  check('用例⑫避让不改横向位置（left 恒等于旧算法结果）', drift === '', drift || '4 个锚点 left 全部不变')
+  check('用例⑫避让不改横向位置（left 恒等于换算后的 ox）', drift === '', drift || `4 个锚点 left 全部不变：${seen.join('，')}`)
 }
 
 // —— 用例 13：老客户端存下的旧几何必须被迁移掉 ——
@@ -379,6 +412,113 @@ const GAP = 12 // 与 client.js 的 AVOID_GAP 同值；下面第 1 条用例会�
         ? `layoutRev=${layoutRev}（从 client.js 解析）board ${board.anchor} ${board.ox},${board.oy} ${board.w}×${board.h}，enabled=${kept.enabled}`
         : '没有状态'
       : '没能从 client.js 解析出 LAYOUT_REV'
+  )
+}
+
+// —— 用例 15：灯柱与输入区、卡片的几何关系（第 7 批：灯柱移出输入框底栏） ——
+// 灯柱早先靠 CSS 的 bottom:12px 贴窗口底边，真机上正好压在输入框那一行。现在它挂在
+// 「输入区顶边 - LAMP_GAP」上，所以这里直接从源码解析三个常量，把不等式钉住：
+//   · 正常态：strip 底边 = composer.top - LAMP_GAP < composer.top ⇒ 与输入区不相交；
+//   · 兜底态：量不到输入区时退回 CSS 的 bottom:12px，strip 占 [H-12-34, H-12]，
+//     而卡片可用高度已扣掉 CHROME_FOOTPRINT ⇒ 卡片最低边 H-58，两者差 12px 不重叠。
+// 改灯柱高度或落位必须同步 CHROME_FOOTPRINT，这条用例就是那个「必须」的守门人。
+{
+  const num = (name) => {
+    const match = source.match(new RegExp('\\b' + name + '\\s*=\\s*(\\d+)'))
+    return match ? Number(match[1]) : NaN
+  }
+  const lampHeight = num('LAMP_HEIGHT')
+  const lampGap = num('LAMP_GAP')
+  const footprint = num('CHROME_FOOTPRINT')
+  const viewportH = 813
+  const composerTop = 308
+  const stripTop = composerTop - lampGap - lampHeight
+  const stripBottom = composerTop - lampGap
+  const cssFallbackBottom = viewportH - 12
+  const cssFallbackTop = cssFallbackBottom - lampHeight
+  const cardFloor = viewportH - footprint
+  const ok =
+    Number.isFinite(lampHeight) &&
+    Number.isFinite(lampGap) &&
+    Number.isFinite(footprint) &&
+    lampHeight > 0 &&
+    stripTop >= 0 &&
+    stripBottom <= composerTop &&
+    footprint >= lampHeight + 12 + GAP &&
+    cardFloor <= cssFallbackTop
+  check(
+    '用例⑮灯柱不压输入区，且兜底贴底时也不压卡片',
+    ok,
+    Number.isFinite(lampHeight) && Number.isFinite(lampGap) && Number.isFinite(footprint)
+      ? `LAMP_HEIGHT=${lampHeight} LAMP_GAP=${lampGap} CHROME_FOOTPRINT=${footprint}；正常态 strip 占 ${stripTop}–${stripBottom}，输入区顶边 ${composerTop}（差 ${lampGap}px）；兜底态 strip 占 ${cssFallbackTop}–${cssFallbackBottom}，卡片最低边 ${cardFloor}（差 ${cssFallbackTop - cardFloor}px）`
+      : `解析不到常量：LAMP_HEIGHT=${lampHeight} LAMP_GAP=${lampGap} CHROME_FOOTPRINT=${footprint}`
+  )
+  // 灯柱高度必须与 CSS 的 .dbutler-strip{height:34px} 一致：一边是排版、一边是几何，
+  // 两边不同步时 strip 会从算出来的位置溢出或留空，肉眼就是「灯柱飘在输入框上」。
+  // CSS 是一行一条字符串拼起来的，.dbutler-strip 那条还没走到「}」就断在引号上了，
+  // 所以这里一直读到行尾（到 ' 或 " 或 } 为止），不能只匹配到「}」。
+  const cssMatch = source.match(/\.dbutler-strip\{[^'}"]*height:(\d+)px/)
+  check(
+    '用例⑮灯柱几何高度与 CSS 高度一致（34 那边排版、这边几何）',
+    Boolean(cssMatch) && Number(cssMatch[1]) === lampHeight,
+    cssMatch ? `CSS height=${cssMatch[1]}px，LAMP_HEIGHT=${lampHeight}` : '没在 client.js 里找到 .dbutler-strip 的高度'
+  )
+}
+
+// —— 用例 16：矮窗口下的退路（placeLampStrip 的三段落位） ——
+// 正常态 strip 挂「输入区顶边 - LAMP_GAP - LAMP_HEIGHT」，一旦窗口矮到 thatTop < 0，
+// 就改挂输入区下面，下面也塞不下才钉 0。这里把这三段写成可读的规格，逐档对账：
+// 任何一档都不许与输入区相交；能放进容器就绝不溢出容器。
+{
+  const lampHeight = 34
+  const lampGap = 10
+  const spec = (overlayH, composerTop) => {
+    const above = Math.round(composerTop - lampGap - lampHeight)
+    if (above >= 0) return above
+    const below = Math.round(composerTop + 238 + lampGap)
+    const limit = Math.round(overlayH - lampHeight)
+    return below <= limit ? below : 0
+  }
+  const cases = []
+  for (const overlayH of [200, 320, 420, 600, 813, 1200]) {
+    for (const composerTop of [0, 40, 80, 200, 308, 500, 700]) {
+      if (composerTop + 238 > overlayH) continue
+      cases.push({ overlayH, composerTop, stripTop: spec(overlayH, composerTop) })
+    }
+  }
+  const composerBottomOf = (composerTop) => composerTop + 238
+  const hitsComposer = (c) => {
+    const stripBottom = c.stripTop + lampHeight
+    return stripBottom > c.composerTop && c.stripTop < composerBottomOf(c.composerTop)
+  }
+  const overflowing = cases.filter((c) => c.stripTop < 0 || c.stripTop + lampHeight > c.overlayH)
+  const overlapping = cases.filter(hitsComposer)
+  check(
+    '用例⑯矮窗口下灯柱也不压输入区、不溢出容器',
+    cases.length > 0 && overlapping.length === 0 && overflowing.length === 0,
+    overlapping.length === 0 && overflowing.length === 0
+      ? cases.length + ' 档组合全部满足：无相交、无溢出（含输入区顶边 0 / 容器 200 高这种极端档）'
+      : '相交 ' + overlapping.length + ' 档、溢出 ' + overflowing.length + ' 档；首个：' + JSON.stringify(overlapping[0] || overflowing[0])
+  )
+  // 极端档必须落到「钉 0」这条退路上，并且肉眼仍可见（不是被塞到容器外）。
+  const extreme = spec(120, 0)
+  check(
+    '用例⑯容器矮到两头都放不下时钉在 0，不消失',
+    extreme === 0,
+    'overlayH=120 composerTop=0 → stripTop=' + extreme + '（期望 0）'
+  )
+  // 规格对账之外，再钉一条「代码里真有这三段」：上面那个 spec() 是照着规格重写的，
+  // 一旦 client.js 的 placeLampStrip 被改回「只挂上沿、放不下就算了」，规格用例还是绿的。
+  const lampBody = (() => {
+    const at = source.indexOf('function placeLampStrip(')
+    if (at === -1) return ''
+    const next = source.indexOf('\n    function ', at + 10)
+    return source.slice(at, next === -1 ? at + 1600 : next)
+  })()
+  check(
+    '用例⑯placeLampStrip 里真有「下面」与「钉 0」两段退路',
+    lampBody.includes('composer.bottom + LAMP_GAP') && /\?\s*below\s*:\s*0/.test(lampBody),
+    lampBody === '' ? '没找到 function placeLampStrip(' : '上沿 → 输入区下方 → 0 三段都在'
   )
 }
 

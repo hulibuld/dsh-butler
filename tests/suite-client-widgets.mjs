@@ -1092,6 +1092,169 @@ check('幂等不靠定时器：这一段没有任何 setTimeout / setInterval',
     && /let builtButlerSession = ''/.test(SOURCE),
   '拿 setTimeout 当「防抖」会让第二次点击静默失效，那是更坏的失败')
 
+// ── 18. 宿主壳（CHROME_HIDE）的还原：卸载之后不许被再藏回去 ─────────────
+//
+// 曾经的真机故障：停用/热卸插件后，_handle 与 _widthHandle 这两条拖拽命中带
+// 永远停在 display:none，只有整页重载才回来。时序是这样的：restoreChrome() 末尾
+// 排了一帧（rAF），而 dispose() 的 cancelAnimationFrame 排在 restoreChrome **之前** ——
+// 那一帧没人取消，于是活到卸载之后：回调里先 applyChrome(false)，那时 root 已是 null
+// 但宿主节点还挂在页面上，刚还原成空串的两条带子被写回 none，还以「原值 = 空串」
+// 重新记进 framePatches，下一次挂载就把 none 当成原值。可逆性靠「先记原值再改」，
+// 这一帧等于把记原值这件事毁掉。
+//
+// 所以这一节不只查源码长相（挪个位置还能骗过去），而是把 CHROME_HIDE 那一段连同
+// applyChrome / restoreChrome / scheduleLayout 真的切出来，喂假 document 与假 rAF
+// 跑一遍「装 → 卸 → 补跑残留帧」，看两条带子的 style.display 到底成了什么。
+
+/** 从源码里按起止锚点切出一段，供真跑用。 */
+function sliceBetween(text, from, to) {
+  const start = text.indexOf(from)
+  const end = text.indexOf(to, start)
+  return start < 0 || end < 0 ? '' : text.slice(start, end)
+}
+
+/** 同 bodyOf，但在「已滤注释」的文本上切：数组字面量不会被行尾注释吃掉收尾括号。 */
+function bodyIn(text, name) {
+  const head = text.indexOf('function ' + name + '(')
+  if (head < 0) return ''
+  const open = text.indexOf('{', head)
+  let depth = 0
+  for (let index = open; index < text.length; index += 1) {
+    if (text[index] === '{') depth += 1
+    else if (text[index] === '}') {
+      depth -= 1
+      if (depth === 0) return text.slice(open, index + 1)
+    }
+  }
+  return ''
+}
+
+/**
+ * 把宿主壳那一段装成一台可跑的小机器。
+ * 依赖只有 document.querySelector(All) 与 requestAnimationFrame/cancelAnimationFrame；
+ * 其它顶层函数（layoutAll 等）给空实现 —— 这一节验的是「谁的 style 被写成什么」，不是布局算法。
+ */
+function chromeHarness(source) {
+  const body = [
+    'function layoutAll() {}',
+    'let root = null',
+    'let frame = 0',
+    sliceBetween(source, 'const framePatches = new Map()', 'function announce('),
+    'function scheduleLayout() ' + bodyIn(source, 'scheduleLayout'),
+    'return { applyChrome, restoreChrome, patches: framePatches,'
+      + ' setRoot: (next) => { root = next },'
+      + ' getFrame: () => frame, setFrame: (next) => { frame = next } }',
+  ].join('\n')
+  return new Function('document', 'requestAnimationFrame', 'cancelAnimationFrame', body)
+}
+
+/** 假的宿主命中带：只实现 style.display / style.visibility 与 removeProperty，够还原逻辑用。 */
+function band() {
+  const style = {
+    display: '',
+    visibility: '',
+    removeProperty(name) { style[name === 'display' ? 'display' : 'visibility'] = '' },
+  }
+  return { style, isConnected: true }
+}
+
+/**
+ * 装一次、卸一次，再把残留帧补跑一遍。
+ * 卸载顺序严格照 dispose：取消帧 → 清 frame → restoreChrome → 清 root → **之后**迟到帧才轮到跑。
+ */
+function chromeRoundTrip(source, options) {
+  const handle = band()
+  const widthHandle = band()
+  const frameElement = {}
+  const documentStub = {
+    querySelector: (selector) => (selector === '[class*="_frame"]' ? frameElement : null),
+    querySelectorAll: (selector) => {
+      if (selector === '[class*="_handle"]') return [handle]
+      if (selector === '[class*="_widthHandle"]') return [widthHandle]
+      return []
+    },
+  }
+  const queue = []
+  const requestAnimationFrameStub = (callback) => { queue.push(callback); return queue.length }
+  const cancelAnimationFrameStub = (id) => { queue[id - 1] = null }
+  const api = chromeHarness(source)(documentStub, requestAnimationFrameStub, cancelAnimationFrameStub)
+
+  api.setRoot({})
+  api.applyChrome(true)
+  // 装完就把读数抄下来：卸载之后 style 会被还原，回头再读就看不见「装上了」这件事了。
+  const installedHandle = handle.style.display
+  const installedWidth = widthHandle.style.display
+  const installed = installedHandle === 'none' && installedWidth === 'none'
+
+  const pending = api.getFrame()
+  if (pending) { cancelAnimationFrameStub(pending); api.setFrame(0) }
+  api.restoreChrome()
+  if (options.cancelAfterRestore && api.getFrame()) { cancelAnimationFrameStub(api.getFrame()); api.setFrame(0) }
+  api.setRoot(null)
+  for (const callback of queue) if (typeof callback === 'function') callback()
+
+  return {
+    installed,
+    installedHandle,
+    installedWidth,
+    restored: handle.style.display === '' && widthHandle.style.display === '',
+    handleDisplay: handle.style.display,
+    widthDisplay: widthHandle.style.display,
+    patches: api.patches.size,
+  }
+}
+
+// 「修复前」的形状由当前源码现场造出来，不另存一份老文件：
+// ① restoreChrome 末尾排一帧；② applyChrome 没有 root 守卫。
+// 两条缺一都不成立（只缺根守卫时，那一帧仍会被 dispose 之后那次 cancel 拦住），
+// 所以两条一起造，才是真机上那一版。
+function regressedSource(source) {
+  let out = source.replace(
+    /framePatches\.clear\(\)\n(?:      \/\/[^\n]*\n)+/,
+    'framePatches.clear()\n      scheduleLayout()\n',
+  )
+  const head = out.indexOf('function applyChrome(')
+  const guard = out.indexOf('if (!root) return', head)
+  return guard < 0 ? out : out.slice(0, guard) + out.slice(guard + 'if (!root) return\n'.length)
+}
+
+const REGRESSED = regressedSource(SOURCE)
+check('回归夹具自己先成立：造出来的「修复前」源码确实排帧且没有 root 守卫',
+  REGRESSED !== SOURCE
+    && /framePatches\.clear\(\)\n\s*scheduleLayout\(\)/.test(REGRESSED)
+    && !/if \(!root\) return/.test(REGRESSED.slice(
+      REGRESSED.indexOf('function applyChrome('), REGRESSED.indexOf('function announce('))),
+  '夹具不成立的话，下面那条闸门就是空的')
+
+const live = chromeRoundTrip(SOURCE, { cancelAfterRestore: true })
+check('装上后两条命中带确实被写成 display:none（先证明这一节真动了它们）',
+  live.installed,
+  `_handle=${JSON.stringify(live.installedHandle)} _widthHandle=${JSON.stringify(live.installedWidth)}`)
+check('卸载后两条命中带回到空串（可逆性）',
+  live.restored,
+  `_handle=${JSON.stringify(live.handleDisplay)} _widthHandle=${JSON.stringify(live.widthDisplay)}`)
+check('卸载后再补跑残留帧，两条命中带仍是空串 —— 不许被再藏回去',
+  live.restored && live.handleDisplay === '' && live.widthDisplay === '' && live.patches === 0,
+  `_handle=${JSON.stringify(live.handleDisplay)} 记账=${live.patches} 项`)
+
+const dead = chromeRoundTrip(REGRESSED, { cancelAfterRestore: false })
+check('同一台夹具喂「修复前」的源码必须判红（否则这条闸门验不出东西）',
+  dead.installed && !dead.restored && dead.handleDisplay === 'none',
+  `修复前装上时 _handle=${JSON.stringify(dead.installedHandle)}、卸载后 _handle=${JSON.stringify(dead.handleDisplay)}、记账=${dead.patches} 项`)
+
+const RESTORE_BODY = bodyIn(CODE_ONLY, 'restoreChrome')
+const APPLY_BODY = bodyIn(CODE_ONLY, 'applyChrome')
+check('restoreChrome 里不再排帧（排出的帧会活到 dispose 之后）',
+  RESTORE_BODY !== '' && !RESTORE_BODY.includes('scheduleLayout')
+    && !RESTORE_BODY.includes('requestAnimationFrame'),
+  '还原只需按原值写回：藏两条 position:absolute 的带子本来就不需要重排')
+check('applyChrome 有 root 守卫，且排在骨架守卫之前（卸载后到达的帧一律空转）',
+  /^\{\s*if \(!root\) return/.test(APPLY_BODY)
+    && APPLY_BODY.indexOf('if (!root) return') < APPLY_BODY.indexOf('_frame'),
+  '这是「卸载后又被藏回去」的正门防线')
+check('dispose 在 restoreChrome 之后还取消了一次帧',
+  /if \(framePatches\.size > 0\) restoreChrome\(\)[^]*?if \(frame\) \{ cancelAnimationFrame\(frame\); frame = 0 \}/.test(CODE_ONLY),
+  '前面那次 cancel 排在 restoreChrome 之前，覆盖不到 restoreChrome 期间排出的帧')
 console.log('')
 // 末行必须是 `N/N 通过`：tests/smoke.mjs 靠这个正则汇总各套件的通过数。
 console.log(`${passed}/${passed + failed} 通过`)

@@ -3966,12 +3966,22 @@ window.__ModuleLoader__.load({
         else element.style[saved.prop] = saved.value
       }
       framePatches.clear()
-      scheduleLayout()
+      // 这里**不许**再排一帧（曾经有 scheduleLayout()）。两个理由：
+      // ① 剩下两条命中带都是 position:absolute，藏起来改不了宿主布局，本来就不需要重排；
+      // ② 更致命的是时序 —— 这个函数只在卸载路径上被调，它排出的那一帧会活到 dispose 之后：
+      //    回调里先 applyChrome(false)，而那时 root 已经为 null，宿主节点却还在，
+      //    于是刚还原成空串的 _handle / _widthHandle 又被写回 display:none，
+      //    还以「原值 = 空串」重新记进 framePatches，下一次挂载就把 none 当成原值。
+      //    整页重载才恢复。可逆性靠「先记原值再改」，这一帧等于把记原值这件事毁掉。
     }
 
     // relayout=false 给「已经在重排流程里」的调用点用：那里紧接着就 layoutAll()，
     // 再 scheduleLayout 一次会变成 rAF 自激循环（每帧都重排，白白吃 CPU）。
     function applyChrome(relayout) {
+      // 插件已经拆除了：root 置 null 之后到达的任何一帧都必须空转。
+      // 这一行是「卸载后又被藏回去」的正门防线 —— 卸载时宿主节点还挂在页面上，
+      // 没有它，一帧迟到的 applyChrome 就能把刚还原好的命中带重新写回 display:none。
+      if (!root) return
       // 宿主还没挂上骨架就什么都不做：壳都在骨架里面，没骨架时改了也白改。
       if (!document.querySelector('[class*="_frame"]')) return
       // 以前这里有个 `if (state.enabled !== true) { restoreChrome(); return }`：管家界面关着时
@@ -4175,6 +4185,9 @@ window.__ModuleLoader__.load({
       window.removeEventListener('resize', scheduleLayout)
       // 卸载时必须把宿主的骨架与文字还回去 —— 否则插件一卸，侧边栏就永远没了。
       if (framePatches.size > 0) restoreChrome()
+      // restoreChrome 之后再取消一次：上面那次 cancelAnimationFrame 在它之前，
+      // 覆盖不到 restoreChrome 期间排出的帧（历史版本的 restoreChrome 就会排一帧）。
+      if (frame) { cancelAnimationFrame(frame); frame = 0 }
       settingsBump = null
       if (typeof window !== 'undefined' && window && window.__DSH_BUTLER__) {
         try { delete window.__DSH_BUTLER__ } catch (error) { window.__DSH_BUTLER__ = undefined }

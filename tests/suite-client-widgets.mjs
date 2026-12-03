@@ -247,7 +247,7 @@ check('指针款刻度是 60 个位置（12 根整点更长更亮）',
   /for \(let tick = 0; tick < 60; tick \+= 1\)/.test(SOURCE)
   && SOURCE.includes('const major = tick % 5 === 0')
   && SOURCE.includes("major ? 'dbw-tick-major' : 'dbw-tick-minor'")
-  // 内外端是 usdz（Japlos AlarmClock.usdz）实测值换算：major 48.24/42.57、minor 47.59/45.38。
+  // 内外端是 usdz 对照模型的实测值换算：major 48.24/42.57、minor 47.59/45.38。
   && SOURCE.includes('major ? 48.24 : 47.59') && SOURCE.includes('major ? 42.57 : 45.38'))
 check('三根针的尾部长度统一（usdz 实测 0.1 → 5.41），线宽在 CSS 里',
   SOURCE.includes("handLine('dbw-hand-hour', 5.41, 24.86)")
@@ -315,7 +315,7 @@ check('第三方渲染抛错只影响自己这一格',
 
 check('零 box-shadow', !SOURCE.includes('box-shadow'))
 check('零 backdrop-filter / blur', !SOURCE.includes('backdrop-filter') && !SOURCE.includes('blur('))
-// 鲸鱼呼吸是唯一允许的动效：Japlos 里那颗语音球本身是活的，静态图标看着像加载失败。
+// 鲸鱼呼吸是唯一允许的动效：那颗语音球本身是活的，静态图标看着像加载失败。
 // 约束从「零 animation」改成「只有这一条，且必须能被 reduced-motion 关掉」。
 const animations = [...SOURCE.matchAll(/@keyframes\s+([a-z-]+)/g)].map((match) => match[1])
 check('动效只有鲸鱼呼吸一条，且名字唯一',
@@ -337,7 +337,7 @@ const bareHex = [...SOURCE.matchAll(/(?:color|background|border-color|stroke|fil
 check('颜色不裸写十六进制（全部走 var(--dsw-*/--dsh-* 兜底）', bareHex.length === 0,
   bareHex.length ? bareHex.slice(0, 3).map((match) => match[0]).join('; ') : '0 处')
 
-// 灰阶从单一基色派生（照 Japlos：整份二进制只有 15 个 RGB 字面量、靠叠白/叠黑分层）。
+// 灰阶从单一基色派生（靠叠白/叠黑分层，不用一百个常量）。
 // 这条钉住「改主题只改一个值」：四个层面必须是 --dsh-ink 的 color-mix，不能再各自写死 hex 兜底。
 check('灰阶从 --dsh-ink 派生，不再各自写死颜色',
   SOURCE.includes("'--dsh-ink:var(--dsw-alias-bg-base,")
@@ -345,7 +345,7 @@ check('灰阶从 --dsh-ink 派生，不再各自写死颜色',
   && /--dsh-bg-sunken:\s*var\(--dsw-alias-bg-layer-2,color-mix\(in srgb,var\(--dsh-ink\)/.test(SOURCE)
   && /--dsh-bg-hover:\s*var\(--dsw-alias-interactive-bg-hover,color-mix\(in srgb,var\(--dsh-ink\)/.test(SOURCE))
 
-// 状态分层：11 个状态只归三档语义，不各配一色（Japlos 第 17 章的判例）。
+// 状态分层：11 个状态只归三档语义，不各配一色。
 check('工单状态归三档语义（等你 / 在跑 / 结束）', (() => {
   const tone = load({}).plugin?.statusTone
   if (typeof tone !== 'function') return false
@@ -470,18 +470,18 @@ check('写 style 前先核对当前值（不做无条件写，否则观察者会
   /if \(element\.style\[prop\] !== value\) element\.style\[prop\] = value/.test(CODE_ONLY),
   '无条件写 style 会经 MutationObserver 回到 applyChrome，再写一次 —— 死循环')
 check('dispose 会删掉 window.__DSH_BUTLER__', /function dispose\(\)[\s\S]{0,1200}delete window\.__DSH_BUTLER__/.test(SOURCE))
-// 三处 setTimeout：两处是便签输入的 300ms debounce（时钟卡的便签模式 + 独立便签组件各一份），
-// 一处是桥请求的 8 秒中止器（单次、在 finally 里 clearTimeout）。**都不是轮询**：
-// 定时轮询指的是「按固定周期反复触发」，这里三处都是「用户动作触发的单次延时」。
+// 三处 setTimeout：一处是便签输入的 300ms debounce，另两处是桥请求的 8 秒中止器
+// （callBridge 走 data 信封、callBridgeFlat 走扁平响应，两条读法各自的单次中止）。
+// **都不是轮询**：定时轮询指的是「按固定周期反复触发」，这里三处都是「用户动作触发的单次延时」。
 const delays = [...SOURCE.matchAll(/setTimeout\(/g)]
 // 便签 debounce 从两处并成一处：时钟卡的便签模式与便签卡现在共用同一个 noteFace()，
 // 同一份 300ms 落盘只该有一处代码。断言数量随之从 3 收到 2，但纪律没放松 ——
 // 仍然是「唯一一处 debounce 必须是 300ms、唯一一处定时器必须是 8s 请求中止器」。
-check('零定时轮询：setInterval 为 0，setTimeout 只有一处便签 debounce + 一处请求中止器',
-  !SOURCE.includes('setInterval') && delays.length === 2
+check('零定时轮询：setInterval 为 0，setTimeout 只有一处便签 debounce + 两处请求中止器',
+  !SOURCE.includes('setInterval') && delays.length === 3
   && (SOURCE.match(/\}, 300\)/g) || []).length === 1
-  && /setTimeout\(\(\) => \{ controller\.abort\(\) \}, BRIDGE_TIMEOUT_MS\)/.test(SOURCE),
-  `setTimeout=${delays.length} 处：一处 300ms 便签 debounce（两种便签共用）+ 一处 8s 请求中止器`)
+  && (SOURCE.match(/setTimeout\(\(\) => \{ controller\.abort\(\) \}, BRIDGE_TIMEOUT_MS\)/g) || []).length === 2,
+  `setTimeout=${delays.length} 处：一处 300ms 便签 debounce + 两处 8s 请求中止器（data 信封与扁平响应各一）`)
 
 // ── 8.5 灯柱语音态：跟随官方语音插件，不再自己申请麦克风 ─────────────────
 //
@@ -918,9 +918,9 @@ check('语音：自动朗读盯 [data-chat-running] 消失，判完就拆观察�
 
 check('语音：本文件没有新增任何定时器',
   (SOURCE.match(/setInterval\(/g) || []).length === 0
-    && (SOURCE.match(/setTimeout\(/g) || []).length === 2
+    && (SOURCE.match(/setTimeout\(/g) || []).length === 3
     && !/window\.setTimeout/.test(SOURCE),
-  '队列靠 onended/onerror 推进，自动朗读靠 MutationObserver，防重靠时间戳比较')
+  '队列靠 onended/onerror 推进，自动朗读靠 MutationObserver，防重靠时间戳比较；三处 setTimeout 全是便签 debounce 与桥中止器')
 
 check('语音：设置页有语音朗读 / 自动朗读 / 音色 / 试听四行',
   SETTINGS.includes("row('语音朗读'") && SETTINGS.includes("row('自动朗读'")
@@ -1255,6 +1255,155 @@ check('applyChrome 有 root 守卫，且排在骨架守卫之前（卸载后到�
 check('dispose 在 restoreChrome 之后还取消了一次帧',
   /if \(framePatches\.size > 0\) restoreChrome\(\)[^]*?if \(frame\) \{ cancelAnimationFrame\(frame\); frame = 0 \}/.test(CODE_ONLY),
   '前面那次 cancel 排在 restoreChrome 之前，覆盖不到 restoreChrome 期间排出的帧')
+
+// ── 主界面面板（ButlerHome）：t7 报的 F2 断言真空就补在这一节 ─────────────
+//
+// 面板是本轮 client.js 里最大的一块（四栏 + 几何 + 开合），但它是 React 树的一部分，
+// node 里画不出来。所以这里只钉三件事：结构（定义次数 / 四栏文案 / 关闭按钮）、
+// 存档护栏（开关不进 localStorage）、几何（把函数体切出来喂假 document 真跑一遍）。
+// 几何必须真跑：「回落 260/96」写成断言字符串很容易，函数改坏了照样绿。
+const HOME_FN = bodyIn(CODE_ONLY, 'ButlerHome')
+const HOME_GEO = bodyIn(CODE_ONLY, 'homeGeometry')
+const HOME_OVERLAY = bodyIn(CODE_ONLY, 'OverlayLayer')
+const countOf = (text, needle) => text.split(needle).length - 1
+
+check('ButlerHome 与 homeGeometry 各只定义一次（重复定义会静默盖掉前一个）',
+  countOf(CODE_ONLY, 'function ButlerHome(') === 1 && countOf(CODE_ONLY, 'function homeGeometry(') === 1,
+  'ButlerHome=' + countOf(CODE_ONLY, 'function ButlerHome(')
+  + ' homeGeometry=' + countOf(CODE_ONLY, 'function homeGeometry('))
+
+check('homeGeometry 回两个数：有 Math.round，没有 px（拼好的 style 字符串没法断言数值）',
+  HOME_GEO !== '' && HOME_GEO.includes('Math.round') && !HOME_GEO.includes('px'),
+  HOME_GEO === '' ? '切不出函数体' : '长度 ' + HOME_GEO.length + '，px 命中 ' + countOf(HOME_GEO, 'px'))
+
+// 面板开合是运行期开关，不是用户偏好：写进存档就会变成「上次开着，这次一进来就盖住会话」。
+// 三个函数各查一次 —— 只查 persist 会漏掉 loadState 里「读回来就开」的那条路。
+for (const name of ['defaults', 'loadState', 'persist']) {
+  const body = bodyIn(CODE_ONLY, name)
+  check(name + '() 里不碰 state.butlerHome（开合不入档）',
+    body !== '' && !body.includes('butlerHome'),
+    body === '' ? '切不出函数体' : '长度 ' + body.length)
+}
+
+// 四栏标题是纯文本节点，这里钉的是字面本身。用带引号的字面量比，避免
+// 「别处注释里提过一句」也算命中；「主会话」在代码里另有出现，不加次数约束。
+for (const title of ['主会话', '工单队列', '今日动态', '快捷配置']) {
+  check('四栏标题之一字面存在：' + title, CODE_ONLY.includes("'" + title + "'"),
+    '命中 ' + countOf(CODE_ONLY, "'" + title + "'") + ' 处')
+}
+
+check('面板骨架与四栏网格的类都在（.dbw-home / .dbw-home-grid）',
+  SOURCE.includes('.dbw-home{') && SOURCE.includes('.dbw-home-grid{'),
+  'dbw-home=' + countOf(SOURCE, '.dbw-home{') + ' dbw-home-grid=' + countOf(SOURCE, '.dbw-home-grid{'))
+
+// 面板整段不许出现毛玻璃：这一层的底色是叠在会话上的实色，加 blur 会让底下的
+// 正文变形，而它盖住的是用户正在读的东西。
+const HOME_CSS = sliceBetween(SOURCE, '.dbw-home{', '.dbw-home-x:focus-visible')
+check('面板样式段不含 backdrop-filter / blur（底下的会话文字不许被糊掉）',
+  HOME_CSS !== '' && !HOME_CSS.includes('backdrop-filter') && !HOME_CSS.includes('blur('),
+  '样式段长度 ' + HOME_CSS.length)
+
+// Esc 是宿主的键：面板开着才吃，关着必须原样漏下去 —— 抢了它等于抢宿主的退出键。
+const ESC_BODY = bodyIn(CODE_ONLY, 'onGlobalKeyDown')
+check('Esc 只在面板开着时才被吃掉（state.butlerHome === true 是前置条件）',
+  ESC_BODY.includes("event.key === 'Escape'") && ESC_BODY.includes('state.butlerHome === true'),
+  ESC_BODY.includes("event.key === 'Escape'") ? '有 Escape 分支' : '缺 Escape 分支')
+
+check('OverlayLayer 里挂着 ButlerHome',
+  HOME_OVERLAY.includes('h(ButlerHome'),
+  'OverlayLayer 体长度 ' + HOME_OVERLAY.length)
+
+// 入口与面板分属两个 slot、两棵 React 树：改 state 之后只有 overlay 那层能逼重画。
+// 所以 bump 必须是模块级的 let，并在 OverlayLayer 的 effect 里被赋值、卸载时清空。
+check('homeBump 是模块级 let，且在 OverlayLayer 的 useEffect 里赋值并在清理时置空',
+  /^\s*let homeBump = null/m.test(CODE_ONLY)
+  && HOME_OVERLAY.includes('homeBump = () => setTick')
+  && HOME_OVERLAY.includes('homeBump = null')
+  && HOME_OVERLAY.includes('React.useEffect'),
+  '模块级 let + effect 赋值 + 清理')
+
+check('关闭按钮是真的（.dbw-home-x）且点它就是 state.butlerHome = false',
+  HOME_FN.includes("className: 'dbw-home-x'") && HOME_FN.includes('state.butlerHome = false'),
+  '关闭按钮与置 false 在同一函数体里')
+
+// 面板不新开端点：它读的是已经拉过的 boardState / auditState / dashboardState。
+// 出现 callBridge 就说明它自己又去拉了一遍，那是第二套数据入口。
+check('ButlerHome 自己不调任何桥（面板是同一批数据的另一种摆法）',
+  HOME_FN !== '' && !HOME_FN.includes('callBridge'),
+  'callBridge 命中 ' + countOf(HOME_FN, 'callBridge'))
+
+// §18：没有第二套调度。面板里出现定时器就是轮询，哪怕只有一处。
+check('ButlerHome 里没有 setInterval / setTimeout（不做第二套调度）',
+  HOME_FN !== '' && !HOME_FN.includes('setInterval') && !HOME_FN.includes('setTimeout'),
+  '定时器命中 0')
+
+check('四栏各建一次（column() 恰好四次调用）',
+  countOf(HOME_FN, 'column(') === 4,
+  'column( 命中 ' + countOf(HOME_FN, 'column('))
+
+check('「进入」走现成的 enterButler()，不自己拼 ui.openSession',
+  HOME_FN.includes('enterButler()') && !HOME_FN.includes('ui.openSession'),
+  'enterButler 命中 ' + countOf(HOME_FN, 'enterButler()'))
+
+check('工单队列点摘要滚到已画好的看板卡（cards.get），不新开卡片',
+  HOME_FN.includes("cards.get('board')") && HOME_FN.includes('scrollIntoView'),
+  'cards.get + scrollIntoView')
+
+check('今日动态没有数据时写字面「没有」，不编内容',
+  HOME_FN.includes("'没有'"),
+  '「没有」字面在栏内')
+
+check('快捷配置里那句「静默只停后台动作，入口与设置页保留」在面板上照写',
+  HOME_FN.includes('静默只停后台动作，入口与设置页保留'),
+  '与设置页同一句口径')
+
+// 几何真跑：切出函数体，喂一台假 document。
+const geoRun = new Function('document', [
+  'const HOME_FALLBACK_LEFT = 260',
+  'const HOME_FALLBACK_BOTTOM = 96',
+  'function homeGeometry() ' + HOME_GEO,
+  'return homeGeometry',
+].join('\n'))
+const geoBox = (width, height) => ({ getBoundingClientRect: () => ({ width, height }) })
+const geoDoc = (map) => ({ querySelector: (selector) => (selector in map ? map[selector] : null) })
+const geoEmpty = geoRun(geoDoc({}))()
+check('几何取不到侧栏与输入区时回落 260 / 96（宿主换版式也不许压住导航与输入框）',
+  geoEmpty.left === 260 && geoEmpty.bottom === 96,
+  'left=' + geoEmpty.left + ' bottom=' + geoEmpty.bottom)
+
+const geoWide = geoRun(geoDoc({
+  '[class*="_sidebarCol"]': geoBox(300, 800),
+  '[class*="_composer"]': geoBox(900, 64),
+}))()
+check('侧栏量得到时用真实宽度（300 → left 300）',
+  geoWide.left === 300 && geoWide.bottom === 64,
+  'left=' + geoWide.left + ' bottom=' + geoWide.bottom)
+
+const geoCollapsed = geoRun(geoDoc({
+  '[class*="_sidebarCol"]': geoBox(0, 800),
+  '[class*="_composer"]': geoBox(900, 64),
+}))()
+check('侧栏收起（宽度 0）时回落 260，不跟着塌到 0',
+  geoCollapsed.left === 260,
+  'left=' + geoCollapsed.left)
+
+// 真机上 _inputRow 常常就嵌在 _composer 里，同一个节点同时命中两个选择器。
+// 两个选择器量到同一个元素时必须只算一次 —— 加两遍会把面板顶到屏幕中间去。
+// 这里刻意传同一个对象（元素身份相同），而不是两个各 64 的盒子。
+const sharedComposer = geoBox(900, 64)
+const geoSameEl = geoRun(geoDoc({
+  '[class*="_composer"]': sharedComposer,
+  '[class*="_inputRow"]': sharedComposer,
+}))()
+check('同一个输入区元素被两个选择器同时命中时只算一次高度（64，不是 128）',
+  geoSameEl.bottom === 64,
+  'bottom=' + geoSameEl.bottom)
+
+const geoInnerOnly = geoRun(geoDoc({ '[class*="_inputRow"]': geoBox(900, 44) }))()
+check('只量到 _inputRow 时用它（44），不为凑 96 而硬加一段空白',
+  geoInnerOnly.bottom === 44,
+  'bottom=' + geoInnerOnly.bottom)
+
 console.log('')
 // 末行必须是 `N/N 通过`：tests/smoke.mjs 靠这个正则汇总各套件的通过数。
 console.log(`${passed}/${passed + failed} 通过`)

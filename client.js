@@ -204,7 +204,7 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * 工单状态 → 色块语义（照 Japlos 第 17 章「四种能力，四个用途」的判例）：
+     * 工单状态 → 色块语义：
      * 用户真正要分的只有三件事 —— 等你了、在跑、结束了。11 个状态各配一个颜色
      * 只会让人在色卡前多花一秒，所以这里只回三档 + 一个「结束」。
      *
@@ -390,6 +390,9 @@ window.__ModuleLoader__.load({
     }
 
     let state = loadState()
+    // 面板开合只是「这一趟打开着没有」，不是用户偏好：不进 defaults()、不进 persist()、
+    // 不进 loadState()。写进存档就成了「上次开着，这次强制打开」，而它盖的是主界面。
+    state.butlerHome = false
 
     function persist() {
       try {
@@ -460,8 +463,7 @@ window.__ModuleLoader__.load({
      */
     const CSS = [
       '.dbutler-root{position:fixed;pointer-events:none;z-index:40;',
-      // 灰阶只从一个基色派生（照 Japlos 的做法：整份二进制只有 15 个 RGB 字面量、
-      // 114 处 .opacity()，层级差靠叠白/叠黑而不是一百个常量）。这里是同一个意思：
+      // 灰阶只从一个基色派生：层级差靠叠白/叠黑，不用一百个常量。这里是这个意思：
       // 宿主给了 --dsw-* 就用宿主的；没给（非宿主环境、或宿主改名）就在一个基色上
       // 按 +8 亮度一档往上叠，改主题只改 --dsh-ink 一个值。
       '--dsh-ink:var(--dsw-alias-bg-base,#171717);',
@@ -823,6 +825,21 @@ window.__ModuleLoader__.load({
       'color:var(--dsw-alias-label-tertiary,#8494b0);}',
       '.dbw-set-status[data-tone="ok"]{color:var(--dsw-alias-state-business-primary,#76e1f2);}',
       '.dbw-set-status[data-tone="warn"]{color:var(--dsw-alias-state-error-primary,#e5756a);}',
+      // IM 渠道一栏：一行一个渠道，右侧两枚小徽章分别说「发信」「收信」。
+      // 两个开关各自独立（im-connect 里就是两份字段），合成一个「开/关」等于骗人；
+      // 徽章用同一套底色，靠 data-on 只换边框与字色，不另发明一套色阶。
+      '.dbw-im-row{display:flex;align-items:center;justify-content:space-between;gap:20px;',
+      'padding:9px 0;border-bottom:1px solid var(--dsw-alias-border-l2,#2a2a2a);}',
+      '.dbw-im-row:last-child{border-bottom:0;}',
+      '.dbw-im-k{display:flex;flex-direction:column;gap:3px;min-width:0;}',
+      '.dbw-chip{flex:none;font-size:var(--dsh-font-11,11px);line-height:1.5;padding:1px 7px;',
+      'border-radius:999px;border:1px solid var(--dsw-alias-border-l2,#2a2a2a);',
+      'color:var(--dsw-alias-label-tertiary,#8494b0);white-space:nowrap;}',
+      '.dbw-chip[data-on="true"]{border-color:var(--dsw-alias-state-business-primary,#76e1f2);',
+      'color:var(--dsw-alias-state-business-primary,#76e1f2);}',
+      // 只读区里的说明句（路径、兜底表提示）：比 hint 再轻一档，不与可点的行抢注意力。
+      '.dbw-set-note{font-size:var(--dsh-font-11,11px);line-height:1.6;',
+      'color:var(--dsw-alias-label-tertiary,#8494b0);word-break:break-all;}',
       '.dbw-switch:focus-visible,.dbw-btn:focus-visible,.dbw-set-select:focus-visible,',
       '.dbw-set-input:focus-visible,.dbw-seal-btn:focus-visible',
       '{outline:2px solid var(--dsh-focus);outline-offset:2px;}',
@@ -835,12 +852,12 @@ window.__ModuleLoader__.load({
       'font-family:var(--dsw-font-family,-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif);',
       'font-size:12px;line-height:1.55;color:var(--dsw-alias-label-primary,#e4f0fe);}',
       '.dbw-layer>*{pointer-events:auto;}',
-      // 鲸鱼：宽度按 Japlos 那颗语音识别球的实际直径同比换算 —— 截图里球 218px / 窗口 1911px
+      // 鲸鱼：宽度按参照截图里的球体直径同比换算 —— 球 218px / 窗口 1911px
       // = 11.4%，本机窗口 1280 → 146px（取整到偶数，缩放时边缘不抖）。颜色只由 currentColor
       // 传下来，宿主切明暗时自动跟着变蓝或变深。
       '.dbw-whale{display:block;width:146px;height:auto;color:var(--dsw-alias-state-business-primary,#76e1f2);',
       'shape-rendering:crispEdges;transform-origin:50% 50%;}',
-      // 呼吸：球在 Japlos 里是活的（说话时放大、静下来缓回来），这里用最轻的一档——
+      // 呼吸：球体本身是活的（说话时放大、静下来缓回来），这里用最轻的一档——
       // 只动缩放与透明度，不动位置，所以不会推开旁边的字。
       '@keyframes dbw-breathe{0%,100%{transform:scale(1);opacity:.92;}50%{transform:scale(1.05);opacity:1;}}',
       '.dbw-whale{animation:dbw-breathe 3.6s ease-in-out infinite;}',
@@ -856,6 +873,47 @@ window.__ModuleLoader__.load({
       '.dbw-entry[data-wide="false"]{justify-content:center;width:36px;height:36px;padding:0;gap:0;border-radius:50%;}',
       '.dbw-entry:focus-visible{outline:2px solid var(--dsh-focus);outline-offset:2px;}',
       '.dbw-entry-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
+      // ── 主界面面板（ButlerHome）──────────────────────────────────────────
+      // 定位数值全部由 homeGeometry() 从真实 DOM 量出来再写进内联 style：侧栏宽度与
+      // 输入区高度都随宿主状态变，写死一个 left/bottom 会在侧栏收起或输入区变高时
+      // 压住宿主导航，而 §27 的红线就是不许藏宿主 chrome。这里只定「怎么长」。
+      //
+      // z-index 压在 .dbutler-root（40）之下：面板是一块底板，小组件卡与灯柱要浮在它上面；
+      // 宿主的弹窗 / 菜单都在更高的一档，面板不会盖住它们。
+      '.dbw-home{position:fixed;z-index:30;display:flex;flex-direction:column;gap:10px;',
+      'box-sizing:border-box;padding:12px 14px;border-radius:14px;overflow:auto;',
+      'border:1px solid var(--dsw-alias-border-l2,#2a2a2a);',
+      'background:color-mix(in srgb,var(--dsw-alias-bg-base,#171717) 94%,transparent);',
+      'color:var(--dsw-alias-label-primary,#e4f0fe);}',
+      '.dbw-home-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;}',
+      '.dbw-home-title{font-size:var(--dsh-font-13,13px);font-weight:600;letter-spacing:.2px;}',
+      '.dbw-home-x{flex:none;width:22px;height:22px;padding:0;border:0;border-radius:6px;',
+      'background:transparent;color:var(--dsw-alias-label-tertiary,#8494b0);',
+      'font-size:14px;line-height:1;cursor:pointer;}',
+      '.dbw-home-x:hover{background:var(--dsw-alias-interactive-bg-hover,#363636);',
+      'color:var(--dsw-alias-label-primary,#e4f0fe);}',
+      // 四栏等宽：窄屏时用 minmax(0,1fr) 让长工单摘要省略而不是把栅格撑破。
+      '.dbw-home-grid{display:grid;gap:10px;grid-template-columns:repeat(4,minmax(0,1fr));}',
+      '.dbw-home-col{display:flex;flex-direction:column;gap:6px;min-width:0;',
+      'padding:9px 10px;border-radius:10px;',
+      'border:1px solid var(--dsw-alias-border-l2,#2a2a2a);',
+      'background:color-mix(in srgb,var(--dsw-alias-label-primary,#e4f0fe) 3.5%,transparent);}',
+      '.dbw-home-h{font-size:var(--dsh-font-11,11px);font-weight:600;',
+      'color:var(--dsw-alias-label-tertiary,#8494b0);}',
+      '.dbw-home-line{font-size:var(--dsh-font-11,11px);line-height:1.6;word-break:break-all;}',
+      '.dbw-home-line[data-tone="muted"]{color:var(--dsw-alias-label-tertiary,#8494b0);}',
+      '.dbw-home-list{display:flex;flex-direction:column;gap:2px;min-width:0;}',
+      // 摘要条：整条可点（滚到对应看板卡），所以去掉按钮默认样式，只留一行字的观感。
+      '.dbw-home-item{display:block;width:100%;box-sizing:border-box;padding:3px 5px;',
+      'border:0;border-radius:5px;background:transparent;color:inherit;text-align:left;',
+      'font-family:inherit;font-size:var(--dsh-font-11,11px);line-height:1.6;cursor:pointer;',
+      'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}',
+      '.dbw-home-item:hover{background:var(--dsw-alias-interactive-bg-hover,#363636);}',
+      '.dbw-home-btns{display:flex;flex-wrap:wrap;gap:6px;}',
+      '.dbw-home .dbw-btn[data-on="true"]{border-color:var(--dsw-alias-state-business-primary,#76e1f2);',
+      'color:var(--dsw-alias-state-business-primary,#76e1f2);}',
+      '.dbw-home-x:focus-visible,.dbw-home-item:focus-visible{',
+      'outline:2px solid var(--dsh-focus);outline-offset:2px;}',
     ].join('')
 
     let root = null
@@ -1095,6 +1153,37 @@ window.__ModuleLoader__.load({
       return data
     }
 
+    // 有两条端点的响应是扁平的（/im、/bootstrap），不套 data 信封 —— 见 routes.js:1263 与 :1319。
+    // 硬塞进 callBridge 只会在 :1094 抛「响应里没有 data 对象」，所以给它们一条自己的读法：
+    // 同样的超时、同样的 reasonOf，唯独不要求 data。
+    //
+    // 另一个不能混用的原因：方法与端点是一对一钉死的 —— imRoute 非 GET 直接 405 且空体，
+    // bootstrapRoute 走 guard() 只放 POST。所以这里把 method 当显式参数，而不是猜。
+    async function callBridgeFlat(path, method) {
+      const url = new URL('api/dsh-butler/' + path, document.baseURI).toString()
+      const controller = new AbortController()
+      const timer = setTimeout(() => { controller.abort() }, BRIDGE_TIMEOUT_MS)
+      let res
+      try {
+        res = await fetch(url, {
+          method: method === 'POST' ? 'POST' : 'GET',
+          credentials: 'same-origin',
+          ...(method === 'POST' ? { headers: { 'content-type': 'application/json' }, body: '{}' } : {}),
+          signal: controller.signal,
+        })
+      } catch (error) {
+        const aborted = error && error.name === 'AbortError'
+        throw new Error(aborted ? '请求超时（' + BRIDGE_TIMEOUT_MS + 'ms 没有回应）' : '请求失败：' + (error instanceof Error ? error.message : String(error)))
+      } finally {
+        clearTimeout(timer)
+      }
+      let payload = null
+      try { payload = await res.json() } catch (error) { throw new Error('响应不是 JSON（HTTP ' + res.status + '）') }
+      if (!res.ok) throw new Error(reasonOf(payload, res.status))
+      if (!isPlainObject(payload) || payload.ok !== true) throw new Error(reasonOf(payload, res.status))
+      return payload
+    }
+
     function errorText(state) {
       return '数据源未接入：' + (state.error || '未知原因')
     }
@@ -1287,7 +1376,7 @@ window.__ModuleLoader__.load({
       if (attention === 'blocked' || attention === 'done' || attention === 'running') {
         dot.dataset.attention = attention
       }
-      // 状态分层（照 Japlos §17 的「任务/日程/日历/闹钟」与「已接收/已保存/已完成」）：
+      // 状态分层：
       // 色块只区分「等你 / 在跑 / 结束」，具体是哪一种结束由标题里的 humanStatus 说清。
       // 这样 11 个状态不必各配一个颜色，也不会让两个不同含义的状态长得一样。
       const tone = statusTone(textOf(item.status))
@@ -1915,7 +2004,7 @@ window.__ModuleLoader__.load({
       for (let tick = 0; tick < 60; tick += 1) {
         const major = tick % 5 === 0
         const angle = (tick * 6 * Math.PI) / 180
-        // 两档刻度的内外端取自 Japlos AlarmClock.usdz 的实测几何（盘半径 0.925 → 50，
+        // 两档刻度的内外端取自对照模型的实测几何（盘半径 0.925 → 50，
         // scale 54.054）：major 是「半径 0.84 处长 0.105」的短棒，minor 是「0.86 处长 0.041」，
         // 所以 major 反而更靠内、更长 —— 别按「长刻度贴边」的直觉反转这两个数。
         const outer = major ? 48.24 : 47.59
@@ -2971,6 +3060,77 @@ window.__ModuleLoader__.load({
       announce(speechNotice.text)
       renderSettings()
       return speechNotice
+    }
+
+    // ── 静默模式 ─────────────────────────────────────────────────────────
+    //
+    // 静默是在**装配期**读一次设置决定的（src/index.js 里 readSettingsSync → silent：
+    // 起不起后台投递器、订不订终态事件、巡不巡台，都在 apply 那一刻定死）。
+    // 所以这里写盘成功 ≠ 立刻安静，界面上必须把这句「重开桌面端才生效」写出来 ——
+    // 否则用户点完开关发现它还在动，只会判这个开关坏了。
+    //
+    // 值只认「端回的那份设置」：不在这里自己拼一个 silent 塞进本地快照，
+    // 万一服务端归一成了别的结果，界面就该照实显示端上的那一份。
+    let silentNotice = null
+
+    function silentNow() {
+      const settings = settingsState.data && isPlainObject(settingsState.data.settings)
+        ? settingsState.data.settings
+        : null
+      return Boolean(settings && settings.silent === true)
+    }
+
+    async function saveSilent(next) {
+      const wanted = next === true
+      try {
+        const data = await callBridge('settings', { silent: wanted })
+        if (!isPlainObject(data) || data.saved !== true) {
+          silentNotice = {
+            ok: false,
+            text: '没存下来：' + (data && textOf(data.message) ? textOf(data.message) : '端没说原因'),
+          }
+        } else {
+          if (isPlainObject(data.settings)) settingsState.data = data
+          settingsState.phase = 'ready'
+          settingsState.error = ''
+          const stored = isPlainObject(data.settings) && data.settings.silent === true
+          silentNotice = stored === wanted
+            ? { ok: true, text: (wanted ? '静默已开：' : '静默已关：') + '重开桌面端才生效' }
+            : { ok: false, text: '没存下来：写进去的值回读出来不一样' }
+        }
+      } catch (error) {
+        silentNotice = { ok: false, text: '没存下来：' + messageOf(error) }
+      }
+      announce(silentNotice.text)
+      // 这里不再调 renderSettings()：调用方（设置页那一行）拿到结果后会自己 force 一次，
+      // 而 renderSettings() 内部走的就是 settingsBump → 同一个 force。两处都调等于同一次
+      // 重画跑两遍，第二次还会把刚清空的 silentNotice 重新读一遍。
+      return silentNotice
+    }
+
+    // ── IM 渠道（只读）───────────────────────────────────────────────────
+    //
+    // 这一栏只负责「把旁边那份 channels.json 摆出来看」：加渠道、开关渠道、填密钥都在
+    // im-connect 自己的设置页里做。这里再放一套写入口就是第二套真源，两边一漂移，
+    // 用户会按这边的界面配完发现那头没生效。
+    //
+    // 取数走 callBridgeFlat('im','GET')：端点是 GET-only 且回扁平 JSON（见该函数上方注释）。
+    let imState = { phase: 'idle', error: '', data: null, at: 0 }
+
+    async function refreshIm(force) {
+      if (force !== true && isLoading(imState)) return
+      markLoading(imState)
+      renderSettings()
+      try {
+        imState.data = await callBridgeFlat('im', 'GET')
+        imState.error = ''
+        imState.phase = 'ready'
+      } catch (error) {
+        imState.data = null
+        imState.error = messageOf(error)
+        imState.phase = 'error'
+      }
+      renderSettings()
     }
 
     // ── SSE：事件只做失效通知，数据一律回 POST 拉 ─────────────────────────
@@ -4537,6 +4697,41 @@ window.__ModuleLoader__.load({
       }
     }
 
+    // 首启自检：装配后跑一次，把 Butler 工作区准备好。
+    // 只准备、不跳转 —— 用户此刻正在自己的会话里，切走等于替他做决定。
+    //
+    // 整条链只跑一次：bootRan 是这一趟的判据，失败也不清它。
+    // 首启自检失败该安静下来（只 warn），不能变成每次挂载都重试一遍的隐式轮询。
+    let bootRan = false
+    async function bootBootstrap() {
+      if (bootRan) return null
+      bootRan = true
+      try {
+        const payload = await callBridgeFlat('bootstrap', 'POST')
+        const exists = isPlainObject(payload) && payload.butlerWorkspaceExists === true
+        const saved = isPlainObject(payload) ? textOf(payload.butlerSessionId) : ''
+        // 目录在、编号也记着：什么都不用做，连设置都不用再读一次。
+        if (exists && saved !== '') return saved
+        const ui = serviceOf('uiWorkspace')
+        const workspaces = serviceOf('workspaces')
+        // 缺服务静默返回：首启是顺带做的事，缺能力时不让它把界面挂载链打断。
+        if (!ui || !workspaces) return null
+        if (!exists) {
+          // 只用已有的建档路：它内部 connectWorkspace + saveButlerSessionId，
+          // 不含 openSession —— 建出来的主会话留给用户自己按「进入」。
+          const sessionId = await buildButlerWorkspace(ui, workspaces, await readButlerSettings())
+          builtButlerSession = sessionId || ''
+          return builtButlerSession
+        }
+        // 目录在、编号空着：这里没有工作区编号可用，不猜也不重建；
+        // 用户按「进入」时 enterButler 那条路会补记。
+        return null
+      } catch (error) {
+        console.warn('[dsh-butler] 首启自检失败：' + messageOf(error))
+        return null
+      }
+    }
+
     async function enterButlerOnce(ui, workspaces) {
       const data = await readButlerSettings()
       const saved = data && isPlainObject(data.settings) ? textOf(data.settings.butlerSessionId) : ''
@@ -4570,6 +4765,13 @@ window.__ModuleLoader__.load({
     // 全局唤起键：⌘/Ctrl+Shift+B。只碰这一个组合，不抢 ⌘,（那是宿主设置页的）。
     function onGlobalKeyDown(event) {
       if (!event || event.defaultPrevented) return
+      // Esc 收面板：它盖在会话上方，键盘用户得有一条不摸鼠标的退路。
+      // 只在面板真开着时吃这个键，否则会把宿主的 Esc（关弹窗、取消输入）抢掉。
+      if (event.key === 'Escape' && state.butlerHome === true) {
+        state.butlerHome = false
+        if (typeof homeBump === 'function') homeBump()
+        return
+      }
       if (!(event.metaKey || event.ctrlKey) || !event.shiftKey || event.altKey) return
       const key = typeof event.key === 'string' ? event.key.toLowerCase() : ''
       if (key !== 'b') return
@@ -4811,6 +5013,9 @@ window.__ModuleLoader__.load({
           // 万一还没发出（比如设置页比封面层先挂）这里补一次。
           if (settingsState.phase === 'idle') refreshSettings()
           if (policyState.phase === 'idle') refreshPolicy()
+          // IM 一栏没有「订阅」这一说：channels.json 是别人家的文件，没有事件可听，
+          // 所以只在设置页第一次挂上来时读一次，之后靠行内那颗「重新读取」。
+          if (imState.phase === 'idle') refreshIm()
           // 只在挂载时判一次：之后由 settingsBump / 点击各自动作驱动重画。
           // eslint-disable-next-line react-hooks/exhaustive-deps
         }, [])
@@ -5175,12 +5380,72 @@ window.__ModuleLoader__.load({
             }, '停一下'),
           ], 'speech-try')
 
+        // ── IM 一栏要用到的六个值，放在 return 之前一次算清 ──────────────────
+        //
+        // imState 是整个客户端共享的一份（不是本组件的 useState）：设置页可能被反复挂载，
+        // 把回包存在组件里等于每次挂上来都重打一次桥。这里只读它、不写它。
+        //
+        // 失败与「还没读到」必须分开：imError 非空 = 桥或端点出了事，照实说；
+        // 空 channels 但没 error = 文件不存在或里面本来就空，那是正常状态，不是故障。
+        const imData = imState.phase === 'ready' && isPlainObject(imState.data) ? imState.data : null
+        const imLoaded = imState.phase === 'ready'
+        const imError = imState.phase === 'error' ? (imState.error || '没能读到 channels.json') : ''
+        const imPathText = imData ? textOf(imData.path) : ''
+        const imList = imData && Array.isArray(imData.channels) ? imData.channels : []
+        const imRows = imList.map((item) => {
+          const rowId = textOf(item && item.id)
+          const platform = textOf(item && item.platform) || rowId
+          return h('div', { key: 'im-' + rowId, className: 'dbw-im-row' }, [
+            h('div', { key: 'k', className: 'dbw-im-k' }, [
+              h('div', { key: 'n', className: 'dbw-set-label' }, textOf(item && item.name) || rowId),
+              h('div', { key: 'p', className: 'dbw-set-hint' }, platform),
+            ]),
+            h('div', { key: 'c', className: 'dbw-set-c' }, [
+              h('span', {
+                key: 'send',
+                className: 'dbw-chip',
+                'data-on': item && item.enabled === true ? 'true' : 'false',
+              }, '发信'),
+              h('span', {
+                key: 'recv',
+                className: 'dbw-chip',
+                'data-on': item && item.receiveEnabled === true ? 'true' : 'false',
+              }, '收信'),
+            ]),
+          ])
+        })
+        // 兜底表要写明：这份 meta 不是 im-connect 自己发的，是端上塞的最小表。
+        // 装好 im-connect 之后端会改读它那一份，这里就自动不写了。
+        const imMetaNote = imData && imData.metaSource === 'fallback'
+          ? '渠道元数据是内置兜底表，装好 im-connect 后会自动换成它那份。'
+          : ''
+        // GitHub 行只按端点给的原话显示，不做 OAuth、不放 Token 输入框 ——
+        // GitHub 走宿主自己的 github_* 工具，跟 im-connect 不是同一条通道。
+        const imGithubNote = imData && isPlainObject(imData.github) ? textOf(imData.github.note) : ''
+
         return h('div', { className: 'dbw-set' }, [
           h('div', { key: 'title', className: 'dbw-set-title' }, '管家界面'),
           h('div', { key: 'lead', className: 'dbw-set-lead' },
             '主页会话只做 Butler：派单、建团队、分任务。数据卡与小组件都在这里管。'),
           // 工作区健康一行：只在端点真给了数字时出现（见 healthLine）。
           healthText ? h('div', { key: 'health', className: 'dbw-set-health' }, healthText) : null,
+
+          // 「静默模式」只关后台动作，不关自己：入口、设置页、卡片刷新一律照旧。
+          // 值从端上读（settingsState 就是 /settings 的整份回包），写走去 saveSilent。
+          // hint 里那句「重开桌面端」不是客套 —— silent 在装配期读一次，热改不会生效，
+          // 藏掉这句，用户点完开关发现它还在动，只会判这个开关坏了。
+          row('静默模式', '不再主动巡台、不订阅终态事件、不在后台替你投递；入口、设置页与卡片刷新照旧。改完要重开桌面端才生效',
+            toggle(silentNow(), (next) => {
+              silentNotice = null
+              saveSilent(next).then(() => force((value) => value + 1))
+            }, 'silent'), 'silent'),
+          silentNotice
+            ? h('div', {
+              key: 'silent-status',
+              className: 'dbw-set-status',
+              'data-tone': silentNotice.ok ? 'ok' : 'warn',
+            }, silentNotice.text)
+            : null,
 
           // 「打开管家界面」这一行删了。那个开关长在界面里 —— 一旦关掉，设置面板本身也跟着
           // 消失，用户再也点不回来（实测存档里留着 enabled:false，重启后整层界面全无）。
@@ -5257,6 +5522,43 @@ window.__ModuleLoader__.load({
           tryRow,
           h('div', { key: 'speech-status', className: 'dbw-set-status', 'data-tone': speechTone }, speechLine),
 
+          // ── IM 渠道（只读）──────────────────────────────────────────────
+          //
+          // 这一栏是「邻居的镜子」：真正的渠道配置、开关、密钥都在 im-connect 自己的
+          // 设置页里。这里只把那份 channels.json 的现状摆出来，一格写入按钮都不放 ——
+          // 两套写入口意味着两套真源，用户按这边配完发现那头没生效只会有一次投诉。
+          //
+          // 徽章分「发信 / 收信」两枚，不合成一个「开」：im-connect 里这两件事本来是
+          // 两个字段（enabled / receiveEnabled），只开收不开发的形态是常态，混成一个词
+          // 就等于替它撒谎。
+          h('div', { key: 'im-title', className: 'dbw-set-section' }, 'IM 渠道'),
+          h('div', { key: 'im-lead', className: 'dbw-set-lead' },
+            '只读：渠道在 im-connect 自己的设置页里配，这里把已配的摆出来。'),
+          row('渠道清单', imPathText ? imPathText : '还没读到 channels.json', [
+            h('button', {
+              key: 'im-refresh',
+              type: 'button',
+              className: 'dbw-btn',
+              'aria-label': '重新读取 IM 渠道',
+              onClick: () => {
+                refreshIm(true).then(() => force((value) => value + 1))
+              },
+            }, '重新读取'),
+          ], 'im-refresh'),
+          imError
+            ? h('div', { key: 'im-status', className: 'dbw-set-status', 'data-tone': 'warn' }, imError)
+            : null,
+          imRows.length > 0
+            ? h('div', { key: 'im-rows' }, imRows)
+            : h('div', { key: 'im-empty', className: 'dbw-set-note' },
+              imLoaded ? '还没配过任何 IM 渠道。' : '正在读取 channels.json…'),
+          imMetaNote
+            ? h('div', { key: 'im-meta-note', className: 'dbw-set-note' }, imMetaNote)
+            : null,
+          imGithubNote
+            ? h('div', { key: 'im-github', className: 'dbw-set-note' }, imGithubNote)
+            : null,
+
           row('Butler 工作区', '单独一个工作区，里面只有 Butler 主会话；点按钮或按 ⌘/Ctrl+Shift+B 进去',
             h('button', {
               type: 'button',
@@ -5330,30 +5632,23 @@ window.__ModuleLoader__.load({
       // 拿不到宿主服务时按钮照样在，但按不动、title 说明原因 —— 不假装成功。
       ButlerEntry = function ButlerEntry(props) {
         const wide = !props || props.wide !== false
-        const [busy, setBusy] = React.useState(false)
         const blocked = missingServicesText(serviceOf('uiWorkspace'), serviceOf('workspaces'))
+        // 点这颗入口 = 开合主界面面板，不是直接跳会话。
+        // 跳会话是面板里「进入」那颗键的事：入口要是自己就切了会话，
+        // 用户想「先看看有什么要我做」的那一步就永远没有。
         const go = () => {
-          if (busy) return
-          if (blocked) {
-            announce(blocked)
-            return
-          }
-          setBusy(true)
-          enterButler().then((sessionId) => {
-            if (sessionId) announce('已进入 Butler 工作区')
-          }).catch((error) => {
-            announce('进不去 Butler 工作区：' + messageOf(error))
-          }).then(() => {
-            setBusy(false)
-          })
+          state.butlerHome = state.butlerHome !== true
+          if (typeof homeBump === 'function') homeBump()
+          if (state.butlerHome === true && blocked) announce(blocked)
         }
         return h('button', {
           type: 'button',
           className: 'dbw-entry',
           'data-wide': wide ? 'true' : 'false',
           'data-blocked': blocked ? 'true' : 'false',
-          'aria-label': 'Butler 工作区',
-          title: blocked || '进入 Butler 工作区（⌘/Ctrl+Shift+B）',
+          'aria-label': 'Butler 主界面',
+          'aria-expanded': state.butlerHome === true ? 'true' : 'false',
+          title: blocked || '开合 Butler 主界面（直接进入工作区用 ⌘/Ctrl+Shift+B）',
           onClick: go,
         }, [
           h('span', { key: 'icon' }, icon('board', wide ? 16 : 18)),
@@ -5362,14 +5657,280 @@ window.__ModuleLoader__.load({
       }
     }
 
+    // 面板上的动作改完 state 后要重画一次：它挂在 shell.overlay 槽里，
+    // 与设置页一样没有订阅。render() 重建的是小组件卡片，管不到 React 树，
+    // 所以这里另留一个 bump（与 settingsBump 同一套写法，靠 useState 逼一次重画）。
+    let homeBump = null
+
+    // 「打开设置」：宿主没有把「打开设置面板」暴露成服务（inject 里只有 slots，
+    // 设置页本身挂在 settings.section 槽上由宿主自己的按钮打开），所以这里只能
+    // 找到宿主那颗入口按钮并点它。找不到就说一句实话，不自己再造一页设置：
+    // 造了就是第二套界面，两边的值迟早不一致。
+    function openHostSettings() {
+      try {
+        const buttons = document.querySelectorAll('button,[role="button"]')
+        for (const button of buttons) {
+          const label = [button.getAttribute('aria-label'), button.getAttribute('title'),
+            button.textContent].filter(Boolean).join(' ')
+          if (!label) continue
+          if (!/设置|settings/i.test(label)) continue
+          // 输入区里那些带弹层的小按钮（模型选择之类）可能也带「设置」字眼；
+          // 只要它还落在编辑区里就跳过，别去点它。
+          if (button.closest && button.closest('[contenteditable="true"]')) continue
+          button.click()
+          return true
+        }
+      } catch (error) {
+        // 点不到就往下走，下面统一说一句。
+      }
+      announce('没找到宿主的设置入口；宿主版本可能换了位置')
+      return false
+    }
+
+    // ── 主界面面板（ButlerHome）───────────────────────────────────────────
+    //
+    // 主界面是「四栏一屏看全」：主会话是谁、要你动手的单有多少、
+    // 今天发生了什么、常用开关在哪。数据一律来自已经拉过的 state ——
+    // 面板是同一批数据的另一种摆法，不是第二套数据源，所以不新开端点。
+    //
+    // 几何单独拆成 homeGeometry()：它要读真实 DOM（侧栏宽、输入区高），拆出来
+    // 才能喂假 document 直接断言数值，不必把整棵树渲染出来。
+    const HOME_INSET = 12
+    const HOME_FALLBACK_LEFT = 260
+    const HOME_FALLBACK_BOTTOM = 96
+
+    function homeGeometry() {
+      let left = HOME_FALLBACK_LEFT
+      try {
+        const sidebar = document.querySelector('[class*="_sidebarCol"]')
+        const width = sidebar && typeof sidebar.getBoundingClientRect === 'function'
+          ? sidebar.getBoundingClientRect().width
+          : NaN
+        // 侧栏收起时宿主那一列的宽度会塌到 0（或者整列干脆不渲染）：拿这种宽度当
+        // 左边距，面板会压住宿主导航。低于 120 一律按回落值算。
+        if (Number.isFinite(width) && width >= 120) left = Math.round(width)
+      } catch (error) {
+        // 量不到就用回落值：位置差一点，比整块不画好。
+      }
+      // 输入区可能同时命中两个选择器（_inputRow 常嵌在 _composer 里）。累加是要求，
+      // 但同一个元素只算一次 —— 把同一个高度加两遍只会把面板顶到屏幕中间去。
+      const seen = []
+      let bottom = 0
+      for (const selector of ['[class*="_composer"]', '[class*="_inputRow"]']) {
+        try {
+          const el = document.querySelector(selector)
+          if (!el || seen.includes(el)) continue
+          seen.push(el)
+          const height = typeof el.getBoundingClientRect === 'function'
+            ? el.getBoundingClientRect().height
+            : NaN
+          if (Number.isFinite(height) && height > 0) bottom += height
+        } catch (error) {
+          // 一条量不到不算错：另一条量到就够。
+        }
+      }
+      if (bottom <= 0) bottom = HOME_FALLBACK_BOTTOM
+      return { left, bottom: Math.round(bottom) }
+    }
+
+    // 面板骨架。四栏的标题是纯文本节点：以后断言要比 textContent，
+    // 套一层 span / 图标都会让那条断言变成「比 HTML」而不是「比字」。
+    // 重画由 OverlayLayer 那一层统一负责（见 OverlayLayer 里的 homeBump）：面板本身不持有
+    // hooks —— 侧栏入口与面板分属两个 slot、两棵 React 树，只有它们上头那一层能同时管到。
+    function ButlerHome() {
+      if (!h) return null
+      // 关着就什么都不画：面板盖在会话上方，留着透明的壳会吃掉点击。
+      if (state.butlerHome !== true) return null
+      const geometry = homeGeometry()
+
+      const settings = settingsState.data && isPlainObject(settingsState.data.settings)
+        ? settingsState.data.settings
+        : null
+      const sessionId = textOf(settings && settings.butlerSessionId)
+
+      const orders = boardState.data && Array.isArray(boardState.data.workOrders)
+        ? boardState.data.workOrders
+        : []
+      // 归档单不进计数：它们是历史，四栏那块地方要留给「现在有几张要你管」。
+      const liveOrders = orders.filter((item) => item && item.archived !== true)
+      const counts = BOARD_SECTIONS.map(([tone, title]) => ({
+        title,
+        count: liveOrders.filter((item) => statusTone(textOf(item.status)) === tone).length,
+      }))
+      const unknownCount = liveOrders.filter((item) => !BOARD_SECTIONS.some(([tone]) => statusTone(textOf(item.status)) === tone)).length
+      const briefs = liveOrders.slice(0, 3)
+
+      const entries = auditState.data && Array.isArray(auditState.data.entries) ? auditState.data.entries : []
+      const metrics = dashboardState.data && Array.isArray(dashboardState.data.metrics) ? dashboardState.data.metrics : []
+
+      const column = (key, title, children) => h('div', { key, className: 'dbw-home-col' }, [
+        h('div', { key: 'h', className: 'dbw-home-h' }, title),
+        ...children,
+      ])
+      const line = (key, text, tone) => h('div', {
+        key,
+        className: 'dbw-home-line',
+        'data-tone': tone || 'plain',
+      }, text)
+      const btns = (key, items) => h('div', { key, className: 'dbw-home-btns' }, items)
+
+      const mainSession = column('main', '主会话', [
+        line('id', sessionId === '' ? '还没建' : sessionId, sessionId === '' ? 'muted' : 'plain'),
+        line('hint', '只准备、不跳转：按下「进入」才切会话。', 'muted'),
+        btns('acts', [
+          h('button', {
+            key: 'enter',
+            type: 'button',
+            className: 'dbw-btn',
+            // 裸调用会把 enterButlerOnce 的抛错变成未处理的 Promise rejection，宿主只报一句
+            // Uncaught (in promise)，用户看不出是「进工作区失败」。全局唤起键与设置页那两处
+            // 都挂了 catch，这里照同一写法与文案，不另造一句话。
+            onClick: () => {
+              enterButler().catch((error) => {
+                announce('进不去 Butler 工作区：' + messageOf(error))
+              })
+            },
+          }, '进入'),
+        ]),
+      ])
+
+      const queue = column('queue', '工单队列', [
+        ...counts.map((row) => line('c-' + row.title, row.title + ' ' + row.count + ' 张', row.count > 0 ? 'plain' : 'muted')),
+        unknownCount > 0 ? line('c-unknown', '状态未知 ' + unknownCount + ' 张', 'muted') : null,
+        briefs.length === 0
+          ? line('empty', '列上没有单', 'muted')
+          : h('div', { key: 'briefs', className: 'dbw-home-list' }, briefs.map((item, index) => {
+            const id = textOf(item.id)
+            const digest = textOf(item.digest) || textOf(item.goal) || textOf(item.humanStatus) || id
+            return h('button', {
+              key: 'b-' + (id || index),
+              type: 'button',
+              className: 'dbw-home-item',
+              title: '滚到看板卡',
+              onClick: () => {
+                // 不新开端点、也不新开卡片：看板卡已经画在 DOM 里，把视线挪过去就行。
+                const card = cards.get('board')
+                if (card && typeof card.scrollIntoView === 'function') card.scrollIntoView({ block: 'nearest' })
+              },
+            }, digest)
+          })),
+      ].filter(Boolean))
+
+      const todayRows = entries.length > 0
+        ? entries.slice(-3).reverse().map((entry, index) => {
+          const action = textOf(entry.action) || '（没有 action）'
+          const decision = textOf(entry.decision)
+          const actor = textOf(entry.actor)
+          return line('a-' + index, action + (decision ? ' · ' + decision : '') + (actor ? ' · ' + actor : ''))
+        })
+        : (metrics.length > 0
+          ? metrics.slice(0, 3).map((metric, index) => line('m-' + index,
+            (textOf(metric.label) || textOf(metric.id) || '未命名指标') + '：'
+            + (metric.available === true ? (textOf(metric.summary) || textOf(metric.text) || String(metric.value ?? '有数据')) : '不可得')))
+          : [line('none', '没有', 'muted')])
+
+      const today = column('today', '今日动态', todayRows)
+
+      const quick = column('quick', '快捷配置', [
+        btns('switches', [
+          h('button', {
+            key: 'silent',
+            type: 'button',
+            className: 'dbw-btn',
+            'data-on': silentNow() ? 'true' : 'false',
+            onClick: () => {
+              saveSilent(!silentNow()).then(() => {
+                if (typeof homeBump === 'function') homeBump()
+              })
+            },
+          }, '静默 ' + (silentNow() ? '开' : '关')),
+          h('button', {
+            key: 'lampbar',
+            type: 'button',
+            className: 'dbw-btn',
+            'data-on': state.lampbar === true ? 'true' : 'false',
+            onClick: () => {
+              // 与设置页那一行同一套动作：改 state → 存档 → 重画灯柱。
+              state.lampbar = state.lampbar !== true
+              persist()
+              render()
+              if (state.lampbar === true) refreshRate()
+              if (typeof homeBump === 'function') homeBump()
+            },
+          }, '灯柱 ' + (state.lampbar === true ? '开' : '关')),
+        ]),
+        btns('actions', [
+          h('button', {
+            key: 'refresh',
+            type: 'button',
+            className: 'dbw-btn',
+            onClick: () => {
+              // 复用已有的三个拉取函数，不新开端点：面板与卡片读的是同一批端点。
+              refreshBoard(true)
+              refreshAudit()
+              refreshDashboard()
+              refreshSettings()
+              if (typeof homeBump === 'function') homeBump()
+            },
+          }, '刷新全部'),
+          h('button', {
+            key: 'settings',
+            type: 'button',
+            className: 'dbw-btn',
+            onClick: () => { openHostSettings() },
+          }, '打开设置'),
+        ]),
+        line('notice', '静默只停后台动作，入口与设置页保留。', 'muted'),
+      ])
+
+      return h('div', {
+        className: 'dbw-home',
+        'data-butler-home': '1',
+        style: {
+          left: geometry.left + 'px',
+          right: HOME_INSET + 'px',
+          bottom: geometry.bottom + 'px',
+          top: HOME_INSET + 'px',
+        },
+      }, [
+        h('div', { key: 'bar', className: 'dbw-home-bar' }, [
+          h('span', { key: 'title', className: 'dbw-home-title' }, 'Butler'),
+          h('button', {
+            key: 'close',
+            type: 'button',
+            className: 'dbw-home-x',
+            'aria-label': '收起主界面面板',
+            onClick: () => {
+              state.butlerHome = false
+              if (typeof homeBump === 'function') homeBump()
+            },
+          }, '×'),
+        ]),
+        h('div', { key: 'grid', className: 'dbw-home-grid' }, [mainSession, queue, today, quick]),
+      ])
+    }
+
     // 小组件层：只铺一个定位容器（pointer-events 交给宿主 overlay 层与 CSS 处理），
-    // 八种小组件本身留给第二阶段往这里填。
+    // 八种小组件本身留给第二阶段往这里填；主界面面板挂在同一个容器里。
     function OverlayLayer() {
       if (!h) return null
+      const [, setTick] = React.useState(0)
+      React.useEffect(() => {
+        // 面板的开合是模块级 state 上的一个布尔，不是 React state：入口挂在
+        // sidebar.footer.action 槽里、面板挂在 shell.overlay 槽里，两个 slot 各是
+        // 一棵树。这里留一个 bump，谁来改这个布尔都从这一个口子逼重画。
+        homeBump = () => setTick((value) => value + 1)
+        return () => { homeBump = null }
+      }, [])
       // 内联 pointer-events 而不是靠类选择器：宿主 .overlayLayer>* 也写 auto，
       // 两者特异性相同、先后顺序不确定，一旦宿主那条赢，这个铺满的层就会挡住整页点击。
       // 写进 style 内联样式就一定赢，且 pointer-events 可继承，子元素由 .dbw-layer>* 放开。
-      return h('div', { className: 'dbw-layer', 'data-butler-layer': '1', style: { pointerEvents: 'none' } })
+      //
+      // 主界面面板挂在这一层里：它跟着小组件卡一起出现、一起消失，
+      // 不需要宿主另开一个槽，也就不会在插件卸载后留一块孤立的 DOM。
+      return h('div', { className: 'dbw-layer', 'data-butler-layer': '1', style: { pointerEvents: 'none' } }, [
+        h(ButlerHome, { key: 'home' }),
+      ])
     }
 
     // 挂槽：ctx.effect 保证插件卸载时 register 一并撤掉；slot 服务缺失时静默跳过。
@@ -5720,6 +6281,10 @@ window.__ModuleLoader__.load({
         // 侧栏收起必须在 mountSlots 之后：layout 服务要靠 hostCtx 才取得到。
         step('收起侧栏（一次性）', ensureSidebarCollapsedOnce)
         step('挂小组件 API', installWidgetApi)
+        // 首启自检：插件启用就跑一次，不等用户点进设置页。
+        // 放这一步而不是骨架段前面：它要打一次 HTTP，界面先画出来更稳；
+        // 且 bootBootstrap 自己吞异常、不重试，挂在这里不影响任何别的段。
+        step('首启自检', bootBootstrap)
         // 骨架段跑完之后补一条实测信标（见 skeletonSnapshot 上方注释：这条才是
         // 「界面建出来了没有」的凭据，上面那条 applied 不是）。
         beacon({ phase: 'applied', pluginVersion: PLUGIN_VERSION, extra: skeletonSnapshot() })

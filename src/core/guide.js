@@ -87,7 +87,7 @@ export function writeGuideState(statePath, patch) {
 /**
  * 说明正文。
  *
- * 只写**真的能用的**与**已知不能用的**，不写「已与 Japlos 打通」这类没发生的事。
+ * 只写**真的能用的**与**已知不能用的**，不写没发生过的事。
  *
  * @param {{ version?: string }} [meta]
  * @returns {string}

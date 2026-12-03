@@ -224,7 +224,7 @@ function main() {
   // ⑥ 正文口径：五条语义齐、不写没发生的事
   {
     const text = buildAgentsText()
-    const banned = ['已与 Japlos 打通', '完全复刻 Japlos', '已与Japlos打通']
+    const banned = ['已与某产品打通', '完全复刻', '完全复刻某产品', '打通了']
     ok('正文不写没发生的事', banned.every((phrase) => !text.includes(phrase)))
     ok('语义①身份与边界：说明自己是唯一直接对话的会话', text.includes('主会话') && text.includes('子会话'))
     ok('语义②按工作量决定，并列了轻活', text.includes('按**工作量**决定') && text.includes('放首歌'))
@@ -236,7 +236,7 @@ function main() {
     ok('语义⑤不许掐着时间轮询进度', text.includes('轮询'))
     ok('语义⑤嵌套最多三层', text.includes('嵌套最多三层'))
     ok('语义⑤不许自作主张加自检', text.includes('自检'))
-    // 语义⑤的推广（Japlos 借鉴③）：读数不是动作。只看关键词，不钉整句。
+    // 语义⑤的推广：读数不是动作。只看关键词，不钉整句。
     ok(
       '语义⑤推广到读数：看板状态也是读数、不是动作结果',
       text.includes('读数') && text.includes('不是动作结果') && text.includes('回执'),
@@ -249,7 +249,7 @@ function main() {
     ok('版本号非数时退回常量（不写 NaN 进文件）', bad.includes(`v${AGENTS_GUIDE_VERSION}`) && !bad.includes('NaN'))
   }
 
-  // ⑧ 提示词侧也写了「看到的 ≠ 做过的」（Japlos 借鉴③：不只在服务层拦）
+  // ⑧ 提示词侧也写了「看到的 ≠ 做过的」（不只在服务层拦）
   //
   // 只断言关键词：这两份是给人读的话术，句子随时会被润色，钉整句等于钉死措辞。
   // 三条语义各要一条 —— ①读数是读数不是动作；②要成功回执；③既有状态不能冒充本次成功。

@@ -1,14 +1,13 @@
 /**
  * 仪表盘聚合 —— 纯函数 + 一次只读采集：打开即快照、手动刷新、无定时器。
  *
- * 口径来源（两份证据文件，不替它们下新结论）：
- *   - docs/交接.md §24（宿主能力取证）：cost-meter 账本的字段与单位、work_orders 目录计数、
- *     备份快照接口，以及「首字延迟」「失败率」在宿主落盘里取不到这一事实。
- *   - docs/交接.md §25（成熟实现的借鉴）：累计花费按天序列、平均单价（总价 ÷ 调用次数）、
- *     按 provider:model 分桶三个指标口径。来源为 Broadcom DX OOM「LLM Cost and Token Usage Dashboard」
- *     文档摘要与 vahid8/llm-gateway 摘要（摘要里没有版本号，故只借口径，代码全部自研）。
+ * 口径来源（照 docs/交接.md §22 宿主能力取证，不替它下新结论）：
+ *   - cost-meter 账本的字段与单位、work_orders 目录计数、备份快照接口；
+ *   - 「首字延迟」「失败率」在宿主落盘里取不到这一事实。
  *
- * 借用纪律：不引入第三方运行时依赖；所有 IO 走注入的 io 对象；纯聚合函数不碰文件系统。
+ * 三个指标口径：累计花费按天序列、平均单价（总价 ÷ 调用次数）、按 provider:model 分桶。
+ *
+ * 依赖纪律：不引入第三方运行时依赖；所有 IO 走注入的 io 对象；纯聚合函数不碰文件系统。
  * 只读纪律：本模块只有 readdir / readFile / stat 三个读操作，没有任何写路径。
  * 不可得纪律：宿主没落盘的指标返回 { available: false, reason }，不填 0、不估算、不冒充。
  */
@@ -320,7 +319,7 @@ export function aggregateDisk(files) {
 
 /**
  * 备份状态：快照清单条数 + 最近一条 + 备份目录条数与最近目录。
- * t12 没找到可借鉴实现，这三项是本地可算的事实（自研）。
+ * 这三项都是本地可算的事实，不装定时器。
  *
  * @param {{ snapshots?: Array<Record<string, unknown>>, directories?: Array<{ name?: string, createdAt?: string | null }> }} input
  * @returns {{ available: boolean, value?: object, reason?: string }}

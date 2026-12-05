@@ -32,12 +32,12 @@ $ ps -o command= -p 4046
 /Applications/DeepSeek.app/Contents/MacOS/DeepSeek Harness --expose-internals
   /Applications/DeepSeek.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/index.js
   /Applications/DeepSeek.app/Contents/Resources/app.asar/dsh
-  /Users/joyfon620/.dsh/profiles/desktop ...
+  <DSH_HOME>/profiles/desktop ...
 
 $ lsof -nP -iTCP:50775 -sTCP:LISTEN
 COMMAND    PID      USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME
-DeepSeek  4046 joyfon620   37u  IPv4 0x9c3cb57a7bb4360d      0t0  TCP 127.0.0.1:50775 (LISTEN)
-DeepSeek  4046 joyfon620   34u  IPv4 0xa168c50f6927c6f9      0t0  TCP 10.201.93.232:50775 (LISTEN)
+DeepSeek  <PID>  <用户名>  37u  IPv4 <句柄>  0t0  TCP 127.0.0.1:50775 (LISTEN)
+DeepSeek  <PID>  <用户名>  34u  IPv4 <句柄>  0t0  TCP <内网IP>:50775 (LISTEN)
 ```
 
 curl（`B=http://127.0.0.1:50775`，全部 GET，未带 token）：
@@ -293,8 +293,8 @@ clientDiagnostic({ phase: "apply", ids: slots.entries("settings.section").map((e
 $ node scripts/verify/verify-client-delivery.mjs; echo "exit=$?"
 === 第一层：跑没跑（委托 verify-client-boot.mjs） ===
   | === 信标文件 ===
-  |   DSH_HOME = /Users/joyfon620/.dsh
-  |   路径     = /Users/joyfon620/.dsh/butler/diag/beacon.jsonl
+  |   DSH_HOME = <DSH_HOME>
+  |   路径     = <DSH_HOME>/butler/diag/beacon.jsonl
   | === 末 5 条 ===
   |   phase=applied  pluginVersion=0.1.0  serverTime=2026-11-15T16:58:31.036Z
   |   phase=applied  pluginVersion=0.1.0  serverTime=2026-11-15T16:59:23.283Z

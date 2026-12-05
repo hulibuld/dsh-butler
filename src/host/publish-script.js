@@ -1,16 +1,4 @@
-/**
- * 发布固定脚本 —— 只认四个动作，第五个拒、跳步也拒。
- *
- * 依据：任务书 §二.1「例外只有发布：走一个固定脚本（建仓 → 提交 → 推送 → 打 tag），
- * 只认这四个动作，不接受任意命令，失败原样报错、最多重试一次」。
- *
- * 规范名以旧骨架 docs/legacy/src-butler/host-bridge.js 的 PUBLISH_ACTIONS 为准：
- *   ['init', 'commit', 'push', 'tag']
- * 不另造 create-repo —— 两套名字并存就等于有了第二份动作表。
- *
- * 不拼 shell、不引子进程：执行器由调用方注入（execute），于是
- * 「拒绝第五个动作」「拒绝跳步」「失败只重试一次」都能在没有网、没有 git 的情况下验证。
- */
+/** 发布固定脚本 —— 只认四个动作，第五个拒、跳步也拒。 依据：任务书 §二.1「例外只有发布：走一个固定脚本（建仓 → 提交 → 推送 → 打 tag）， */
 
 import { CODES, fail } from '../lib/errors.js'
 
@@ -30,7 +18,6 @@ export const PUBLISH_MAX_RETRY = 1
 
 /**
  * 只校验「是不是四个动作之一」。给不需要顺序判定的场合用。
- *
  * @param {string} action
  * @returns {{ ok: true, action: string, label: string } | { ok: false, code: string, message: string, allowed: string[], fields?: object[] }}
  */
@@ -62,10 +49,6 @@ export function validatePublishActionName(action) {
 
 /**
  * 校验单个动作：必须在白名单里，且不能跳步、不能重复。
- *
- * 旧骨架的判定口径（host-bridge.js 第 58 行）：
- *   「不在 PUBLISH_ACTIONS 里、或跳步（如未 commit 就 push）都拒」
- *
  * @param {string} action
  * @param {string[]} [done] 已经完成的动作序列，默认空
  * @returns {{ ok: true, action: string, label: string, index: number } | { ok: false, code: string, message: string, allowed: string[], problem?: string, expected?: string }}
@@ -111,7 +94,6 @@ export function validatePublishAction(action, done = []) {
 
 /**
  * 校验整份计划：每一步都得在四个动作里，且按 建仓 → 提交 → 推送 → 打 tag 的顺序走。
- *
  * @param {Array<string | { action: string }>} plan
  * @param {string[]} [done] 进来之前已经完成的动作
  * @returns {{ ok: true, actions: string[] } | { ok: false, code: string, message: string }}
@@ -147,7 +129,6 @@ export function validatePublishPlan(plan, done = []) {
 
 /**
  * 跑一份发布计划。失败原样报错（保留原始 message），每个动作最多重试一次。
- *
  * @param {Array<string | { action: string, args?: object }>} plan
  * @param {{ execute?: (action: string, args: object) => Promise<any> | any, done?: string[], maxRetry?: number, logger?: object }} [options]
  * @returns {Promise<object>}

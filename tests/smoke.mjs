@@ -72,8 +72,72 @@ const SUITES = [
   'suite-deliver.mjs',
   'suite-silent.mjs',
   'suite-im.mjs',
+  // 接线与运行时行为：专门守「看起来做了、实际没接上」那一族问题。
+  // 本仓库反复踩它（gateFor 零调用点、policy 空转、灯柱订错事件、拖拽每帧量布局），
+  // 单列一个套件，别让这些事再只靠人记。
+  'suite-wiring.mjs',
+  // t40（原 t39）：批量派活与跨工作区扫描。
+  //
+  // 单列一个套件而不是并进 suite-team：suite-team 守的是**单张**单的派活
+  // （契约齐不齐、状态推进、终态回收），而这一套守的是**一批**的三件事——
+  // 多维筛选的 AND 语义、软链逃逸、逐单报错与并发上限。
+  // 三条的失效后果都不是「一张单有问题」，而是「一批单的账对不上」。
+  'suite-fanout.mjs',
+  // t8：界面三态 / IM 入站 / 知识库分域 / 办公链三处文案一致 / 状态码四档。
+  //
+  // 单独一个套件而不是并进 suite-im：suite-im 守的是 `/im` 那条**只读**端点
+  // （渠道清单），而这一套守的是**入站**那条路（验签 / 去重 / 触发 / 审计）。
+  // 两条路的失效方式完全不同：前者坏了设置页少一栏，后者坏了是一条越权通道。
+  //
+  // 它与 smoke 的关系有个坑，值得写在这：本套件直接调 /whoami、/kb/search 的
+  // **真 handler**，缺 import 会当场 ReferenceError。实测发生过一次 ——
+  // 四个 import 被整文件回滚抹掉，而当时 smoke 全绿（冒烟不经过那两条路）。
+  'suite-im-v2.mjs',
+  // 验收体系自身：parseSummary 取数、失败原因分类、跳过不当通过、基线单源。
+  // 这一层要是不可信，上面所有套件的绿都不可信。
+  'suite-harness.mjs',
+  // 会话索引与长期记忆：扫 ~/.dsh/sessions（**只读**）落 sqlite FTS5 + 按工作区隔离记忆。
+  //
+  // 这一套守的是一族「索引能建、能查、套件全绿，但一大半数据不在里面」的错。
+  // 三条最要命的，都是实测数出来的（539 会话 / 337581 记录 / 坏行 0）：
+  //   1. 目录名前缀有六种，按 'session-' 筛只中 115，漏 424；
+  //   2. 档案是 zstd 压缩的，按明文读出来是乱码；
+  //   3. user/message 8295 条里真人只有 1438 条，而 data.role **恒为 'user'**，
+  //      拿 role 筛会把 6857 条系统注入当成用户说过的话。
+  // 外加 origin='subagent' 有 368/539，它们的任务书也以 kind='user' 写入 ——
+  // 不排除就会让人在自己的历史里读到一堆没说过的话。
+  //
+  // 套件内含反向插桩过的静态断言（扫 src/sessions/index.js 源码查写调用位置），
+  // 所以它同时是「只读纪律」的守门人，不只是功能测试。
+  'suite-memory.mjs',
+
+  // ── 第六轮（W1–W6）新增六套。这六套一开始各自绿，但都没进这个清单 ──
+  //
+  // 收录得太晚，是本轮最大的流程缺口：866 条断言在盘上跑得通，
+  // 而 `smoke 全绿` 完全看不见它们。这跟「模块写完了没装配」是同一件事 ——
+  // 一个检查不在主检查里，等于没接上。
+  'suite-im-outbound.mjs',
+  'suite-kb.mjs',
+  'suite-gate.mjs',
+  'suite-auth.mjs',
+  'suite-dag.mjs',
+  // suite-fanout 早先已收（在 t40 那轮），这里不重复登记
 ]
-const BASELINE = 1261
+// 真源在这里。run-acceptance.mjs 不再自己写一个数字，改为解析下面打印的
+// 「本次条数 A / 基线 B / 差额 C」这一行。两处各写一份是 2026-12-03 那次
+// 「红了一直没人修」的根因：改一处忘另一处，门槛就悄悄放水或被卡死。
+//
+// t29：新增 suite-memory.mjs，本套件当前 145 条（登记时 140，后续补了
+// 「撞名工作区」「querySessions 直接调用」等断言）。抬基线的理由与任何一次一样 ——
+// 加了套件就必须抬，否则「删掉一整个套件」与「全绿」同形。
+// 1691 → 2356：并入第六轮五套（suite-im-outbound 116 / suite-kb 201 /
+// suite-gate 115 / suite-auth 176 / suite-dag 54，另加 fanout、memory 的增量）。
+//
+// 这次抬基线比以往任何一次都重要：那 665 条在盘上早就跑得通，
+// 但因为不在 SUITES 里，`smoke 全绿` 完全看不见它们 ——
+// 意味着过去几轮所有「smoke 1694:1694 全绿」的报告都没有覆盖这六格功能。
+// 抬上去之后，「删掉一整个套件」与「全绿」才重新不同形。
+const BASELINE = 2578
 
 /**
  * @param {string} file
@@ -95,16 +159,61 @@ function runSuite(file) {
 }
 
 /**
- * 从套件输出的最后一行解析 `N/N 通过`。
+ * 从套件输出里解析总结行 `N/N 通过`。
+ *
+ * **必须取最后一个匹配，不是第一个。**
+ *
+ * 事故（批判者审计抓到，主控复现）：原来用 `.exec(out)` 取第一个匹配。
+ * 一个套件的输出里可能先出现别的 `N/N 通过`（它调了别的检查、或打印了子步骤的计数），
+ * 于是会取到那个数而不是总结行。复现结果：
+ *
+ *   输出 "27/27 通过 ... 19/20 通过"  →  解析成 27/27  →  判绿（实际失败）
+ *   输出 "16/16 通过 ... 1282/1282 通过" → 解析成 16/16 → 判绿（数字也不对）
+ *
+ * 这两条都会让一个真失败的套件显示成通过。总结行永远在最后，所以取最后一个。
  *
  * @param {string} out
  * @returns {{ passed: number, total: number }}
  */
 function parseSummary(out) {
-  const matched = /(\d+)\/(\d+) 通过/.exec(out)
-  if (!matched) return { passed: 0, total: 0 }
-  return { passed: Number(matched[1]), total: Number(matched[2]) }
+  const all = [...String(out ?? '').matchAll(/(\d+)\/(\d+) 通过/g)]
+  if (all.length === 0) return { passed: 0, total: 0 }
+  const last = all[all.length - 1]
+  return { passed: Number(last[1]), total: Number(last[2]) }
 }
+
+/**
+ * scripts/verify/ 下的验证脚本用的是另一种总结行：`合计 N 项，通过 M 项，失败 K 项`。
+ * 单独一个解析器，不并进 parseSummary —— 两种格式混着认，将来某一边改了格式，
+ * 另一边会静默解析出 0 项而不是报错。
+ *
+ * 接它们进 smoke 的理由（R0-F3）：`verify-real-context` 是唯一能抓到
+ * 「路由注册被删掉」的检查，而它不在 smoke 里，所以删掉一条 `routes.push(...)`
+ * 之后 smoke 依然 1530/1530 全绿。一个能抓到问题的检查不在主检查里，等于没接上。
+ * @param {string} out
+ * @returns {{ passed: number, total: number }}
+ */
+function parseVerifySummary(out) {
+  const all = [...String(out ?? '').matchAll(/合计\s+(\d+)\s*项，通过\s+(\d+)\s*项/g)]
+  if (all.length === 0) return { passed: 0, total: 0 }
+  const last = all[all.length - 1]
+  return { passed: Number(last[2]), total: Number(last[1]) }
+}
+
+/**
+ * 需要并进 smoke 的 scripts/verify 脚本。
+ * 只收「能在无浏览器、无网络、临时 $DSH_HOME 下跑完」的。
+ * verify-client-boot / verify-sse-live / verify-layout-avoid 依赖浏览器或无关主检查，不收。
+ */
+const VERIFY_SCRIPTS = [
+  // 真 cordis Context 装配：apply 被调用、路由数与 BRIDGE_PATHS 一致、卸载干净。
+  // 这是**唯一**能抓到「路由注册被删」的检查（t31 的 R0-F3）。
+  'scripts/verify/verify-real-context.mjs',
+  // 用户报的真 bug：「禁用插件后小组件还显示」。
+  // dispose() 只删了自己的 root，没碰 slot 里的节点（宿主没有移除 slot entry 的 API）。
+  // 这个脚本守「卸载真的清了 DOM」，含一条反向插桩：注释掉清理调用它必须红。
+  'scripts/verify/verify-slot-cleanup.mjs',
+]
 
 let passed = 0
 let total = 0
@@ -115,12 +224,48 @@ for (const suite of SUITES) {
   const summary = parseSummary(out)
   passed += summary.passed
   total += summary.total
-  if (!ok || summary.passed !== summary.total || summary.total === 0) failedSuites.push(suite)
+  // 三种失败原因分开记：退出码非 0 / 数字对不上 / 压根没有总结行。
+  // 合成一个 boolean 的话，出问题只知道「红了」，不知道红在哪 —— 而这三种的
+  // 排查方向完全不同：退出码非 0 是套件自己崩了，数字对不上是有断言失败，
+  // 没有总结行是套件在打印总结之前就退出了（最常见的静默失败）。
+  if (!ok) failedSuites.push(suite + '（退出码非 0）')
+  else if (summary.total === 0) failedSuites.push(suite + '（没有总结行，套件可能在打印前就退出了）')
+  else if (summary.passed !== summary.total) failedSuites.push(suite + '（' + summary.passed + '/' + summary.total + ' 条未全过）')
 
   console.log(`--- ${suite} ---`)
   const lines = out.trim().split('\n')
   for (const line of lines.slice(-3)) console.log(line)
   if (lines.length === 0) console.log('（没有输出）')
+  console.log('')
+}
+
+for (const script of VERIFY_SCRIPTS) {
+  let ok = true
+  let out = ''
+  try {
+    out = execFileSync(process.execPath, [join(here, '..', script)], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 180000,
+      env: { ...process.env, DSH_HOME: SMOKE_DSH_HOME },
+    })
+  } catch (error) {
+    ok = false
+    out = `${error && error.stdout ? error.stdout : ''}${error && error.stderr ? error.stderr : ''}`
+  }
+  const summary = parseVerifySummary(out)
+  // 跳过（exit 77，本机找不到 cordis）不算失败，但也不算通过 —— 与 preflight 的三态同一条规矩。
+  const skipped = /^SKIP\b/m.test(out) || (summary.total === 0 && /SKIP/.test(out))
+  passed += summary.passed
+  total += summary.total
+  if (!skipped) {
+    if (!ok) failedSuites.push(script + '（退出码非 0）')
+    else if (summary.total === 0) failedSuites.push(script + '（没有总结行）')
+    else if (summary.passed !== summary.total) failedSuites.push(script + '（' + summary.passed + '/' + summary.total + ' 条未全过）')
+  }
+  console.log(`--- ${script} ---`)
+  const lines = out.trim().split('\n')
+  for (const line of lines.slice(-3)) console.log(line)
   console.log('')
 }
 
@@ -149,7 +294,6 @@ try {
 }
 if (homeBackup === undefined) delete process.env.DSH_HOME
 else process.env.DSH_HOME = homeBackup
-
 
 // —— t13 接缝自检：宿主真实契约 ——
 //
@@ -418,7 +562,14 @@ const seam = [
   { name: 'TerminalReport 缺 workOrderId 被拒', ok: emptyReport.ok === false && Array.isArray(emptyReport.fields) },
   { name: '派活请求恰好四键（宿主 CreateTeamTaskRequest）', ok: sampleKeys === 'blockedBy,description,subject,writeScopes' },
   { name: '派活请求的 description 带任务书锚点', ok: sampleRequest.ok === true && sampleRequest.request.description.includes('wo-t13') },
-  { name: 'config schema 覆盖 defaults（21 条叶子）', ok: coversDefaults.ok === true && coversDefaults.paths.length === 21 },
+  // 原先这里钉死「恰 21 条叶子」。加一个配置键就要改一次数字，
+  // 而改数字这件事本身没有判据意义 —— 真正的判据是「每个 defaults 叶子都能在
+  // schema 里查到」，那一条 coversDefaults.ok 已经保证了。
+  // 所以改成「覆盖完整 + 条数不低于基线」，加键不再需要动这里，
+  // 而少键（漏登记 schema）仍会被 coversDefaults.ok 抓住。
+  { name: 'config schema 覆盖 defaults（不低于 21 条叶子且全覆盖）',
+    ok: coversDefaults.ok === true && coversDefaults.paths.length >= 21,
+    note: (coversDefaults.paths ? coversDefaults.paths.length : 0) + ' 条叶子' },
   { name: 'config schema 里的键都能按路径查到', ok: patchHasAll === true },
   { name: 'butler.* 已进 config（不再是 index.js 的私有解析）', ok: schema.ok === true && schema.config.butler !== undefined && schema.config.butler.publishMaxRetry === 1 },
   { name: 'index.js 不再有私有 normalizeButler', ok: !indexSource.includes('function normalizeButler') },

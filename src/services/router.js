@@ -1,9 +1,7 @@
 /**
  * 路由表 —— dev-hub 的唯一真源（docs/交接.md §11）。
- *
  * 铁律：整个插件只有这一处判定「用户说什么 → 走哪条链 → 加载哪个 skill」。
  * 命令文件、工具文件、README、帮助文本里的那张表都必须与本文件逐字一致。
- *
  * 本模块是纯函数（无状态、无 IO），所以不注册成 service，只导出函数；
  * 需要 dispose 的只有 commands / tools / effects 三处注册。
  */
@@ -32,7 +30,6 @@ export const CHAIN_IDS = Object.freeze([
 
 /**
  * 六条链。顺序即优先级：越靠前越具体，先匹配到就赢。
- *
  * @type {ReadonlyArray<RouteEntry>}
  */
 export const ROUTES = Object.freeze([
@@ -87,9 +84,79 @@ export const ROUTES = Object.freeze([
 ])
 
 /**
+ * 办公场景四条链 —— 与上面六条开发链**同一个条目形状**，但单列一张表。
+ * 为什么不直接往 ROUTES 里追加，三条理由：
+ *   1. `CHAIN_IDS` 是 `chainsEnabled` 配置项的取值域（src/config.js 的 `of: CHAIN_IDS`）。
+ *      把它扩成十条，等于给办公链也开一个「可以关掉」的开关 —— 而本版没有
+ *      「关掉会议纪要」这个需求。更要紧的是：配置里少写一项就会被当成非法值拒掉，
+ *      所有老配置一律变红。
+ *   2. 两组的**判定语义不一样**。开发链问「这件事该走哪条开发流程」；
+ *      办公链问「这件事该由管家替谁办」。混在一张表里，优先级只能靠数组顺序表达，
+ *      两边抢词时没人说得清为什么是这条赢。
+ *   3. 但它们必须是**同一个真源**：所以判定函数、帮助文本、README 都从这张表取，
+ *      不另抄一份清单。
+ * 判定顺序：开发链先、办公链后。理由是开发词更专（npm / cordis / 建团队），
+ * 办公词更泛（周报 / 纪要）。反过来之后，「把这个插件发到 npm 上，顺便写个周报」
+ * 会被判成办公链。宁可让泛词落空，也不要让专词被抢。
+ * `skill` 是空串的只有 approval 一条：那件事不需要加载 skill，
+ * 它要的是**当场判一次写入口**（走 src/core/permission.js 的 gateFor）。
+ * 给一个 skill 名会让它看起来像"还要读一份说明书"，而实际它只回三个字。
+ * @type {ReadonlyArray<RouteEntry>}
+ */
+export const OFFICE_ROUTES = Object.freeze([
+  {
+    chain: 'minutes',
+    keywords: ['会议纪要', '会议记录', '会议总结', '整理成纪要', '议题结论待办'],
+    skill: 'office-docx',
+    examples: ['把昨天那场会的记录整理成会议纪要', '这段讨论帮我写成纪要，议题 / 结论 / 待办三栏'],
+    produce: '会议纪要草稿（议题 / 结论 / 待办三栏，每条待办带负责人与期限占位）',
+    sideEffect: 'draft',
+  },
+  {
+    chain: 'report',
+    keywords: ['周报', '日报', '月报', '工作汇报', '本周做了什么'],
+    skill: 'office-hub',
+    examples: ['把这周的工单整理成周报', '写个日报，说明今天做了什么、卡在哪'],
+    produce: '周期汇报草稿（做了什么 / 卡在哪 / 下一步），数字只取工单与审计里的实数',
+    sideEffect: 'draft',
+  },
+  {
+    chain: 'kbsearch',
+    keywords: ['查资料', '知识库', '资料检索', '找一下文档', '公司文档在哪'],
+    skill: 'kb-retriever',
+    examples: ['查一下公司知识库里关于报销的规定', '资料检索：上季度的成本口径是怎么定的'],
+    produce: '按岗位知识域检索后的引用清单（只查本岗位可见的域；未接入就说未接入，不拿空结果冒充"没命中"）',
+    sideEffect: 'none',
+  },
+  {
+    chain: 'approval',
+    keywords: ['审批', '批一下', '给不给过', '报销单', '走个流程'],
+    skill: '',
+    examples: ['这张报销单给不给过', '把这个单子批了'],
+    produce: '按岗位权限矩阵判一次：放行 / 要你确认一次 / 这个岗位不许（三条互斥，只给结论不给建议）',
+    sideEffect: 'draft',
+  },
+])
+
+/** 办公链的 id，顺序即优先级。 */
+export const OFFICE_CHAIN_IDS = Object.freeze(OFFICE_ROUTES.map((route) => route.chain))
+
+/**
+ * 判定函数认得的全部链：开发六条 + 办公四条，顺序即优先级。
+ * **不要拿它替换 `CHAIN_IDS`**：那个是配置取值域（见 OFFICE_ROUTES 注释），
+ * 这个是「判定时按什么顺序看表」。
+ */
+export const ALL_CHAIN_IDS = Object.freeze([...CHAIN_IDS, ...OFFICE_CHAIN_IDS])
+
+/** 全部链条目（开发在前、办公在后）。判定与三处文案的唯一来源。 */
+export const ALL_ROUTES = Object.freeze([...ROUTES, ...OFFICE_ROUTES])
+
+
+/**
  * 任务书 §十一「本版不做」的条目。命中即拒绝并给替代路径，
  * 不许模型自行发明第七条链。
- *
+ * 注意「第七条」这句话保留原样：它说的是**开发链**那张表不许被随手加一条。
+ * 办公场景不往 ROUTES 里加，而是单列 OFFICE_ROUTES 一张（理由见那张表的注释）。
  * @type {ReadonlyArray<{ item: string, keywords: string[], alternative: string }>}
  */
 export const OUT_OF_SCOPE = Object.freeze([
@@ -105,7 +172,6 @@ export const OUT_OF_SCOPE = Object.freeze([
 
 /**
  * 判定一句请求走哪条链。
- *
  * @param {string} request 用户原话
  * @param {readonly string[]} [enabledChains] 配置里启用的链
  * @returns {{ ok: true, chain: string, skill: string, produce: string, sideEffect: string, alsoMatched: string[] }
@@ -115,12 +181,15 @@ export function resolve(request, enabledChains = CHAIN_IDS) {
   const text = typeof request === 'string' ? request.trim() : ''
   if (text === '') {
     return fail(CODES.CHAIN_UNKNOWN, '没读到要做什么：把你要做的事用一句话说出来。', {
-      supported: [...CHAIN_IDS],
+      supported: [...ALL_CHAIN_IDS],
     })
   }
 
   const haystack = text.toLowerCase()
-  const enabled = new Set(enabledChains)
+  // 办公链不参与 `chainsEnabled` 这个开关：配置项的取值域仍是开发六条
+// （细节见 docs/决定/）
+  // 关掉它并不比关掉一个按钮更安全，只会让人以为"批单不用管权限"。
+  const enabled = new Set([...(Array.isArray(enabledChains) ? enabledChains : CHAIN_IDS), ...OFFICE_CHAIN_IDS])
 
   for (const entry of OUT_OF_SCOPE) {
     const hit = entry.keywords.some((keyword) => haystack.includes(keyword.toLowerCase()))
@@ -132,7 +201,7 @@ export function resolve(request, enabledChains = CHAIN_IDS) {
     }
   }
 
-  const matched = ROUTES.filter((route) =>
+  const matched = ALL_ROUTES.filter((route) =>
     route.keywords.some((keyword) => haystack.includes(keyword.toLowerCase())),
   )
   const usable = matched.filter((route) => enabled.has(route.chain))
@@ -143,7 +212,7 @@ export function resolve(request, enabledChains = CHAIN_IDS) {
       ? `命中的链在配置里被关了：${disabledHits.join('、')}`
       : '没匹配到任何一条链。'
     return fail(CODES.CHAIN_UNKNOWN, message, {
-      supported: CHAIN_IDS.filter((chain) => enabled.has(chain)),
+      supported: ALL_CHAIN_IDS.filter((chain) => enabled.has(chain)),
       matchedButDisabled: disabledHits,
     })
   }
@@ -161,28 +230,13 @@ export function resolve(request, enabledChains = CHAIN_IDS) {
 
 /**
  * 按 id 取一条链的元数据（用户显式指定 --chain 时用）。
- *
  * @param {string} chain
  * @returns {RouteEntry | undefined}
  */
 export function routeOf(chain) {
-  return ROUTES.find((route) => route.chain === chain)
+  return ALL_ROUTES.find((route) => route.chain === chain)
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// 分层选路（L0–L4）—— 同一份路由真源的第二层
-//
-// resolve() 回答「一句话 → 六条链里的哪一条」，一次给结论。
-// 这里回答「一次给一层的选择」：调用方按层推进，每层只拿这一层需要的 skill 正文。
-// 两层是包含关系不是替代关系：L2 定到具体 skill 之后，如果它本来属于六条链之一，
-// pickLeaf 会把那条链一并带出来（chain 字段，从 ROUTES 派生，不另抄一张表）。
-//
-// 纪律：
-//   - 全部纯函数，不读盘；skillsIndex 由 src/services/skills-index.js 注入。
-//   - 传入任何形状不对的东西都返回结构化结果，不抛异常。
-//   - OUT_OF_SCOPE 八条在 L1 之前先过，命中即拒。
-//   - catalog 只出 name / title / when 一行摘要，绝不含 SKILL.md 正文。
-// ─────────────────────────────────────────────────────────────────────────────
 
 /** 两个领域 id。目录名就是 id，不另起别名。 */
 export const DOMAIN_IDS = Object.freeze(['A-文学', 'B-非文学'])
@@ -193,14 +247,12 @@ export const ROUTE_LEVELS = Object.freeze(['catalog', 'domain', 'branch', 'leaf'
 /**
  * 每个 skill 的副作用档位。默认 none；只写需要人确认的那几个，
  * 其余一律 none——没有证据就不许把一件事说成不可逆。
- *
  * @type {Readonly<Record<string, 'none'|'draft'|'irreversible'>>}
  */
 /** 副作用档位的高低：同一个 skill 有多处声明时取最高的那档。 */
 const SEVERITY = Object.freeze({ none: 0, draft: 1, irreversible: 2 })
 
 export const SKILL_SIDE_EFFECTS = Object.freeze({
-  // 只列 ROUTES 六条链覆盖不到的 skill；六条链自己的 sideEffect 一律从 ROUTES 取。
   'dev-hub': 'draft',
   'dsh-plugin-patch-guard': 'draft',
   'dsh-plugin-update': 'draft',
@@ -212,22 +264,20 @@ export const SKILL_SIDE_EFFECTS = Object.freeze({
  */
 export function sideEffectOf(name) {
   const key = String(name ?? '')
-  // ROUTES 里声明过的副作用就是真源，不再抄一份。
-  // 同一个 skill 被两条链引用时（vibe-check 同时在 checkup 与 sourcing），
-  // 取最保守的那一档：宁可多说一次「要确认」，也不许把不可逆说成没事。
-  const declared = ROUTES.filter((entry) => entry.skill === key).map((entry) => entry.sideEffect)
+  const declared = ALL_ROUTES.filter((entry) => entry.skill === key && entry.skill !== '').map((entry) => entry.sideEffect)
   if (declared.length > 0) return declared.reduce((left, right) => (SEVERITY[left] >= SEVERITY[right] ? left : right))
   return SKILL_SIDE_EFFECTS[key] ?? 'none'
 }
 
 /**
  * 这个 skill 本来属于六条链里的哪一条（没有就返回空串）。
- *
  * @param {string} name
  * @returns {string}
  */
 export function chainHintOf(name) {
-  const hit = ROUTES.find((route) => route.skill === name)
+  const key = String(name ?? '')
+  if (key === '') return ''
+  const hit = ALL_ROUTES.find((route) => route.skill === key)
   return hit ? hit.chain : ''
 }
 
@@ -236,7 +286,6 @@ const CJK_RUN = /[\u3400-\u9fff]+/g
 /**
  * 把一句话切成能互相比较的小块：拉丁词 + 中文二元组。
  * 中文不做分词器，二元组足够稳，也不会因为一个虚词全错。
- *
  * @param {string} text
  * @returns {string[]}
  */
@@ -262,7 +311,6 @@ function tokensOf(text) {
 
 /**
  * 请求的小块有多少落在这段文字里。
- *
  * @param {string[]} tokens
  * @param {string} haystack
  * @returns {number}
@@ -280,7 +328,6 @@ function overlapScore(tokens, haystack) {
 /**
  * 单个 skill 对这次请求的匹配分。用 skill 自己写下的 when / description 当语料，
  * 于是新增 skill 不需要回来改这张表——这是「按需加载」能长期活着的前提。
- *
  * @param {string[]} tokens
  * @param {{ name?: string, title?: string, when?: string, description?: string }} leaf
  * @returns {number}
@@ -294,7 +341,6 @@ function leafScore(tokens, leaf) {
 
 /**
  * OUT_OF_SCOPE 命中检查。resolve() 与 classifyDomain() 共用同一份八条。
- *
  * @param {string} request
  * @returns {{ item: string, alternative: string } | null}
  */
@@ -322,11 +368,6 @@ function hitsIn(list, text) {
 
 /**
  * 把 skillsIndex 压成「Butler 第一句给用户看」的目录清单。
- *
- * 只保留 name / title / when / sideEffect 四个字段：description 可能很长，
- * 正文更是绝对不能进来。这一步的意义就是让上层在没读任何 SKILL.md 的情况下
- * 也能把选项摆给用户看。
- *
  * @param {{ roots?: object[], version?: number, message?: string }} skillsIndex
  * @returns {{ ok: true, level: 'catalog', version: number, roots: object[], total: number, message: string }}
  */
@@ -421,16 +462,10 @@ const CLARIFY_DOMAIN_QUESTION = '这句我判不准是文学创作还是非文�
 
 /**
  * L1：这句请求属于哪棵树。
- *
  * 低置信（两侧平局，或一个信号都没有）必须返回 needsClarify:true 和一句人话反问——
  * 不许瞎猜，猜错了后面整条链都白跑。
- *
- * OUT_OF_SCOPE 八条在这里先过：命中即拒，与 resolve() 语义完全一致。
- *
  * @param {string} request
  * @returns {{ ok: true, level: 'domain', domain: string | null,
- *             confidence: 'high'|'medium'|'low', reason: string, needsClarify: boolean,
- *             question?: string, scores: { a: number, b: number } }}
  *          | { ok: false, code: string, message: string, item?: string, alternative?: string }
  */
 export function classifyDomain(request) {
@@ -525,15 +560,9 @@ function branchesOf(domainNode) {
 
 /**
  * L2 第一跳：这棵树里该进哪个类别分支。
- *
- * 分支的分数取它下面最好的那个 skill 的分数——分支本身没有语料，
- * 硬给它编一套关键词就等于凭空造第二张表。
- *
  * @param {string} request
  * @param {{ id?: string, label?: string, children?: object[] }|object[]} domainNode
  * @returns {{ ok: true, level: 'branch', domain: string, branchId: string, label: string,
- *             candidates: string[], confidence: 'high'|'medium'|'low',
- *             needsClarify: boolean, question?: string, second?: string }}
  *          | { ok: false, code: string, message: string }
  */
 export function pickBranch(request, domainNode) {
@@ -604,15 +633,9 @@ export function pickBranch(request, domainNode) {
 
 /**
  * L2 第二跳：在这个分支里定到具体 skill。
- *
- * needsMoreBranch 为真时，options 就是用户说的「a/b/c 再分支」那一层选项——
- * 调用方拿去问一句，收到回答后再调一次本层。
- *
  * @param {string} request
  * @param {{ id?: string, label?: string, skills?: object[] }} branchNode
  * @returns {{ ok: true, level: 'leaf', branchId: string, skill: string, title: string,
- *             when: string, sideEffect: string, chain: string, needsMoreBranch: boolean,
- *             options: object[], confidence: 'high'|'medium'|'low', question?: string }}
  *          | { ok: false, code: string, message: string }
  */
 export function pickLeaf(request, branchNode) {
@@ -705,15 +728,8 @@ function orderIdOf(order) {
 
 /**
  * L3：这句是接着某张没完的单，还是新活。
- *
- * 判据只有三条：显式指代、目标词面重合、时间接近（订单自带 updatedAt 才算）。
- * 拿不准一律 'new' 并给一句确认问句——把新活挂到旧单上，代价是旧单被污染，
- * 用户还得回来收拾，比多问一句贵得多。
- *
  * @param {{ request?: string, openOrders?: object[], closedOrders?: object[] }} input
  * @returns {{ ok: true, level: 'taskState', kind: 'continue'|'new', orderId: string,
- *             confidence: 'high'|'medium'|'low', reason: string, needsConfirm: boolean,
- *             question?: string, candidates?: string[] }}
  */
 export function classifyTaskState(input = {}) {
   const text = typeof input.request === 'string' ? input.request.trim() : ''
@@ -852,7 +868,6 @@ export function classifyTaskState(input = {}) {
 /**
  * 分支 → 优先要哪种角色。roster 由调用方注入，这里只做偏好排序，
  * 不查 AgentTeams、不发消息、不建团队。
- *
  * @type {Readonly<Record<string, string[]>>}
  */
 const ROLE_PREFERENCES = Object.freeze({
@@ -886,14 +901,8 @@ function roleNamesOf(roster) {
 
 /**
  * L4：这活交给现有团队，还是另起一支。
- *
- * 只做建议：reuse 到 'existing' 只是说「接在已有的单后面更省」，
- * 真正建团队、派活、开单都在别处，这里一个副作用都没有。
- *
  * @param {{ request?: string, leaf?: object, taskState?: object, roster?: unknown }} input
  * @returns {{ ok: true, level: 'teamPlan', reuse: 'existing'|'new', memberRole: string,
- *             effortHint: 'low'|'medium'|'high', dependsOnExisting: string[],
- *             sideEffect: string, reason: string, roster: string[], note?: string }}
  */
 export function planTeam(input = {}) {
   const leaf = input.leaf && typeof input.leaf === 'object' ? input.leaf : {}
@@ -905,7 +914,6 @@ export function planTeam(input = {}) {
   const preference = ROLE_PREFERENCES[branchId]
     ?? (domain === 'A-文学' ? ROLE_PREFERENCES['A-文学/A1-创作'] : DEFAULT_ROLE_ORDER)
 
-  // 按「偏好顺序」找名单里的人，不是按名单顺序——名单顺序是用户随手给的，不代表优先级。
   const memberRole = preference.find((role) => roster.includes(role)) ?? roster[0] ?? ''
 
   const sideEffect = typeof leaf.sideEffect === 'string' ? leaf.sideEffect : 'none'
@@ -934,7 +942,3 @@ export function planTeam(input = {}) {
 
   return result
 }
-
-
-
-

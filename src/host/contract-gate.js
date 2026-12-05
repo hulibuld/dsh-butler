@@ -1,23 +1,10 @@
-/**
- * 开工闸 —— 派活之前，把「这张单还不能开工」的原因一次性说清。
- *
- * 为什么要有这一层：`work-order-store.create()` 只把缺的字段记进 `completeness.missing`
- * （建单是「先把想法记下来」，那时本来就该缺），但**派活是「让人真开工」，缺一样就开不了工**。
- * 旧实现把这两件事混在一起：`completeness.missing` 记了一堆，派活时却不看，
- * 于是任务派出去了、执行体拿到一份没有验收标准的任务书。
- *
- * 这一层只做判定，不改任何数据；判定结果直接是可返回给用户的失败信封。
- *
- * 必填三样（任务书 §五）：done_when（每条都要 verifier）、cancel_path（必须真能点）、
- * context_refs（从哪儿开始的）。加上元信息：goal 非空、schema_version 是整数。
- */
+/** 开工闸 —— 派活之前，把「这张单还不能开工」的原因一次性说清。 必填三样（任务书 §五）：done_when（每条都要 verifier）、cancel_path（必须真能点）、 */
 
 import { CODES, fail } from '../lib/errors.js'
 import { validateCancelPath, validateDoneWhen } from '../lib/work-order-schema.js'
 
 /**
  * 派活前必须有实质内容、缺了就**硬拒**的两样。
- *
  * 为什么 `context_refs` 不在这里：它必须是用户真给的一个能打开的定位符
  * （绝对路径 / URL / issue 号）。`plan` 只拿到一句话的 objective，
  * 编一个定位符出来就是伪造来路。所以它是 `SOFT_REQUIRED`：缺了照样提示，
@@ -30,7 +17,6 @@ export const SOFT_REQUIRED = Object.freeze(['context_refs'])
 
 /**
  * 判定一张任务书能不能开工。
- *
  * @param {object} workOrder
  * @param {{ commandExists?: (ref: string) => boolean, availableTools?: string[] }} [env]
  * @returns {{ ok: true, checked: string[] }
@@ -93,10 +79,6 @@ export function assertWorkOrderReady(workOrder, env = {}) {
 
 /**
  * 建单时的必填判定（严格版）：plan 已经把字段给全时用它。
- *
- * 与 `assertWorkOrderReady` 的差别只有一条：这里额外要求 `write_scope` 非空 ——
- * 一张单连「改哪儿」都没写，就没法给成员分工。
- *
  * @param {object} workOrder
  * @param {{ commandExists?: (ref: string) => boolean, availableTools?: string[] }} [env]
  * @returns {{ ok: true, checked: string[] } | { ok: false, code: string, message: string, fields: object[] }}

@@ -1,6 +1,5 @@
 /**
  * /dsh-plugin-team 命令本体（一命令一文件）。
- *
  * 只做：参数归一 → 调 pluginTeam 服务的五个动作。
  * 不写状态机（在 services/work-order-store.js）、不建任务图（在 orchestrator.js）。
  */
@@ -12,7 +11,6 @@ const ACTION_SET = new Set(ACTIONS)
 
 /**
  * 把斜杠命令原话拆成结构参数。只认 --action= / --work-order= / --template= / --confirm-id= / --evidence= 五种写法。
- *
  * @param {string} rawInput
  * @returns {{ objective: string, action: string, workOrderId: string, template: string, confirmId: string, evidence: string }}
  */

@@ -1,12 +1,8 @@
 /**
  * 任务书 schema —— 任务书 §五（第 40–52 行，13 条）的字段表与校验（t41 ①）。
- *
- * 三条硬规则：
  *   1. 校验失败返回结构化 failed（{ok:false, code, message, fields[]}），**不抛异常**。
  *   2. `write_scope` 只做派活前提示、不做拦截（§七 原文）——这里只校验形状，不判重叠。
  *   3. `tools_allow` 必须来自宿主枚举；传了 env.availableTools 就做子集校验，不许自由填写。
- *
- * 收在 lib/ 而不是 src/butler/：包内只允许一套实现。
  */
 
 import { CODES, fail } from './errors.js'
@@ -23,10 +19,7 @@ export const VERIFIERS = Object.freeze(['auto', 'human'])
 /** 可逆性三值（§五 第 10 条）。 */
 export const REVERSIBILITY = Object.freeze(['reversible', 'replayable', 'irreversible'])
 
-/**
- * 13 个字段组，逐条对应任务书 §五 的 13 个 bullet。
- * 这是契约数据；校验逻辑只读它，不在别处再写一份字段表。
- */
+/** 13 个字段组，逐条对应任务书 §五 的 13 个 bullet。 这是契约数据；校验逻辑只读它，不在别处再写一份字段表。 */
 export const FIELD_GROUPS = Object.freeze([
   { name: 'meta', taskbookLine: 40, note: 'id / rev / created_at / origin_session / schema_version / updated_at' },
   { name: 'goal', taskbookLine: 41, note: '一句话目标产物，非空' },
@@ -48,7 +41,6 @@ export const REQUIRED_FIELDS = Object.freeze(FIELD_GROUPS.map((group) => group.n
 
 /**
  * 校验 done_when：四要素齐全、verifier 合法、每条都能被第三方按字面复现。
- *
  * @param {unknown} list
  * @returns {{ ok: true } | { ok: false, problems: Array<{ path: string, problem: string }> }}
  */
@@ -89,7 +81,6 @@ const REPO_ISSUE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+$/
 /**
  * 归一一个 context_ref：定位符必须是绝对路径 / URL / issue 号；摘要非空。
  * 「取法」（比如「见 xxx 文档第 3 节」）不是定位符，一律拒。
- *
  * @param {unknown} ref
  * @returns {{ ok: true, value: { locator: string, digest: string } } | { ok: false, problem: string }}
  */
@@ -109,7 +100,6 @@ export function normalizeContextRef(ref) {
 
 /**
  * 校验 cancel_path 指向的东西真的存在（§五 第 11 条 / §八「撤销路径必须可点」）。
- *
  * @param {unknown} cancelPath
  * @param {{ commandExists?: (ref: string) => boolean }} [env]
  * @returns {{ ok: true } | { ok: false, problems: Array<{ path: string, problem: string }> }}
@@ -136,7 +126,6 @@ function isStringArray(value) {
 
 /**
  * 逐字段校验整单。
- *
  * @param {unknown} candidate
  * @param {{ commandExists?: (ref: string) => boolean, availableTools?: string[] }} [env]
  * @returns {{ ok: true, record: object } | { ok: false, code: string, message: string, fields: Array<{ path: string, problem: string }> }}

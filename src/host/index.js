@@ -1,20 +1,8 @@
 /**
  * 宿主接入层出口 —— 八块纯逻辑 + 一个统一入口。
- *
- *   probe-ledger        派活前重探 + 记账（时间 + 结果）
- *   idempotent-dispatch 派活幂等（同一张单不会产生第二个任务）
  *   wake                终态报告 → 按 meta.origin_session 唤醒回报层（零定时器）
  *   terminal-events     宿主真实事件目录（subagent/end 等）→ 报告候选；listTasks 对账
- *   terminal-report     终态报告的唯一契约（summary 一律数组、≤3 条）
- *   task-request        派活请求的唯一适配器（四键 CreateTeamTaskRequest）
  *   deliver             把结果送回 origin_session（没有它 wake 只能失败，不许假装成功）
- *   publish-script      发布只认四个动作（init / commit / push / tag），失败原样报错、最多重试一次
- *   missing-agentteams  缺宿主时三段式（装哪个 / 点哪里 / 装完怎么回来）+ 降级 produce_only
- *   bridge              按 BRIDGE_METHODS 把上面这些接成一个入口
- *
- * 这一层不碰 `ctx`、不自己 apply、不注册命令与工具：装配点在 src/index.js，
- * 派活点在 services/team-service.js，注册点在 commands/register.js。
- * 所以本层只交付「可单独跑、可被接线」的模块。
  */
 
 export const HOST_LAYER_VERSION = 2
@@ -30,6 +18,7 @@ export const HOST_MODULES = Object.freeze([
   'publish-script',
   'missing-agentteams',
   'bridge',
+  'adjudicate',
 ])
 
 export const WIRING_NOTE =
@@ -94,6 +83,26 @@ export {
 } from './missing-agentteams.js'
 
 export { BRIDGE_METHODS, createHostBridge } from './bridge.js'
+
+// —— 无人值守三层裁决 ——
+//
+// 只导出纯逻辑与判据表；真正调用模型的那一层（reviewer）由调用方注入，
+// 本层不 import 宿主、不发请求。接线点见 WIRING_NOTE。
+export {
+  LAYERS,
+  LAYER_LABELS,
+  VERDICTS,
+  STATIC_RULES,
+  judge,
+  runStaticLayer,
+  settleForAttendance,
+  unattendedRejectReason,
+  isGitForcePush,
+  isRecursiveDelete,
+  isRealPublish,
+  isDraftRun,
+  isReadOnlyAction,
+} from './adjudicate.js'
 
 // —— 兼容转出（t11 round-3 finding）——
 //

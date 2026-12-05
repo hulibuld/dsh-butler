@@ -26,7 +26,7 @@ node -e "import('dsh-butler').then(m=>console.log(Object.keys(m).sort().join(','
 
 | 命令 | 干什么 |
 | --- | --- |
-| `/dev-hub` | 把一句开发请求路由到六条链之一，只判定不实现，默认 `dryRun` |
+| `/dev-hub` | 把一句请求路由到十条链之一（开发六条 + 办公四条），只判定不实现，默认 `dryRun` |
 | `/dsh-plugin-team` | `team` 链的执行体：出任务书与任务图、按就绪集派活、收终态报告 |
 | `/butler` | 管家入口：不带参看全部工单，带一句话直接开工 |
 
@@ -34,22 +34,28 @@ node -e "import('dsh-butler').then(m=>console.log(Object.keys(m).sort().join(','
 
 两条命令共用同一份路由表、错误码表、任务书存储和 `pluginTeam` 服务，不存在「另一个插件没装」这种状态。
 
-## 六条链
+## 十条链
 
-| 你说什么 | 走哪条 | 产出 | 副作用 |
-| --- | --- | --- | --- |
-| 这个项目被 AI 改乱了，我不敢动 | `checkup` | 项目整理方案 | 草稿 |
-| 帮我把这个插件发到 npm | `publish` | 发布前体检清单 → 当次确认 → 派活 | 不可逆 |
-| 把这个文件夹传到 GitHub | `repo` | 上传方案草稿 → 当次确认 → 派活 | 不可逆 |
-| 建个团队把这个插件写出来 | `team` | 团队 DAG + 成员编制 → 派活 | 草稿 |
-| cordis 里 effect 该怎么写 | `constraint` | 技术约束清单（ENTRY / FLOW / BOOST 三层） | 无 |
-| 这个插件值不值得做 | `sourcing` | 立项卡：价值一句话、MVP 边界、流程、上线前要定的事 | 无 |
+| 你说什么 | 走哪条 | 产出 | 副作用 | 加载 |
+| --- | --- | --- | --- | --- |
+| 这个项目被 AI 改乱了，我不敢动 | `checkup` | 项目整理方案（哪里乱、按什么顺序收） | 草稿 | `vibe-check` |
+| 帮我把这个插件发到 npm 上 | `publish` | 发布前体检清单 → 当次确认 → 派活 | 不可逆 | `npm-publish` |
+| 把这个文件夹传到 GitHub | `repo` | 上传方案草稿 → 当次确认 → 派活 | 不可逆 | `github-upload` |
+| 按老流程建个团队把这个插件写出来 | `team` | 团队 DAG + 成员编制 → 派活（走 pluginTeam 服务） | 草稿 | `dsh-plugin-team` |
+| cordis 里 effect 该怎么写 | `constraint` | 技术约束清单（ENTRY / FLOW / BOOST 三层） | 无 | `dsh-plugin-guide` |
+| 我想做一个剪贴板历史搜索插件，值不值得做 | `sourcing` | 立项卡（一句话价值 + MVP 边界 + 用户流程 + 上线前要定的事） | 无 | `vibe-check` |
+| 把昨天那场会的记录整理成会议纪要 | `minutes` | 会议纪要草稿（议题 / 结论 / 待办三栏，每条待办带负责人与期限占位） | 草稿 | `office-docx` |
+| 把这周的工单整理成周报 | `report` | 周期汇报草稿（做了什么 / 卡在哪 / 下一步），数字只取工单与审计里的实数 | 草稿 | `office-hub` |
+| 查一下公司知识库里关于报销的规定 | `kbsearch` | 按岗位知识域检索后的引用清单（只查本岗位可见的域；未接入就说未接入，不拿空结果冒充"没命中"） | 无 | `kb-retriever` |
+| 这张报销单给不给过 | `approval` | 按岗位权限矩阵判一次：放行 / 要你确认一次 / 这个岗位不许（三条互斥，只给结论不给建议） | 草稿 | （不加载 skill，当场判） |
 
-改路由只改 `src/services/router.js` 一处，帮助文本跟着变。
+改路由只改 `src/services/router.js` 一处：帮助文本与这张表都由 `src/services/chain-catalog.js` 从同一份数据渲染，`tests/suite-im-v2.mjs` 会逐字比回本文件的表格，漂了会红。
+
+前六条是**开发链**（`dev_hub_route` 的主场）；后四条是**办公链**，挂在同一条命令与同一张判定表上，但不进 `chainsEnabled` 的取值域——配置里少写一项就会拒掉整份配置，所以那个开关仍然只管开发六条。办公四条全是 `none` / `draft` 副作用，没有一条会写盘或对外发。
 
 ## 四个模型工具
 
-`dev_hub_route` 走六条开发链。`plugin_team` 出任务书与派活。`butler_board` 读工单看板。`butler_route` 管分层选路。
+`dev_hub_route` 走十条链（开发六条 + 办公四条）。`plugin_team` 出任务书与派活。`butler_board` 读工单看板。`butler_route` 管分层选路。
 
 分层选路回答的是「这件事该按哪一层的规矩办」，一次只答一层：
 

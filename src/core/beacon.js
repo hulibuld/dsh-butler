@@ -1,25 +1,10 @@
 /**
  * 客户端自证信标（boot beacon）的落盘 —— 「我到底装上了没有」写进磁盘。
- *
- * 为什么要这份东西：真机上拿不到浏览器 console（launch token 只在内存里、没有开
  * remote-debugging、屏幕还锁着），客户端装载失败时现场一点痕迹都没有，只能靠猜。
- * 于是让客户端把「我到了」POST 给桥，桥再写一行 JSONL —— 事后 `cat` 一次就能分清
- * 「客户端没跑」和「客户端跑了但某个插槽没挂上」。
- *
- * 落点：与 work_orders/ 同级派生的 diag/beacon.jsonl（同一个推导口径，不另拼字面量）：
- *   <DSH_HOME>/butler/work_orders  ⇒  <DSH_HOME>/butler/diag/beacon.jsonl
- *
- * 四条规定（都在这里实现，别散到调用方）：
  *   1. **只收白名单形状**：phase 必给且只认四值，其余字段有就带、没有就不带；
- *      字符串字段超长截断到 `BEACON_FIELD_MAX`。防它长成第二条存储/日志系统（§18）。
  *   2. **写失败不抛**：目录建不出来、盘写不进，都返回 `{ ok:false, code, message }`，
- *      由端点决定怎么回 —— 信标是诊断用的旁路，不能把请求本身弄成 500。
  *   3. **按大小滚动，按年龄不删**：文件超过 `BEACON_FILE_MAX_BYTES` 才改名成
- *      `beacon.1.jsonl`（只留一份，`renameSync` 覆盖旧的）。**超过 7 天也不删** ——
- *      这条规矩没有代码，因为「一行删除逻辑都不写」就是它的实现。信标是现场证据，
- *      过期不等于没用。
  *   4. **不派生字段**：除 `serverTime`（写入时刻，ISO）之外一个字段都不加；
- *      `extra` 过大时只记下它原本多大，不搬运内容。
  */
 
 import { appendFileSync, mkdirSync, renameSync, statSync } from 'node:fs'
@@ -32,16 +17,7 @@ export const DIAG_DIR_NAME = 'diag'
 export const BEACON_FILE_NAME = 'beacon.jsonl'
 export const BEACON_ROLLED_FILE_NAME = 'beacon.1.jsonl'
 
-/**
- * 客户端认得的四个阶段。
- *
- *   loaded      —— 模块体跑到顶了（loader.load 还没调）：证明「combo/loader 把包取来并执行了」；
- *   applied     —— apply 成功：和 loaded 配对，就能把「模块体跑了但 apply 挂了」单独拎出来；
- *   apply-error —— 模块体或 apply 抛错；
- *   slot-error  —— apply 成了但某个插槽没挂上。
- *
- * 只有 loaded 一条都没有，才是「包压根没跑」——那是 combo/loader 层的问题，与本插件无关。
- */
+/** 客户端认得的四个阶段。 */
 export const BEACON_PHASES = Object.freeze(['loaded', 'applied', 'apply-error', 'slot-error'])
 
 /** 单个字符串字段的上限（字符数）。 */
@@ -70,9 +46,7 @@ const BEACON_TEXT_KEYS = Object.freeze(['pluginVersion', 'bootId', 'error', 'sta
 
 /**
  * 诊断目录：与 workOrderRoot 同级；root 为空（纯内存）时返回空串。
- *
  * 口径与 `core/audit.js` 的 `auditRoot` 完全一致：都从落盘根派生，谁都不另拼字面量。
- *
  * @param {string} workOrderRoot
  * @returns {string}
  */
@@ -84,7 +58,6 @@ export function diagRoot(workOrderRoot) {
 
 /**
  * 信标文件的绝对路径；派生不出根时返回空串（调用方据此回 `ok:false`，别偷偷写别处）。
- *
  * @param {string} workOrderRoot
  * @returns {string}
  */
@@ -95,7 +68,6 @@ export function beaconFile(workOrderRoot) {
 
 /**
  * 滚动后的文件路径（只有一份）。
- *
  * @param {string} workOrderRoot
  * @returns {string}
  */
@@ -106,7 +78,6 @@ export function rolledBeaconFile(workOrderRoot) {
 
 /**
  * 截断一个字符串字段。
- *
  * @param {unknown} value
  * @returns {string | undefined} 非字符串或空串 → undefined（等于没给）
  */
@@ -117,12 +88,6 @@ function clipText(value) {
 
 /**
  * 归一化插槽挂载结果（`slots`）。
- *
- * 客户端可能报成 `{ name: 'ok' | 'missing' | 错误文案 }` 这种对象，也可能只是
- * 一串名字（`['sidebar', 'card']` 表示这几个挂上了）。两种都收，但都按白名单
- * 剪一遍：字符串截断到 `BEACON_FIELD_MAX`，只留标量，其余丢掉。形状完全不对
- * 就返回 `undefined`（调用方记进 `dropped`，不落盘也不报错）。
- *
  * @param {unknown} value
  * @returns {object | string[] | undefined}
  */
@@ -154,11 +119,6 @@ function normalizeSlots(value) {
 
 /**
  * 归一化客户端递上来的信标。
- *
- * 返回 `dropped` 而不是直接 400：白名单外的键**不落盘**，但要如实告诉客户端
- * 「这几个键我没存」—— 静默丢弃会让人以为「传了生效了」，直接 400 又会把
- * 一条本来有用的信标整个丢掉。诊断数据宁可少存，也别丢。
- *
  * @param {unknown} body
  * @returns {{ ok: true, entry: object, dropped: string[] } | { ok: false, message: string }}
  */
@@ -223,10 +183,6 @@ export function normalizeBeacon(body) {
 
 /**
  * 追加一行信标。
- *
- * 目录不存在就 `mkdir -p`；**任何失败都只返回 fail，不抛**（信标是旁路，
- * 不能因为它把端点弄成 500，契约第 2 条）。
- *
  * @param {{ workOrderRoot?: string, entry: object, now?: Date | string }} input
  * @returns {{ ok: true, file: string, entry: object }
  *          | { ok: false, code: string, message: string, file?: string }}
@@ -262,10 +218,6 @@ export function appendBeacon(input = {}) {
 
 /**
  * 按大小滚动信标文件：超过 `maxBytes` 才把 beacon.jsonl 改名成 beacon.1.jsonl。
- *
- * 「只留一份」靠 `renameSync` 直接覆盖上一份；用户不想留旧证据就自己删，
- * 插件**不删**任何一分文件（超过 7 天也不删，见文件头第 3 条）。
- *
  * @param {{ workOrderRoot?: string, maxBytes?: number }} [input]
  * @returns {{ action: 'rotated', file: string, rolled: string, size: number }
  *          | { action: 'skipped', reason: string, file: string, size?: number }

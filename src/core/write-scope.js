@@ -1,15 +1,4 @@
-/**
- * 写面提示 —— 任务书 §五 / §七：「write_scope 只提示不拦截，判定以 AgentTeams 为准」。
- *
- * 这里和 `src/members.js` 的 `assertWriteScopesDisjoint` 是**两种不同语义**，故意分开命名
- * （docs/交接.md §17 缺口 G-10）：
- *   - `assertWriteScopesDisjoint`：队内编制互斥，重叠即 **拦**（E_WRITE_SCOPE_OVERLAP），
- *     属于编排质量门，只在派活前用。
- *   - `hintWriteScope`：对外工单的写面重叠，**永远返回 ok:true**，只把重叠点挑出来当提示，
- *     由人决定要不要拆。绝不因为提示而拒单——任务书明确写「只提示不拦截」。
- *
- * 前缀判定的实现只有一份：直接复用 members.js 的 `prefixesOverlap`，不复制逻辑。
- */
+/** 写面提示 —— 任务书 §五 / §七：「write_scope 只提示不拦截，判定以 AgentTeams 为准」。 */
 
 import { prefixesOverlap } from '../members.js'
 
@@ -34,7 +23,6 @@ function scopesOf(writeScope) {
 
 /**
  * 判断两组写面有没有重叠，只产出提示，不产出失败。
- *
  * @param {Array<{ repo?: string, paths?: string[] }>} left
  * @param {Array<{ repo?: string, paths?: string[] }>} [right] 省略时在 left 内部两两比较
  * @returns {{ ok: true, hints: Array<{ a: string, b: string, overlap: string, advice: string }>, truncated: boolean }}
@@ -85,7 +73,6 @@ export function hintWriteScope(left, right) {
 
 /**
  * 给编制成员算写面提示（成员用的是 `writeScope: string[]`）。
- *
  * @param {Array<{ name?: string, writeScope?: string[] }>} members
  * @returns {{ ok: true, hints: Array<{ a: string, b: string, overlap: string, advice: string }>, truncated: boolean }}
  */

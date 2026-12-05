@@ -1,6 +1,5 @@
 /**
  * /butler 命令本体 —— 管家一屏入口（小白默认路径）。
- *
  * 只做三件事：参数归一 → 调 pluginTeam 服务 → 返回结构化数据。
  * 不写状态机（在 services/work-order-store.js）、不新建取数路径（面板只调 listWorkOrders）、
  * 不派活（派活仍由 /dsh-plugin-team 的显式动作或自动判定负责）。
@@ -10,15 +9,32 @@ import { CODES, fail } from '../lib/errors.js'
 import { SERVICE_NAME } from '../services/team-service.js'
 import { teamHandler } from './dsh-plugin-team.js'
 import { collectDashboard, renderDashboard } from '../services/dashboard.js'
+import { aggregateCostByDimension, renderCostReport } from '../services/cost-ledger.js'
 import { guideDoctor } from '../core/guide.js'
 import { renderAttentionLines } from '../services/attention-budget.js'
+import { ROLE_IDS, roleNameOf } from '../org/matrix.js'
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+/** 角色 id → 中文名，给成本账当标签用；不在册的原样显示。 */
+const ROLE_LABELS = Object.freeze(Object.fromEntries(ROLE_IDS.map((id) => [id, roleNameOf(id)])))
+
+/**
+ * 读成本账本。与 dashboard 的 createFsIo().readLedger 同一条路径、同一份文件。
+ * @param {string} [home]
+ * @returns {Promise<object>}
+ */
+async function readLedgerFrom(home) {
+  const base = typeof home === 'string' && home !== '' ? home : ''
+  if (base === '') throw new Error('没有 DSH 根目录，读不到成本账本')
+  const raw = await readFile(join(base, 'storages', 'cost-meter', 'ledger.json'), 'utf8')
+  return JSON.parse(raw)
+}
 
 /**
  * 面板第一屏：先一行「最多打断一次」的那条，再一句 digest，最后才是工单列表。
- *
  * 只读 board 对象（service.listWorkOrders 的返回体），不取数、不写盘。dashboard 分支复用
  * renderAttentionLines 的同一份措辞，所以两处不会各说一套。
- *
  * @param {object} board
  * @returns {string}
  */
@@ -50,7 +66,6 @@ function renderBoard(board) {
 /**
  * 把 /butler 的原话拆成结构参数。只认五个短写：show / pin / unpin / cleanup / doctor，
  * 其余按一句话目标处理。
- *
  * @param {string} rawInput
  * @returns {{ mode: string, objective: string, workOrderId: string, pinned?: boolean, rewriteGuide?: boolean }}
  */
@@ -66,6 +81,7 @@ export function parseInvocation(rawInput) {
   }
   if (head === 'cleanup') return { mode: 'cleanup', objective: '', workOrderId: '' }
   if (head === 'dashboard') return { mode: 'dashboard', objective: '', workOrderId: '' }
+  if (head === 'cost') return { mode: 'cost', objective: '', workOrderId: '' }
   if (head === 'doctor') {
     return { mode: 'doctor', objective: '', workOrderId: '', rewriteGuide: tokens.includes('--rewrite-guide') }
   }
@@ -76,7 +92,6 @@ export function parseInvocation(rawInput) {
 
 /**
  * `/butler doctor` 的文字报告。四项状态，一项一行，末行给「接下来做什么」。
- *
  * @param {{ file: string, statePath: string, exists: boolean, firstRunDone: boolean, guideVersion?: number, action?: string, message?: string }} report
  * @returns {string}
  */
@@ -111,6 +126,22 @@ export async function butlerHandler(runtime, input) {
       snapshots: runtime?.snapshots,
     })
     return { ok: true, mode: 'dashboard', snapshot, text: renderDashboard(snapshot) }
+  }
+
+  // cost：三维成本账。复用 dashboard 那条 IO 读法，不新开一条取数路径 ——
+  // 两条路径各自读账本，迟早会在「读没读到」这件事上给出不同答案。
+  if (parsed.mode === 'cost') {
+    let ledger
+    try {
+      ledger = typeof runtime?.readLedger === 'function'
+        ? await runtime.readLedger()
+        : await readLedgerFrom(runtime?.home)
+    } catch (error) {
+      // 读不到不是错误：账本本来就可能还没生成。report 会把「不可得」与原因说出来。
+      ledger = undefined
+    }
+    const result = aggregateCostByDimension(ledger, { roleLabels: ROLE_LABELS })
+    return { ok: true, mode: 'cost', cost: result, text: renderCostReport(result).join('\n') }
   }
 
   const service = runtime?.service

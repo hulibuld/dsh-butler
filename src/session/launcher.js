@@ -1,29 +1,12 @@
-/**
- * 会话创建 —— Butler 的「开新会话」能力（docs/交接.md §15）。
- *
- * 只调宿主既有 ctx.agents.create，不自造队列、池或重试循环：
- *   - 不实现调度器；重试上限 1 次，写死在调用点；
- *   - 会话生命周期归宿主：dispose 由持有者按需调用；
- *   - 装配期不碰 ctx.*，这里每次调用现取服务（任务书 §十）。
- *
- * 失败一律结构化返回（六个码），不抛异常。
- */
+/** 会话创建 —— Butler 的「开新会话」能力（docs/交接.md §15）。 */
 
 import { CODES, fail } from '../lib/errors.js'
 import { resolveService } from '../lib/host-api.js'
 import { recordAudit } from '../core/audit.js'
-import { readSettings, toAgentOptions } from '../core/settings.js'
+import { readSettings } from '../core/settings.js'
+import { normalizeRoutes, resolveForAgent } from '../model/routes.js'
 
-/**
- * 思考强度档位表：policy 的四档 → 宿主实际枚举。
- *
- * 宿主只认 `low` / `high` / `max`（buddy 渠道实测），而 `model/policy.js` 产出
- * `low` / `medium` / `high` / `inherited`。medium 落 `high` 而不是 `max`：
- * 中档任务不值得按最高档烧钱。空串与 `inherited` 都不传 —— 「继承宿主」不是一个值，
- * 是不设这个键。`max` 不在 policy 的词汇里，但它是宿主的合法枚举，显式传就原样透传。
- *
- * 映射只此一处，读的人不必满文件找 if。
- */
+/** 思考强度档位表：policy 的四档 → 宿主实际枚举。 */
 export const EFFORT_TO_HOST = Object.freeze({
   '': '',
   inherited: '',
@@ -35,12 +18,10 @@ export const EFFORT_TO_HOST = Object.freeze({
 
 /**
  * 把 policy 的一个 effort 翻成宿主认得的档位。
- *
  * 三种结局分开报，调用方才能区分「本来就该继承」与「传了个野值」：
  *   - 命中非空档位 → `{ effort: 'low'|'high'|'max', applied: true, known: true }`
  *   - 空串 / inherited → `{ effort: '', applied: false, known: true }`（正常继承）
  *   - 表里没有 → `{ effort: '', applied: false, known: false }`（不抛异常）
- *
  * @param {unknown} effort
  * @returns {{ requested: string, effort: string, applied: boolean, known: boolean }}
  */
@@ -65,7 +46,6 @@ export const SESSION_ERROR_CODES = Object.freeze([
 
 /**
  * 取会话工厂：agents.create 是唯一入口。
- *
  * @param {object} host
  * @returns {{ create: Function, list?: Function } | null}
  */
@@ -77,13 +57,7 @@ function sessionFactoryOf(host) {
 
 /**
  * 建一个会话。
- *
  * @param {{ sessionId?: string, workOrderId?: string, preset?: string, cwd?: string,
- *           parentAgent?: object, strictParent?: boolean, meta?: object, agentOptions?: object,
- *           effort?: string, estimatedCostUsd?: number, signal?: { aborted?: boolean } }} [input]
- *
- * `effort` 直接收 `model/policy.js` `chooseModel()` 算出的那个字符串（low/medium/high/inherited），
- * 本函数负责折进 `agentOptions.reasoningEffort`；映射表见 `EFFORT_TO_HOST`，不认识的值不传也不抛。
  * @param {{ host?: object, logger?: object, config?: object, workOrderRoot?: string }} [deps]
  * @returns {Promise<object>}
  */
@@ -161,19 +135,39 @@ export async function createSession(input = {}, deps = {}) {
     })
   }
 
-  // 5.5 默认模型：设置页里选过的 provider/model/档位写在这里，没选过就是继承宿主。
+  // 5.5 模型：三级来源，顺序即优先级（高 → 低）
+  //     ① 调用方显式传 agentOptions —— 对这一次的意图，压过一切设置
+  //     ② 按角色绑的路由（input.role + settings.routes）—— 团队里不同 Agent 用不同模型
+  //     ③ 全局 defaultModel —— 单人时代的默认值
+  //     都没有就继承宿主（agentOptions 保持 undefined）。
   //
-  //     只在调用方没有显式传 agentOptions 时才用设置里的值 —— 显式传参是调用方
-  //     对这一次的意图，不该被用户偏好悄悄覆盖。
+  //     为什么角色路由排在全局默认之前：全局默认的语义是「这台机器默认用哪家」，
+  //     角色路由的语义是「这个岗位该用哪家」。具体的盖过笼统的，否则配了角色路由
+  //     也会被全局默认静默吞掉 —— 那种「配了没反应」最难查。
+  //
+  //     主 Agent 不读角色表（resolveForAgent 的 isMain 分支）：用户手选的模型不该被换掉。
   let agentOptions = input.agentOptions
   let settingsUsed = false
-  if ((agentOptions === undefined || agentOptions === null) && workOrderRoot !== '') {
-    const stored = await readSettings(workOrderRoot)
-    if (stored.ok === true) {
-      const fromSettings = toAgentOptions(stored.settings)
-      if (Object.keys(fromSettings).length > 0) {
-        agentOptions = fromSettings
-        settingsUsed = true
+  let routeSource = 'explicit'
+  let routeNotice = ''
+  if (agentOptions === undefined || agentOptions === null) {
+    routeSource = 'inherited'
+    if (workOrderRoot !== '') {
+      const stored = await readSettings(workOrderRoot)
+      if (stored.ok === true) {
+        const resolved = resolveForAgent({
+          role: input.role,
+          isMain: input.isMain === true,
+          routes: normalizeRoutes(stored.settings?.routes),
+          fallback: stored.settings.defaultModel,
+          roleExists: input.roleExists,
+        })
+        if (Object.keys(resolved.agentOptions).length > 0) {
+          agentOptions = resolved.agentOptions
+          settingsUsed = true
+          routeSource = resolved.source
+        }
+        routeNotice = resolved.notice
       }
     }
   }
@@ -183,7 +177,7 @@ export async function createSession(input = {}, deps = {}) {
   //     为什么是「折进」而不是「另传一个键」：宿主 agents.create 只认
   //     agentOptions.{provider,model,reasoningEffort} 三件套，档位只能长在那份对象里。
   //     为什么 provider/model 与档位要互相独立：设置页常见的组合就是「选了渠道和模型、
-  //     没选档位」（core/settings.js 的 toAgentOptions 这时不写 reasoningEffort 键），
+  //     没选档位」（model/routes.js 的 normalizeRoute 这时不写 reasoningEffort 键），
   //     那一格必须能被 policy 的 effort 单独填上，反之亦然。
   //
   //     优先级（只有三档，写死在这里，别处不再判）：
@@ -247,6 +241,11 @@ export async function createSession(input = {}, deps = {}) {
     orphan,
     audit: audit.ok === true ? { written: audit.written } : { written: false, code: audit.code },
     ...(settingsUsed || effortApplied ? { agentOptions: { ...agentOptions } } : {}),
+    // 这一次的模型是从哪来的：explicit（调用方传）/ role（角色路由）/
+    // fallback（全局默认）/ inherited（继承宿主）。四种必须分开报 ——
+    // 「配了角色路由但实际走了全局默认」是本次要能被断言出来的那种失败。
+    routeSource,
+    ...(routeNotice === '' ? {} : { routeNotice }),
     // 思考强度这一格到底怎么落的：true 才表示真的写进了宿主 agentOptions。
     // 野值（表里没有的档位名）在这里是 false + effortSource 'unknown'，不抛异常。
     effortApplied,

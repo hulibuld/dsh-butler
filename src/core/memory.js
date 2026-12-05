@@ -1,14 +1,6 @@
 /**
  * 最小任务记忆 —— 任务书 §二.3 与 §五（not_doing / must_hold）。
- *
  * 只记两样：同类任务的 `must_hold`（必须守住什么）与 `not_doing`（这单明确不做的事）。
- * **不记人、不记偏好、不记原话**：命中画像特征即拒，拒因逐条写清。
- *
- * 三条硬上限（交接文档「要做什么」第 4 条）：
- *   单条 ≤ 80 字、单类 ≤ 20 条、整份 ≤ 8KB。
- *
- * 落盘只落一份 `memory.json`（键 = taskKind），不建第二套存储：
- * 任务书正文在 <id>/<rev>.json，记忆是跨单的、按任务类型聚合的薄内容。
  */
 
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -28,10 +20,7 @@ export const MEMORY_MAX_ITEMS = 20
 /** 整份上限（字节）。 */
 export const MEMORY_MAX_BYTES = 8 * 1024
 
-/**
- * 禁止写入记忆的内容特征（命中即拒，且不落盘）。
- * 这些不是建议：出现即说明有人在往记忆里塞画像。
- */
+/** 禁止写入记忆的内容特征（命中即拒，且不落盘）。 这些不是建议：出现即说明有人在往记忆里塞画像。 */
 export const MEMORY_FORBIDDEN = Object.freeze({
   identity: Object.freeze(['姓名', '身份', '联系方式', '邮箱', '手机', '身份证']),
   preference: Object.freeze(['喜欢', '习惯', '风格', '偏好']),
@@ -40,7 +29,6 @@ export const MEMORY_FORBIDDEN = Object.freeze({
 
 /**
  * 校验一条记忆。只允许 must_hold / not_doing 两键，且逐条查三条上限与画像特征。
- *
  * @param {unknown} tasks
  * @param {unknown} taskKind
  * @returns {{ ok: true, taskKind: string, entry: { must_hold: string[], not_doing: string[] } }
@@ -117,7 +105,6 @@ export function emptyMemoryEntry() {
 
 /**
  * 文件支撑的最小任务记忆。root 为空时退化为纯内存（由调用方决定要不要接受）。
- *
  * @param {{ root?: string, fileName?: string, logger?: object }} [options]
  * @returns {{ load: () => object, remember: (tasks: unknown, taskKind: unknown) => object,
  *   recall: (taskKind: unknown) => object, save: () => object, size: () => number, dispose: () => void }}

@@ -639,7 +639,25 @@ async function main() {
   ok('工具注册 4 个', main.registered.tools.length === 4)
   ok('服务 pluginTeam 已挂载', main.registered.services.get(SERVICE_NAME) !== undefined)
   ok('副作用已注册', main.registered.effects >= 1)
-  ok('监听两事件', main.registered.listeners.length === 2)
+  // 「两事件」原本指两条只读广播。t21 加了第三种订阅 —— 裁决闸门
+  // （tools/pre-execute），它是拦截点不是广播，混在一起数会让这条断言
+  // 在加任何新订阅时误伤。按类分开数，守的才是「三类都在」。
+  // 只读广播两条是**无条件**要的（它们只旁听，不拦任何东西）。
+  ok('监听：只读广播两条（commands/change + tools/change）',
+    main.registered.listeners.filter((n) => n === 'commands/change' || n === 'tools/change').length === 2,
+    `实际 ${JSON.stringify(main.registered.listeners)}`)
+
+  // 裁决闸门挂不挂取决于**有没有审查能力**，不是无条件一条。
+  //
+  // 这里原先无条件要求 `tools/pre-execute` 一条，等于要求「没有 reviewer 也得挂上」——
+  // 而那正是那次事故的形状：没有 reviewer 时 judge() 会把每个工具调用判成 ask，
+  // 宿主审批策略是 never 时等于全部拒绝（实测六种常见工具 6/6 被拒）。
+  //
+  // 没有审查能力时**不挂**才是对的：不替用户做判断。
+  // 同源判据在 suite-gate.mjs ⑯（两个方向都断言）。
+  ok('监听：无审查能力 → 裁决闸门不挂（挂上会把每个工具调用判成 ask，等于全拒）',
+    main.registered.listeners.filter((n) => n === 'tools/pre-execute').length === 0,
+    `实际 ${JSON.stringify(main.registered.listeners)} —— 若有 tools/pre-execute 说明无审查能力时仍挂了闸`)
   ok('配置非法时抛', (() => { try { apply(makeHost().host, { logLevel: 'loud' }); return false } catch { return true } })())
   dispose()
   ok('卸载后命令清空', main.registered.commands.length === 0)

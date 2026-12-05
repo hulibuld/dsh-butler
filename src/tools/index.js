@@ -1,17 +1,4 @@
-/**
- * 工具 DSL（模型可见层）—— 单包唯一真源。
- *
- * t35 合并要点：两包各有一个工具（dev_hub_route / plugin_team），合并成一份工厂，
- * 由 src/index.js 一次构造、注册与日志共用同一数组（不重复调用取 length）。
- *
- * 形状按取证到的宿主契约：ToolSchema { name, description, parameters }
- *                         + output { schema, render }
- *                         + execute(args, exec)
- *
- * description 三句为限：做什么 / 什么时候该调 / 不该做什么。
- * parameters 不冗余：不放 userId / sessionId / timestamp / verbose，
- * 每个字段都在 execute 里被真正读到。
- */
+/** 工具 DSL（模型可见层）—— 单包唯一真源。 */
 
 import { hubHandler } from '../commands/dev-hub.js'
 import { teamHandler } from '../commands/dsh-plugin-team.js'

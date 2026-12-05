@@ -12,7 +12,7 @@
  *   - SSE 帧的键集合恒 ⊆ {type,card,at,reason}，只有 dashboard 帧可能带 fingerprint；
  *   - 信封两层不压平（顶层 `ok` 是桥口径，`data.ok` 是源函数口径）。
  *
- * 与 `scripts/verify/verify-bridge-e2e.mjs`（t8）的分工：那边验「emit 之后真的收到帧」的
+ * 与 `scripts/verify/verify-sse-live.mjs` 的分工：那边验「emit 之后真的收到帧」的
  * 端到端链路，这边验「形状与顺序不许变」；两者不合并、不互相调用。
  *
  * 跑法：`node tests/suite-bridge.mjs`，或由 `tests/smoke.mjs` 并列调用。
@@ -1157,8 +1157,13 @@ async function main() {
     `${rateEmptyRes.status} ${rateEmptyRes.text}`,
   )
   ok(
-    '第一次被问之后才订上 session/event，且只订一条',
-    rateHost.listeners.length === 1 && rateHost.listeners[0].name === 'session/event',
+    // 原来这里是「只订一条」。加了运行态订阅之后是两条，但意图没变：
+    // 装配期不许挂监听，第一次被问才订，且订的必须是白名单里那几个 ——
+    // 断言从「数量恰为 1」改成「集合恰为这两条」，防的还是同一件事：
+    // 不许偷偷多挂第三个监听。
+    '第一次被问之后才订上 session/event 与 agent/status，且不多订第三条',
+    rateHost.listeners.length === 2
+      && rateHost.listeners.map((entry) => entry.name).sort().join(',') === 'agent/status,session/event',
     rateHost.listeners.map((entry) => entry.name).join(','),
   )
 
@@ -1499,7 +1504,6 @@ async function main() {
     createBridgeRoutes({ runtime, channel: createEventChannel() }).length === 10,
     String(createBridgeRoutes({ runtime, channel: createEventChannel() }).length),
   )
-
 
   // —— t27 客户端自证信标（/beacon）：只追加，上面一条断言都没改 ——
 

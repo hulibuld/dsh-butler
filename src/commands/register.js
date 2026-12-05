@@ -1,13 +1,7 @@
 /**
  * 宿主注册的唯一适配点 —— 命令与工具都经这里。
- *
- * t35 合并要点：原 dev-hub 与 dsh-plugin-team 各有一份 register.js（后者只是转调 host-api），
- * 合并后只保留一份，且把「怎么办」的兜底指引一并带进来（原先只在 dev-hub 侧）。
- *
- * 注册 API 取证自 cordis_inspect_query(platform:'host', provider:'Service')：
  *   commands.register({ name, description, input: { hint }, handler(invocation) }) → disposer
  *   tools.register({ name, description, parameters, output, execute }) → disposer
- * name 不带前导斜杠；handler 返回 { kind: 'success', text } 或 { kind: 'error', text }。
  */
 
 import { CODES, fail, guidanceFor, isFail } from '../lib/errors.js'
@@ -44,7 +38,6 @@ function serviceOf(host, name) {
 
 /**
  * 把一次执行结果翻成交给界面的一段人话。
- *
  * @param {object} definition
  * @param {object} result
  * @returns {string}
@@ -116,7 +109,6 @@ function formatFailure(result) {
 
 /**
  * 注册斜杠命令。
- *
  * @param {object} host
  * @param {{ defs: object[], runtime: object }} deps
  * @returns {{ ok: true, dispose: () => void } | { ok: false, code: string, message: string }}
@@ -177,7 +169,6 @@ export function registerCommandDefinitions(host, deps) {
 
 /**
  * 注册工具（模型可见层）。
- *
  * @param {object} host
  * @param {object[]} tools
  * @returns {{ ok: true, dispose: () => void } | { ok: false, code: string, message: string }}

@@ -1,21 +1,15 @@
 /**
  * 派活幂等账本 —— 同一张工单重复派活，不许产生第二个任务、第二张单。
- *
  * 依据：任务书 §三「派」与 §六 推进者（confirmed → dispatched 只由 Butler 推一次）。
- *
- * 三件事，按顺序挡住重复：
  *   1. 幂等键 = 工单 id + rev + 本批任务集（排序后）。同一键再来，直接返回上次结果。
  *   2. 工单级守卫：这张单已经成功派过，再派一律拒，并把上次的 key 一起给它对账。
  *   3. 并发守卫：同一次派活还在飞行中，第二次直接拒（retryable），不交叉建任务。
- *
- * 只做账本，不做重试、不做队列、不定时（任务书 §二.2）。
  */
 
 import { CODES, fail } from '../lib/errors.js'
 
 /**
  * 幂等键：工单 + rev + 任务集。任务集排序，保证「同一批活」算同一个键。
- *
  * @param {{ workOrderId: string, rev?: number | string, taskIds?: string[] }} input
  * @returns {string}
  */
@@ -41,12 +35,11 @@ export function createDispatchLedger(options = {}) {
   const inFlight = new Set()
 
   return {
-    /**
-     * 派活前先问一次：这张单是不是已经派成功过。
-     *
-     * @param {string} workOrderId
-     * @returns {{ ok: true } | { ok: false, code: string, message: string, dispatchedKey?: string, idempotent: true }}
-     */
+/**
+ * 派活前先问一次：这张单是不是已经派成功过。
+ * @param {string} workOrderId
+ * @returns {{ ok: true } | { ok: false, code: string, message: string, dispatchedKey?: string, idempotent: true }}
+ */
     guard(workOrderId) {
       const id = String(workOrderId ?? '').trim()
       const key = byWorkOrder.get(id)
@@ -68,13 +61,12 @@ export function createDispatchLedger(options = {}) {
       return { ok: true }
     },
 
-    /**
-     * 幂等执行：同一个键只真跑一次，后续调用返回上次结果并标 idempotent。
-     *
-     * @param {string} key
-     * @param {() => Promise<object>} run
-     * @returns {Promise<object>}
-     */
+/**
+ * 幂等执行：同一个键只真跑一次，后续调用返回上次结果并标 idempotent。
+ * @param {string} key
+ * @param {() => Promise<object>} run
+ * @returns {Promise<object>}
+ */
     async once(key, run) {
       if (results.has(key)) {
         if (logger && typeof logger.info === 'function') {

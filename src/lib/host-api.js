@@ -1,26 +1,7 @@
 /**
  * 宿主 API 薄适配层 —— 本插件唯一允许猜/碰宿主的地方。
- *
- * 取证来源（本人 t5 期间用 cordis_inspect_query(platform:"host", provider:"Service", method:"listService") 实测）：
- *   commands.register(definition: CommandDefinition): () => void
- *     CommandDefinition = { definitionId?, name, description, input?: { hint, attachments? }, recordInput?, handler(invocation) }
- *     invocation = { commandId, agent, rawInput, attachments, signal }
- *     返回 CommandResult = { kind: 'success', text? } | { kind: 'error', text }
- *   tools.register(definition: ToolDefinition, options?): () => void
- *     ToolDefinition = ToolSchema { name, description, parameters } + output { schema, render } + execute(args, exec)
- *   agentTeams.createTask(caller, request) / updateTask / listTasks / getTask（见 Service 目录）
- *   events: commands/change、tools/change
- *
  * webServer（t2 新增，取证来源 `@deepseek-ai/dsh-host-webserver/lib/types/index.d.ts`
- * 与本机 profile 实测）：
- *   register(route: WebRoute): () => void
- *     WebRoute = { kind: 'exact' | 'prefix', path: 绝对路径且无尾斜杠, handler(req, res): void | Promise<void> }
- *     handler 自己拥有整个响应生命周期（可以一直不结束，SSE 就靠这个）。
- *     重复的 (kind, path) 会抛错（code `WEB_DUPLICATE_ROUTE`，message 含 "already registered"）。
- *   能力探测用 `resolveWebServer()`：拿不到返回 undefined，调用方据此跳过而不是抛错 ——
  *   webServer 是**可选**依赖，命令行 / 测试夹具里没有它，插件其余部分必须照常装配。
- *
- * 其余模块只依赖本文件导出的函数，不直接碰 ctx.commands / ctx.tools / ctx.webServer / ctx.on。
  */
 
 import { CODES, fail } from './errors.js'
@@ -29,7 +10,6 @@ const INSPECT_HINT = 'cordis_inspect_query({ platform: "host", provider: "Servic
 
 /**
  * 取一个宿主服务：先看 host[name]，再退回 host.get(name)。
- *
  * @param {object} host
  * @param {string} name
  * @returns {object | undefined}
@@ -61,12 +41,6 @@ export function resolveService(host, name) {
 
 /**
  * 宿主 webServer 的能力声明（t2 客户端桥用）。
- *
- * 声明「本插件需要什么、拿到什么形状、缺了怎么办」，而不是只写一句 `ctx.webServer`：
- *   - `register` 的入参形状（kind/path/handler）与返回值（disposer）；
- *   - `handler` 拥有完整响应生命周期，可以保持连接不结束（SSE）；
- *   - **可选依赖**：没有 webServer 时插件照常装配，只是桥不上。
- *
  * @type {{ service: string, optional: true, methods: string[], route: object, duplicateError: string }}
  */
 export const WEBSERVER_CAPABILITY = Object.freeze({
@@ -84,10 +58,8 @@ export const WEBSERVER_CAPABILITY = Object.freeze({
 
 /**
  * 取宿主 webServer（能力探测，不作为装配前置条件）。
- *
  * 找不到 / 形状不对时返回 undefined —— 调用方据此跳过桥的注册，
  * 而不是让整个插件因为「这台机器上没有 web 宿主」装不上。
- *
  * @param {object} host
  * @returns {{ register: (route: object) => () => void } | undefined}
  */
@@ -99,7 +71,6 @@ export function resolveWebServer(host) {
 
 /**
  * 一次取齐注册面。缺任何一项都返回结构化错误，调用方据此写 DECISIONS.md 并抛出。
- *
  * @param {object} host
  * @returns {{ ok: true, commands: object, tools: object, agentTeams: object | undefined }
  *          | { ok: false, code: string, message: string, missing: string[], inspectHint: string }}
@@ -121,7 +92,6 @@ export function resolveHostApi(host) {
 
 /**
  * 把结构化失败翻成给人读的多行文本（命令返回给界面用）。
- *
  * @param {object} result
  * @returns {string}
  */
@@ -164,11 +134,6 @@ export function formatFailure(result) {
 
 /**
  * 宿主事件目录：能查到就返回事件名集合，查不到返回 null（表示「不可判定」，不是「不存在」）。
- *
- * 取证：宿主 Event 目录由 `cordis_inspect_query({ platform:'host', provider:'Event',
- * method:'listEvents' })` 暴露，运行时并不保证挂在 ctx 上。所以这里**不假装知道**：
- * 只有宿主自己给出目录（`ctx.events` / 带 `names()` 或 `has()` 的登记表）时才算数。
- *
  * @param {object} host
  * @returns {Set<string> | null}
  */
@@ -191,15 +156,9 @@ export function hostEventCatalog(host) {
 
 /**
  * 成对回收的事件订阅。
- *
- * **诚实原则（C-01 第二半）**：旧实现只要宿主有 `ctx.effect` 就返回 `ok:true` —— 事件名
- * 写错、宿主根本没这个事件、`ctx.on` 也不存在，照样「订阅成功」，调用方于是相信自己
- * 接上了终态唤醒，实际 forever 不触发。现在三道闸：
  *   1. 没 `ctx.effect` → E_HOST_API_MISSING（无法成对回收）
  *   2. 没 `ctx.on` → E_HOST_API_MISSING（根本订不上，不再静默 skip）
  *   3. 给了 `options.knownEvents`（或宿主能报出事件目录）而这个名字不在其中 →
- *      E_HOST_API_MISSING，`missing` 里带事件名，`knownEvents` 里带目录样本。
- *
  * @param {object} host
  * @param {string} event
  * @param {Function} listener
@@ -260,7 +219,6 @@ export function subscribe(host, event, listener, logger, options = {}) {
 
 /**
  * 把 `knownEvents` 归一成一个可 `has()` 的集合；没给返回 null。
- *
  * @param {string[] | (() => string[]) | undefined} knownEvents
  * @returns {Set<string> | null}
  */
@@ -272,7 +230,6 @@ function resolveKnownEvents(knownEvents) {
 
 /**
  * 取 AgentTeams 派活接口。派活前每次都要现取，不缓存（任务书 §十）。
- *
  * @param {object} host
  * @returns {{ ok: true, service: object } | { ok: false, code: string, message: string, nextStep?: object }}
  */
@@ -294,17 +251,6 @@ export function agentTeamsApi(host) {
 
 /**
  * 把一个服务挂到宿主上下文上（dev-hub 侧靠 ctx.get('pluginTeam') 取它）。
- *
- * 挂载方式**先 provide 再 set 再直接赋值**，顺序不能反过来：
- * cordis 4.0.4 的 `ctx.set(name, value)`（lib/index.js:782）要求该服务名**已经被 provide 过**，
- * 否则抛 `cannot set property "<name>" without provide`；而 `ctx.provide(name, value)`
- * （lib/index.js:800）自己就是在 fiber.effect 里声明并注册服务，正是「第一次挂上去」该用的，
- * 返回的 disposer 还能把服务注销干净。
- *
- * 早期实现先试 set，结果在真 Context 上整个 apply 直接抛错：插件一行服务都挂不上。
- *
- * 三条都不成立时返回结构化错误，不静默吞掉——服务没注册上，dev-hub 的 team 链就是断的。
- *
  * @param {object} host
  * @param {string} name
  * @param {object} service

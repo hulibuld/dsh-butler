@@ -1,9 +1,7 @@
 /**
  * 成员契约与写面互斥（captain 约束 1）。
- *
  * 成员对象只有五个键：name / role / writeScope / deliverables / acceptance。
  * 禁止任何描述性格、口吻、风格的字段——成员用契约约束，不用人格。
- *
  * writeScope 是路径前缀数组；两人前缀重叠即报 E_WRITE_SCOPE_OVERLAP。
  * 前缀按路径段比较，不做字符串包含判断（否则 plugins/dev 会误判与 plugins/dev-hub 重叠）。
  */
@@ -13,11 +11,7 @@ import { CODES, fail } from './lib/errors.js'
 /** 允许出现的成员键，多一个都算越界。 */
 export const MEMBER_KEYS = Object.freeze(['name', 'role', 'writeScope', 'deliverables', 'acceptance'])
 
-/**
- * 三档成员编制。
- *
- * path 写面互不重叠是硬要求：接管写码的人、审的人、写文档的人各拿各的目录。
- */
+/** 三档成员编制。 path 写面互不重叠是硬要求：接管写码的人、审的人、写文档的人各拿各的目录。 */
 export const TEMPLATES = Object.freeze({
   standard: [
     {
@@ -169,7 +163,6 @@ export const TEMPLATES = Object.freeze({
 
 /**
  * 把 `a/**` 或 `a/` 归一成 `a`，便于按路径段比较。
- *
  * @param {string} prefix
  * @returns {string[]}
  */
@@ -184,7 +177,6 @@ export function segmentsOf(prefix) {
 
 /**
  * 两段前缀是否重叠：一方是另一方的路径段前缀即为重叠。
- *
  * @param {string} a
  * @param {string} b
  * @returns {boolean}
@@ -200,7 +192,6 @@ export function prefixesOverlap(a, b) {
 
 /**
  * 校验一个成员对象：键集合必须是五键，类型必须对。
- *
  * @param {unknown} member
  * @returns {{ ok: true } | { ok: false, code: string, message: string, fields: Array<{path: string, problem: string}> }}
  */
@@ -229,7 +220,6 @@ export function validateMember(member) {
 
 /**
  * 写面互斥校验：任意两人前缀重叠即失败。
- *
  * @param {Array<{name: string, writeScope: string[]}>} members
  * @returns {{ ok: true, pairs: number } | { ok: false, code: string, message: string, conflicts: Array<{a: string, b: string, overlap: string}> }}
  */
@@ -258,7 +248,6 @@ export function assertWriteScopesDisjoint(members) {
 
 /**
  * 取一档编制并做完整校验。
- *
  * @param {'standard'|'slim'|'scaled'} template
  * @param {number} maxMembers
  * @returns {{ ok: true, members: object[] } | { ok: false, code: string, message: string }}

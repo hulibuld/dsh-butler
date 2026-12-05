@@ -1,38 +1,20 @@
-/**
- * 宿主侧客户端桥的装配层 —— 把六个路由挂到 `ctx.webServer` 上。
- *
- * 为什么不能用顶层 `inject`（契约 §2.5，cordis 4.0.4 实测）：
- *   `src/index.js` 的 `inject` 是**空数组**（`export const inject = []`），而 cordis 4.0.4 的
- *   `Inject.resolve` 对数组里的每个名字都按**必需**处理——没有 optional 语义。
- *   一旦把 `webServer` 写进顶层 inject，在没有 web 宿主的场景（命令行、测试夹具）里
- *   整个插件都不装配，命令与工具跟着一起消失。
- *
- *   注意别写成对象形态的 `{ optional: [] }`：`Inject.resolve` 会把它按键名当成服务名，
- *   读成一个名叫 `optional` 的**必需**服务，同样让整个插件静默装不上（t7 修的就是这个）。
- *
- * 所以走 `ctx.inject(["webServer"], callback)` 子 fiber：webServer 在时回调执行，
- * 不在时只是这条子 fiber 不跑，插件其余部分照常。
- *
- * 注册包在 `sctx.effect` 里并返回 disposer：插件卸载（或 webServer 下线）时
- * 路由被摘掉、存活 SSE 连接被 `destroy()`（不是 `end()`，理由见 events.js）。
- */
+/** 宿主侧客户端桥的装配层 —— 把六个路由挂到 `ctx.webServer` 上。 */
 
 import { CODES, fail } from '../lib/errors.js'
 import { resolveWebServer } from '../lib/host-api.js'
 import { createRateTracker } from '../host/rate-tracker.js'
 import { attachChangedChannel } from './changed.js'
 import { createEventChannel } from './events.js'
-import { BRIDGE_PATHS, advanceRoute, beaconRoute, createBridgeRoutes, sessionRoute } from './routes.js'
+import { BRIDGE_PATHS, advanceRoute, beaconRoute, bootstrapRoute, createBridgeRoutes, gateRulesRoute, imInboundRoute, imOutboundRoute, imRoute, kbAdminRoute, kbSearchRoute, sessionRoute, sessionsRoute, whoamiRoute } from './routes.js'
+import { credentialsFromEnv } from '../im/outbound/credentials.js'
+// W9：健康检查端点。handler 在 src/deploy/health.js（不归本任务改），这里只负责挂上去。
+import { buildHealth, healthRoute } from '../deploy/health.js'
 
 /** 子 fiber 的名字（出现在宿主日志里，便于定位）。 */
 export const BRIDGE_EFFECT_LABEL = 'dsh-butler: client bridge'
 
 /**
  * 注册一次；重复注册不抛错（照 `dsh-free-search` 的 registerOnce:2103）。
- *
- * 重复在两种情况下是正常的：宿主热重载时旧 fiber 还没回收、同一进程里
- * 第二次 apply。抛错会把整个装配拖死，而正确行为是「已经在了，复用」。
- *
  * @param {object} webServer
  * @param {{ kind: string, path: string, handler: Function }} route
  * @param {object} logger
@@ -54,15 +36,40 @@ function registerRouteOnce(webServer, route, logger) {
 
 /**
  * 装配客户端桥。
- *
- * 返回 `{ ok:true, dispose, paths }` 或 `{ ok:false, code, message }`。
- * 「宿主没有 ctx.inject」不是致命错误：命令行 / 测试夹具里本来就桥不上，
- * 调用方按 warn 处理即可（见 src/index.js 的接线注释）。
- *
  * @param {object} host cordis Context
  * @param {{ runtime: object, logger?: object }} options
  * @returns {{ ok: true, dispose: () => void, paths: string[] } | { ok: false, code: string, message: string }}
  */
+/**
+ * 装配时刻：`/health` 的 uptime 从这个时刻起算。
+ *
+ * 放模块级而不是每次请求取 `Date.now()`：uptime 的语义是「这个进程活了多久」，
+ * 每次请求现取的话它会恒为 0，而 0 会被监控读成「刚重启」——
+ * 那正是「一个指标恒等于某个值」的失效形状。
+ */
+const BOOTED_AT = Date.now()
+
+/**
+ * 组装一次 `/health` 的响应体。
+ *
+ * 三个字段的出处都是实的，没有一个是编的：
+ *   uptime  ← BOOTED_AT 到现在的差（buildHealth 内部算）
+ *   version ← runtime.pluginVersion（读不到就是 'unknown'，不编一个版本号）
+ *   ok      ← buildHealth 判「进程活着且认证配置自洽」
+ *
+ * @param {object} runtime
+ * @returns {object}
+ */
+function buildHealthPayload(runtime) {
+  const auth = runtime && runtime.config && runtime.config.auth ? runtime.config.auth : undefined
+  return buildHealth({
+    startedAt: BOOTED_AT,
+    now: Date.now(),
+    version: runtime && typeof runtime.pluginVersion === 'string' ? runtime.pluginVersion : '',
+    auth,
+  })
+}
+
 export function applyClientBridge(host, { runtime, logger }) {
   if (!host || typeof host.inject !== 'function') {
     return fail(CODES.HOST_API_MISSING, '宿主没有 ctx.inject，客户端桥挂不上（webServer 依赖无法声明）。', {
@@ -104,10 +111,87 @@ export function applyClientBridge(host, { runtime, logger }) {
       // 连带打乱那组被钉死的条数/顺序断言。三个单独注册的端点在这里排成
       // /advance（看板写口）、/beacon（诊断旁路）、/session（会话写口）。
       routes.push({ kind: 'exact', path: BRIDGE_PATHS.session, handler: sessionRoute({ runtime }) })
+      // 设置页的 IM 一栏（/im）只读：把 im-connect 的渠道配置与元数据原样搬出来。
+      // 也和上面三条一样单独注册 —— 它不属于「与客户端卡片一一对应的读端点表」。
+      routes.push({ kind: 'exact', path: BRIDGE_PATHS.im, handler: imRoute({ env: process.env }) })
+      // 首启自检（/bootstrap）：设置文件在哪、Butler 工作区建了没、superagent 装没装。
+      // 幂等只读，界面可以在每次打开引导时都问一遍。
+      routes.push({ kind: 'exact', path: BRIDGE_PATHS.bootstrap, handler: bootstrapRoute({ runtime, env: process.env }) })
+      // 身份自证（/whoami）：服务端说你是谁。客户端**不许**自己回答"我是哪个岗位"——
+      // 岗位来自 localStorage 时，改一行就能给自己换岗位，而界面会照着换。
+      routes.push({ kind: 'exact', path: BRIDGE_PATHS.whoami, handler: whoamiRoute({ runtime }) })
+      // 知识库检索（/kb/search）：白名单在服务端从岗位推出来，请求体里没有 collections。
+      // 检索器实例由宿主注入（runtime.retriever）；没有就回「未接入」而不是空结果。
+      routes.push({
+        kind: 'exact',
+        path: BRIDGE_PATHS.kbSearch,
+        handler: kbSearchRoute({ runtime, retriever: runtime?.retriever }),
+      })
+      // IM 入站（/im/inbound/<platform>）：三家平台共用一条 handler。
+      //
+      // 用 prefix 而不是三条 exact：`kind: 'prefix'` 让尾段的平台名成为参数，
+      // 而"平台名白名单"这件事由 handleInbound 自己判（认不出的平台名回 400）。
+      // 三条 exact 会让"先验签再反查"这条顺序有三份要维护。
+      //
+      // **零轮询**：这条端点只在平台推请求时被调用，没有任何周期性任务。
+      const inbound = imInboundRoute({ runtime, env: process.env })
+      routes.push({
+        kind: 'prefix',
+        path: `${BRIDGE_PATHS.im}/inbound`,
+        handler: (req, res) => {
+          const url = typeof req?.url === 'string' ? req.url : ''
+          const tail = url.split('?')[0].slice(`${BRIDGE_PATHS.im}/inbound`.length)
+          const platform = tail.replace(/^\/+/, '').split('/')[0]
+          return inbound(req, res, platform)
+        },
+      })
+      // ── W0 预留面的四条端点（返回 501）──
+      //
+      // 放在这一批的最后、且与上面分开写：它们不是「与客户端卡片对应的读端点」，
+      // 也不是业务写口，而是给后面几件功能占的位置。分开写让读代码的人一眼看出
+      // 「这四条现在什么都不做」。
+      routes.push({ kind: 'exact', path: BRIDGE_PATHS.kbAdmin, handler: kbAdminRoute() })
+      // 出站要两样东西：出站器 + 各平台凭据。少任何一样都发不出去，
+      // 而且少凭据时 adapter 会回它自己的 `E_*_NO_TOKEN`（那个码是对的：
+      // 「没配凭据」而不是「webhook 格式不对」）。
+      //
+      // 凭据只从环境变量来，不进 config、不进 patch、不进日志 ——
+      // 理由见 src/im/outbound/credentials.js 文件头（三个选项逐一试过）。
+      routes.push({
+        kind: 'exact',
+        path: BRIDGE_PATHS.imOutbound,
+        handler: imOutboundRoute({
+          outbound: runtime?.outbound,
+          credentials: credentialsFromEnv(process.env),
+        }),
+      })
+      routes.push({ kind: 'exact', path: BRIDGE_PATHS.gateRules, handler: gateRulesRoute() })
+      routes.push({ kind: 'exact', path: BRIDGE_PATHS.sessions, handler: sessionsRoute() })
+      // 健康检查（根路径 /health）：**不经过 guard()**，因为 guard 只收 POST，
+      // 而探针发的是 GET。这也是它必须自己判方法的原因（healthRoute 内部已判，
+      // 非 GET/HEAD 回 405 + Allow）。
+      //
+      // 它的准入靠 `src/auth/middleware.js:60` 的 EXEMPT_PATHS 精确匹配，
+      // 不靠 loopback 围栏 —— 探针可能从容器网络、Caddy、k8s 来。
+      routes.push({
+        kind: 'exact',
+        path: BRIDGE_PATHS.health,
+        handler: healthRoute({
+          payload: () => buildHealthPayload(runtime),
+        }),
+      })
+
       const disposers = routes.map((route) => registerRouteOnce(webServer, route, logger))
-      // 日志里把 /events 标成 GET，其余是 POST —— 这是六个端点唯一的方法差异。
+      // 日志里标明方法：读端点（/events、/im）是 GET，其余是 POST。
+      // 两张名单都从 BRIDGE_PATHS 取，不另写一份字符串数组。
+      const getPaths = new Set([
+        BRIDGE_PATHS.events,
+        BRIDGE_PATHS.im,
+        // 占位端点里 get-only 的那条也按 GET 记，免得日志把它说成 POST。
+        BRIDGE_PATHS.sessions,
+      ])
       const described = routes
-        .map((route) => `${route.path === BRIDGE_PATHS.events ? 'GET' : 'POST'} ${route.path}`)
+        .map((route) => `${getPaths.has(route.path) ? 'GET' : 'POST'} ${route.path}${route.kind === 'prefix' ? '/*' : ''}`)
         .join('、')
       logger?.info?.(`客户端桥已挂上：${described}`)
 

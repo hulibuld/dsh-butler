@@ -1,24 +1,6 @@
 /**
  * 工单落盘与锁 —— work-order-store 的 IO 层。
- *
- * 职责边界（t7 review finding「单文件职责混杂」的收口）：
- *   - 本文件只管「怎么把一版快照安全地放上磁盘、怎么把它读回来、怎么互斥」；
- *   - 状态迁移、推进者校验、字段补齐、记忆编排，全在 `work-order-store.js`；
  *   - 契约表（TRANSITIONS / PROMOTERS / TIME_THRESHOLDS / 16 字段）一份都不许出现在本文件。
- *
- * 落盘形状（任务书 §六 第 58 行，`$DSH_HOME/butler/work_orders/`）：
- *
- *   <root>/<id>/index.json   当前 rev 指针：{ id, rev, status, updated_at, schema_version, snapshot }
- *   <root>/<id>/<rev>.json   每版一份完整快照（只写不改）
- *   <root>/<id>/.lock        写入期间的锁文件
- *
- * 两段语义：先落 `<rev>.json`（临时文件 + rename），再原子换 `index.json`。
- * 中途崩掉只会留下一个没人指向的孤儿快照；`index.json` 永远指向一份完整快照，
- * 读的时候只认 `index.json` 指的那一版，孤儿快照当不存在。
- *
- * 锁：`open(path, 'wx')` 是跨进程互斥的唯一依据；等锁**不再睡满 2 秒**。
- * 默认最多等 120ms（每 5ms 试一次），拿不到就立刻返回结构化失败、让调用方重试；
- * 需要严格不阻塞时传 `lockWaitMs: 0`，一次都不睡。残留锁（进程被杀）超过 30s 直接抢。
  */
 
 import {
@@ -73,7 +55,6 @@ function lockHolder(lockPath) {
 
 /**
  * 在锁内执行一段同步写操作。
- *
  * @param {string} directory 单张工单的目录
  * @param {() => unknown} run
  * @param {{ waitMs?: number, retryMs?: number, staleMs?: number }} [options]
@@ -195,7 +176,6 @@ export function atomicWriteJson(path, value) {
 /**
  * 造一个 IO 门面。`root === ''` 时全部方法都退化成内存态（写返回 written:false），
  * 但**不在这里决定要不要内存态**——那是 store 的装配策略（见 createWorkOrderStore）。
- *
  * @param {{ root?: string, logger?: object, lockWaitMs?: number, lockRetryMs?: number, lockStaleMs?: number }} [options]
  */
 export function createWorkOrderIo(options = {}) {
@@ -259,16 +239,11 @@ export function createWorkOrderIo(options = {}) {
     }
   }
 
-  /**
-   * 读一张单，并把「为什么读不出来」一起带回来（t17 / F-12）。
-   *
-   * 旧实现把两类失败都吞成 null：index.json 读不出来（连 warn 都没有），以及 index 指的
-   * <rev>.json 读不出来（只 warn 后返回 null）。调用方拿到 null 无从分辨「这单不存在」和
-   * 「这单在盘上但读不出来」，list() 就把后者呈现成「没有」——这就是 F-12 一直没关闭的原因。
-   *
-   * @param {string} id
-   * @returns {{ ok: true, record: object } | { ok: false, code: string, message: string }}
-   */
+/**
+ * 读一张单，并把「为什么读不出来」一起带回来（t17 / F-12）。
+ * @param {string} id
+ * @returns {{ ok: true, record: object } | { ok: false, code: string, message: string }}
+ */
   const readFromDiskDetailed = (id) => {
     if (root === '') {
       return { ok: false, code: 'E_WORK_ORDER_MEMORY_ONLY', message: '这个 store 是纯内存模式，没有落盘根可读。' }
@@ -304,10 +279,7 @@ export function createWorkOrderIo(options = {}) {
     }
   }
 
-  /**
-   * 只认 index.json 指的那版快照；读不出来返回 null（调用方决定是 404 还是跳过）。
-   * 需要分辨失败原因时用 readFromDiskDetailed。
-   */
+/** 只认 index.json 指的那版快照；读不出来返回 null（调用方决定是 404 还是跳过）。 需要分辨失败原因时用 readFromDiskDetailed。 */
   const readFromDisk = (id) => {
     const detailed = readFromDiskDetailed(id)
     if (detailed.ok === true) return detailed.record
@@ -323,11 +295,10 @@ export function createWorkOrderIo(options = {}) {
       .map((entry) => entry.name)
   }
 
-  /**
-   * 装配时把盘上的工单读进给定 Map（磁盘是真源，内存是缓存）。
-   *
-   * @param {Map<string, object>} records
-   */
+/**
+ * 装配时把盘上的工单读进给定 Map（磁盘是真源，内存是缓存）。
+ * @param {Map<string, object>} records
+ */
   const hydrate = (records) => {
     if (root === '') return { ok: true, loaded: 0, mode: 'memory' }
     let ids = []

@@ -1,19 +1,12 @@
 /**
  * 命令元数据表 + 帮助渲染 —— 单包唯一真源。
- *
- * 三个命令共用一个插件：
- *   /dev-hub            路由到六条链（只判定，不实现）
- *   /dsh-plugin-team    任务书与团队编排（七个动作）
- *   /butler             管家一屏入口（面板 / 自动动作 / 四个短写）
- *
- * t35 合并要点：
  *   1. 两个命令的元数据在同一张表里，帮助只从这张表 + ROUTES + 阶段表渲染。
  *   2. 每个 CommandDef 带 `parse`（各自 rawInput 解析）与 `handler` 适配器；
- *      适配器负责把宿主传进来的 invocation 归一成 handler 需要的 input。
  *   3. 不引任何命令框架：帮助文本由 renderHelp 生成。
  */
 
-import { ROUTES } from '../services/router.js'
+import { renderHelpChainSection } from '../services/chain-catalog.js'
+import { ALL_ROUTES } from '../services/router.js'
 import { renderStageTable } from '../stages.js'
 import { hubHandler, parseInvocation as parseHubInput } from './dev-hub.js'
 import { teamHandler, parseInvocation as parseTeamInput } from './dsh-plugin-team.js'
@@ -21,7 +14,6 @@ import { butlerHandler, parseInvocation as parseButlerInput } from './butler.js'
 
 /**
  * 把宿主 invocation 归一成 handler 需要的 input：有 rawInput 就先解析，已解析的直接用。
- *
  * @param {(rawInput: string) => object} parse
  * @param {object} invocationOrInput
  * @returns {object}
@@ -163,18 +155,19 @@ export const COMMANDS = [
   {
     id: '/butler',
     name: 'butler',
-    usage: '/butler [<一句话> | dashboard | show <id> | pin <id> | unpin <id> | cleanup | doctor]',
+    usage: '/butler [<一句话> | dashboard | cost | show <id> | pin <id> | unpin <id> | cleanup | doctor]',
     summary:
-      '管家一屏入口：不带参数看全部工单（状态翻成人话、按需要你动手与钉住优先排序）；带一句话直接开工（不传 --action 时按状态自动判定）；show / pin / unpin / cleanup 是四个高频动作的短写；doctor 自检桌面使用说明文件在不在、加 --rewrite-guide 重写一份。界面上的「默认模型 + 思考档位」由客户端存进 `/api/dsh-butler/settings`（与 work_orders 同级的 settings.json），建子会话时读它填 agentOptions。不建远端、不 git push、不发 npm。',
+      '管家一屏入口：不带参数看全部工单（状态翻成人话、按需要你动手与钉住优先排序）；带一句话直接开工（不传 --action 时按状态自动判定）；show / pin / unpin / cleanup 是四个高频动作的短写；cost 按角色/工单/天三个维度报成本账；doctor 自检桌面使用说明文件在不在、加 --rewrite-guide 重写一份。界面上的「默认模型 + 思考档位」由客户端存进 `/api/dsh-butler/settings`（与 work_orders 同级的 settings.json），建子会话时读它填 agentOptions。不建远端、不 git push、不发 npm。',
     args: [{ name: 'text', type: 'string', required: false, description: '一句话目标，或 show / pin / unpin / cleanup <id> / doctor [--rewrite-guide]' }],
     options: [],
-    subcommands: ['dashboard', 'show', 'pin', 'unpin', 'cleanup', 'doctor'],
+    subcommands: ['dashboard', 'cost', 'show', 'pin', 'unpin', 'cleanup', 'doctor'],
     examples: [
       '/butler',
       '/butler 做一个把剪贴板历史变成搜索面板的插件',
       '/butler show wo-1',
       '/butler pin wo-1',
       '/butler dashboard',
+      '/butler cost',
       '/butler cleanup',
       '/butler doctor',
       '/butler doctor --rewrite-guide',
@@ -187,7 +180,6 @@ export const COMMANDS = [
 
 /**
  * 从元数据 + 六条链 + 阶段表渲染帮助文本。
- *
  * @param {CommandDef[]} [defs]
  * @returns {string}
  */
@@ -225,14 +217,13 @@ export function renderHelp(defs = COMMANDS) {
     lines.push('')
   }
 
-  // 六条链的表格由 ROUTES 单点渲染：改路由只改 router.js。
-  lines.push('六条链（你说什么 → 走哪条 → 加载哪个 skill → 产出 → 副作用）：')
-  for (const route of ROUTES) {
-    lines.push('')
-    lines.push(`  ${route.chain}   [${route.sideEffect}]`)
-    lines.push(`    你说：${(route.examples || []).join(' / ') || route.keywords.slice(0, 3).join(' / ')}`)
-    lines.push(`    走：${route.skill}    产出：${route.produce}`)
-  }
+  // 链清单由 chain-catalog 单点渲染：改路由只改 router.js，两处文案跟着变。
+  //
+  // 标题从「六条链」改成「十条链」不是换个数字：这个数必须能被 grep 对上，
+  // 否则下一个人加链时又要回来数一遍。`tests/suite-im.mjs` 钉着
+  // 「标题里的条数 === ALL_ROUTES.length」。
+  lines.push(`${ALL_ROUTES.length} 条链（你说什么 → 走哪条 → 加载哪个 skill → 产出 → 副作用）：`)
+  for (const line of renderHelpChainSection()) lines.push(line)
   lines.push('')
 
   lines.push(renderStageTable())

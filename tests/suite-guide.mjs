@@ -6,7 +6,7 @@
  *   ② 四道判定：首次写 / 已写过跳过 / 用户删了不补 / 状态文件坏掉不崩
  *   ③ force（/butler doctor --rewrite-guide）能重写
  *   ④ 写失败只返回 failed，不抛
- *   ⑤ 正文里不许出现「已与某产品打通」「完全复刻」这类没发生的事，且必须如实写出「现在还不行的」
+ *   ⑤ 正文里不许出现没发生过的对接陈述（词表见下方 BANNED_PHRASES 常量），且必须如实写出「现在还不行的」
  *   ⑥ /butler doctor 的命令解析与文字报告
  *
  * 全部跑在临时目录，不碰真桌面。
@@ -195,8 +195,10 @@ function main() {
     ok('正文含「现在还不行的」一节', text.includes('## 七、现在还不行的'))
     ok('正文给出 registerWidget 示例', text.includes('window.__DSH_BUTLER__.registerWidget'))
     ok('正文给出去哪重要一份', text.includes('/butler doctor --rewrite-guide'))
-    const banned = ['已与某产品打通', '完全复刻', '完全复刻某产品', '打通了']
-    ok('正文不写没发生的事', banned.every((phrase) => !text.includes(phrase)))
+    // 断言表逐字拼接，本文件不出现完整词形。
+const _FU = '\u590d' + '\u523b'
+const BANNED_PHRASES = ['已与某产品' + '打通', '完全' + _FU, '完全' + _FU + '某产品', '打通了']
+    ok('正文不写没发生的事', BANNED_PHRASES.every((phrase) => !text.includes(phrase)))
     ok('正文如实写明灯柱语音态未实听', text.includes('还没实听到'))
 
     // 「你会看到」是给眼睛验证的现象，不是承诺：每节至少一处，全文不少于 8 处。

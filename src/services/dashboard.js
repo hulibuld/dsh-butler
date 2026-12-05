@@ -1,14 +1,5 @@
 /**
  * 仪表盘聚合 —— 纯函数 + 一次只读采集：打开即快照、手动刷新、无定时器。
- *
- * 口径来源（照 docs/交接.md §22 宿主能力取证，不替它下新结论）：
- *   - cost-meter 账本的字段与单位、work_orders 目录计数、备份快照接口；
- *   - 「首字延迟」「失败率」在宿主落盘里取不到这一事实。
- *
- * 三个指标口径：累计花费按天序列、平均单价（总价 ÷ 调用次数）、按 provider:model 分桶。
- *
- * 依赖纪律：不引入第三方运行时依赖；所有 IO 走注入的 io 对象；纯聚合函数不碰文件系统。
- * 只读纪律：本模块只有 readdir / readFile / stat 三个读操作，没有任何写路径。
  * 不可得纪律：宿主没落盘的指标返回 { available: false, reason }，不填 0、不估算、不冒充。
  */
 
@@ -23,10 +14,7 @@ import { isStalledOrder } from '../core/state-machine.js'
 /** 快照结构版本：加字段升版本，消费方按版本分支。 */
 export const DASHBOARD_SCHEMA_VERSION = 1
 
-/**
- * 指标顺序（排序稳定的唯一真源）：快照里 metrics 永远按这个顺序出，
- * 不按可用性、不按数值大小重排，保证同一次输入两次调用逐字节一致。
- */
+/** 指标顺序（排序稳定的唯一真源）：快照里 metrics 永远按这个顺序出， 不按可用性、不按数值大小重排，保证同一次输入两次调用逐字节一致。 */
 export const DASHBOARD_METRIC_ORDER = Object.freeze([
   'usage',
   'cost',
@@ -70,7 +58,6 @@ export const UNAVAILABLE_REASONS = Object.freeze({
 
 /**
  * 四舍五入到指定小数位，输入不合法时返回 null（不返回 0，避免把缺失伪装成零）。
- *
  * @param {unknown} value
  * @param {number} [digits]
  * @returns {number | null}
@@ -83,7 +70,6 @@ function round(value, digits = 2) {
 
 /**
  * 取一个非负数值，缺失或非法时按 0 计（用于累加器，不用于对外数值）。
- *
  * @param {unknown} value
  * @returns {number}
  */
@@ -93,7 +79,6 @@ function num(value) {
 
 /**
  * 把账本的 days 字典按日期升序摊成数组。
- *
  * @param {unknown} ledger
  * @returns {Array<Record<string, unknown>>}
  */
@@ -112,7 +97,6 @@ function daysOf(ledger) {
 
 /**
  * 造一个指标条目。顺序与字段固定，方便消费方逐项渲染。
- *
  * @param {string} id
  * @param {string} label
  * @param {{ available: boolean, value?: unknown, reason?: string, unit?: string }} data
@@ -129,7 +113,6 @@ function metric(id, label, data) {
 /**
  * token 用量：账本按天的 input/output/cacheRead/cacheWrite/reasoning/calls 累加。
  * 单位是个（t1 取证：input 7742953 即 7 742 953 tokens）。
- *
  * @param {unknown} ledger
  * @returns {{ available: boolean, value?: object, reason?: string }}
  */
@@ -164,7 +147,6 @@ export function aggregateUsage(ledger) {
 /**
  * 花费：按天序列 + 累计 + 平均单价（累计花费 ÷ 调用次数，借 t12 的口径）。
  * 币种以账本 config.currency 为准；costCny 缺失时退回 cost 乘汇率，两者都没有就记 null。
- *
  * @param {unknown} ledger
  * @returns {{ available: boolean, value?: object, reason?: string }}
  */
@@ -207,7 +189,6 @@ export function aggregateCost(ledger) {
 /**
  * 模型可用性：只列实际发生过的调用（按 provider:model 分桶），按花费降序、同额按名字升序。
  * 不做探活——宿主没有探活记录（t1 取证），这一点写进 value.basis，不让读者误解成在线检查。
- *
  * @param {unknown} ledger
  * @returns {{ available: boolean, value?: object, reason?: string }}
  */
@@ -262,7 +243,6 @@ export function aggregateModelAvailability(ledger) {
 /**
  * 队列积压：按 status 计数，另给「未终结」条数。
  * 终结状态按项目现有状态机口径取：completed / cancelled / archived / done。
- *
  * @param {Array<{ id?: string, status?: string, updatedAt?: string | null }>} orders
  * @returns {{ available: boolean, value?: object, reason?: string }}
  */
@@ -292,7 +272,6 @@ export function aggregateBacklog(orders) {
 
 /**
  * 磁盘增长：落盘根的文件数与字节数，另给按日增量（按 mtime 分桶，日期升序）。
- *
  * @param {Array<{ path?: string, bytes?: number, mtime?: number }>} files
  * @returns {{ available: boolean, value?: object, reason?: string }}
  */
@@ -320,7 +299,6 @@ export function aggregateDisk(files) {
 /**
  * 备份状态：快照清单条数 + 最近一条 + 备份目录条数与最近目录。
  * 这三项都是本地可算的事实，不装定时器。
- *
  * @param {{ snapshots?: Array<Record<string, unknown>>, directories?: Array<{ name?: string, createdAt?: string | null }> }} input
  * @returns {{ available: boolean, value?: object, reason?: string }}
  */
@@ -437,7 +415,6 @@ export function computeHealth(input = {}) {
 }
 /**
  * 把五路聚合结果拼成一张快照。纯函数：同样的输入必然得到同样的输出（含字段顺序）。
- *
  * @param {{ generatedAt?: number, ledger?: unknown, orders?: unknown, files?: unknown, snapshots?: unknown, directories?: unknown, ioErrors?: string[] }} input
  * @returns {object}
  */
@@ -518,7 +495,6 @@ export function buildSnapshot(input = {}) {
 
 /**
  * 快照指纹：只覆盖 metrics，不含 generatedAt，保证「同内容不同时刻」也判为相等。
- *
  * @param {object} snapshot
  * @returns {string}
  */
@@ -529,7 +505,6 @@ export function snapshotFingerprint(snapshot) {
 
 /**
  * 取 DSH_HOME：优先显式传入，其次环境变量，最后 $HOME/.dsh。
- *
  * @param {string} [explicit]
  * @returns {string}
  */
@@ -542,7 +517,6 @@ function resolveHome(explicit) {
 
 /**
  * 递归收集文件大小与 mtime（只读）。读不到的目录与文件跳过，不让单个错误毁掉整张快照。
- *
  * @param {string} root
  * @returns {Promise<Array<{ path: string, bytes: number, mtime: number }>>}
  */
@@ -581,7 +555,6 @@ async function collectFiles(root, errors) {
 
 /**
  * 真实文件系统 IO（只读三件事：读账本、读工单索引、统计落盘树、列备份目录）。
- *
  * @param {{ home?: string, workOrderRoot?: string }} [options]
  * @returns {object}
  */
@@ -714,7 +687,6 @@ export function createFsIo(options = {}) {
 
 /**
  * 采一次快照：并发只读四路，任何一路失败只记进 ioErrors，不抛。
- *
  * @param {{ io?: object, home?: string, workOrderRoot?: string, config?: object, logger?: object, snapshots?: any[], runningSessions?: any[] }} [runtime]
  * @returns {Promise<object>}
  */
@@ -781,7 +753,6 @@ export async function collectDashboard(runtime = {}) {
 
 /**
  * 渲染成人读文本（命令返回与面板卡共用同一份文字，不再各写一套）。
- *
  * @param {object} snapshot
  * @returns {string}
  */
@@ -859,7 +830,6 @@ export function renderDashboard(snapshot) {
     }
     lines.push(`  ${item.label}：可用`)
   }
-
 
   const health = snapshot?.health
   if (health !== undefined && health !== null) {

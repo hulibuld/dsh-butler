@@ -1,15 +1,6 @@
 /**
  * 落盘根的推导 —— 任务书 §六 第 62 行。
- *
- * 落盘根固定为 `$DSH_HOME/butler/work_orders/`，形状：
- *   <root>/<id>/index.json   当前 rev 指针（只指、不存正文）
- *   <root>/<id>/<rev>.json   每版一份完整快照
- *   <root>/<id>/.lock        锁文件（写入期间存在）
- *   <root>/memory.json       最小任务记忆（只含 must_hold / not_doing）
- *
- * 三条规则：
  *   1. **不许静默退化**（t1 架构文档 G-2）：派生不出来就明说 `source: 'none'`，
- *      由调用方决定是「装配失败」还是「显式内存态」，不在本文件里偷偷当内存跑。
  *   2. 配置值优先于环境变量；环境变量只用于确定默认值。
  *   3. 派生的每一段都不许含分隔符残留，避免 ../ 逃逸。
  */
@@ -28,7 +19,6 @@ export const STORE_FILES = Object.freeze({
 
 /**
  * 从配置与环境派生落盘根。
- *
  * @param {{ configured?: string, env?: Record<string, string | undefined> }} [input]
  * @returns {{ ok: true, root: string, source: 'config' | 'dsh_home' } | { ok: false, code: string, message: string, source: 'none' }}
  */
@@ -61,12 +51,7 @@ export function resolveWorkOrderRoot(input = {}) {
 
 /**
  * 诊断用：把落盘根与它下面现有工单数报出来（只读，不建目录）。
- *
  * readdir 失败**不许空 catch 吞掉**（t7 review finding）：吞掉之后 `describe()` 会
- * 报「下面 0 张单」，把一个读不出来的目录说成空目录。这里改成显式降级：
- *   - 返回值带 `degraded: { code, message }`，`workOrders` 保持 `[]` 但 `listable: false`；
- *   - 同时调 `options.logger.warn` 记一条，让日志里也有痕。
- *
  * @param {string} root
  * @param {(path: string) => string[]} listDirs 注入一个 readdirSync 包装，保持本文件纯函数
  * @param {{ source?: 'config' | 'dsh_home' | 'none', logger?: { warn: (m: string) => void } }} [options]

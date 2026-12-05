@@ -1,9 +1,7 @@
 /**
  * 派活前重探账本 —— 每次派活都要留一条「什么时候探的、探出什么」。
- *
  * 依据：任务书 §十「每次派活前重探一次 AgentTeams，不只启动时」。
  * 只读探测：不建团队、不改状态、不缓存「不可用」。
- *
  * 这里不自己探测：探测函数由 services/host-probe.js 提供（唯一一份），本文件只负责
  * 「调用时机 + 记录 + 写日志」，这样账本可以在没有宿主的情况下用假探测函数验证。
  */
@@ -19,7 +17,6 @@ export const PROBE_LEDGER_LIMIT = 50
 
 /**
  * 造一个重探账本。
- *
  * @param {{ logger?: object, now?: () => string, probe?: (host: object) => object, limit?: number }} [options]
  * @returns {{ beforeDispatch: (host: object, extra?: object) => Promise<object>, records: () => object[], last: () => object | undefined, toJsonl: () => string }}
  */
@@ -33,13 +30,12 @@ export function createProbeLedger(options = {}) {
   const records = []
 
   return {
-    /**
-     * 派活前调用一次。成功返回记录，失败返回结构化错误（带上这次的时间与记录）。
-     *
-     * @param {object} host
-     * @param {{ route?: string, workOrderId?: string }} [extra]
-     * @returns {Promise<object>}
-     */
+/**
+ * 派活前调用一次。成功返回记录，失败返回结构化错误（带上这次的时间与记录）。
+ * @param {object} host
+ * @param {{ route?: string, workOrderId?: string }} [extra]
+ * @returns {Promise<object>}
+ */
     async beforeDispatch(host, extra = {}) {
       const at = now()
       const route = typeof extra.route === 'string' && extra.route.trim() !== '' ? extra.route.trim() : 'agentTeams.createTask'

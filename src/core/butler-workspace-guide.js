@@ -1,23 +1,9 @@
 /**
  * Butler 工作区说明 —— 必加②「Butler 主会话首启引导」。
- *
- * 为什么要有它：Butler 主会话（用户直接对话的那个会话）本身没有「我是谁、什么时候派活、
- * 交底要带什么」这套规矩。宿主侧的 `dsh-agent-instructions` 会把工作区根目录的
- * `AGENTS.md` 自动注入到该工作区所有会话，所以往 Butler 工作区放一份就够了 ——
- * 零客户端代码、不扩注入面、用户还能自己改。
- *
- * 路径怎么定：默认工单落盘根是 `$DSH_HOME/butler/work_orders`，Butler 工作区是它的
- * **上上级同级的兄弟目录** `$DSH_HOME/butler-workspace`。不猜 HOME、不扫盘，
- * 派生不出来就什么都不做（见下面第 3 条）。
- *
- * 四条规则：
  *   1. 只在文件**不存在**时写一次（mkdirSync 递归建目录后写）
  *   2. 文件已存在就跳过，一个字节都不改 —— 用户改过的版本绝不能被覆盖。
- *      文件本身即是标记，不再另存 state.json 标记位。
  *   3. 落盘根为空或派生不出目录 → skipped，连目录都不建
  *   4. 写失败只返回 failed + reason，只 warn、不抛、不阻断装配
- *
- * 全部副作用可注入，能在临时目录里验，不会往测试机上写东西。
  */
 
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
@@ -34,12 +20,8 @@ export const AGENTS_GUIDE_VERSION = 3
 
 /**
  * Butler 工作区目录：工单落盘根的**上两级**再拼 `butler-workspace`。
- *
  * `$DSH_HOME/butler/work_orders` → dirname → `$DSH_HOME/butler` → dirname → `$DSH_HOME`
  * → join → `$DSH_HOME/butler-workspace`。
- *
- * 拿不到落盘根就返回空串：不退回 HOME、不猜路径 —— 猜错会把说明写进别人的工作区。
- *
  * @param {string} workOrderRoot
  * @returns {string}
  */
@@ -50,15 +32,7 @@ export function butlerWorkspaceDir(workOrderRoot) {
 
 /**
  * 说明正文。
- *
  * 只写「确实是这样」的规矩，不写没发生的事。五条语义缺一不可：
- * 身份与边界 / 按工作量决定 / 活大了才分 / 交底带全且不放权 / 收据不等于完成。
- *
- * 每节末尾那段「**你会看到什么**」是给人认路的：规矩讲的是该怎么做，
- * 这一段讲「照做之后界面上会出现什么东西」，出问题时能拿它对照 ——
- * 比如单子停在「执行中」迟迟没消息，是正常等待，不是坏了。
- * 加这一段时版本号要从 1 抬到 2（v1 已经写进过用户的工作区，内容变了得能分辨）。
- *
  * @param {{ version?: number }} [meta]
  * @returns {string}
  */
@@ -119,14 +93,7 @@ export function buildAgentsText(meta = {}) {
 
 /**
  * 总入口：把工作区说明放到该放的位置。
- *
- * 不抛异常：装配期任何失败都只记一条 warn，插件其余部分照常。
- *
  * @param {{
- *   workOrderRoot: string,
- *   logger?: { warn: Function, info?: Function },
- *   version?: number,
- * }} options
  * @returns {{ action: 'wrote' | 'skipped' | 'failed', file: string, reason?: string, message?: string }}
  */
 export function ensureButlerAgents(options) {

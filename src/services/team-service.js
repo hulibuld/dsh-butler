@@ -18,6 +18,10 @@ import { REVIEW_CHECKLIST_PATH, renderStageTable, validateStageArtifacts } from 
 import { probeAgentTeams } from './host-probe.js'
 import { budgetAttention } from './attention-budget.js'
 import { describeIllegalTransition, isStalledOrder } from '../core/state-machine.js'
+import { recordAudit } from '../core/audit.js'
+import { gateFor } from '../core/permission.js'
+import { gateFailure } from '../org/contract.js'
+import { ROLE_IDS, composeRole } from '../org/matrix.js'
 import { emitChanged } from '../web/changed.js'
 
 /**
@@ -150,6 +154,231 @@ export function createTeamService(deps) {
 
   const maxMembers = config.teams.maxMembers
   const confirmMax = config.teams.confirmMax
+  /**
+   * 权限档位的真实来源。
+   *
+   * 这一格过去只被 config.js 拿去做枚举校验，算出来的三档没有任何调用方——
+   * 也就是说 `butler.permission.mode` 改成 full 还是 readonly，行为一模一样。
+   * 现在从这里读一次，交给 `permissionGate`，再由写入口逐次判。
+   *
+   * 取不到就落 normal：不猜「这台机器是全权限」。猜 full 的后果是
+   * 「配置抄漏一行，插件默认放开所有动作」。
+   */
+  const permissionMode = typeof config?.butler?.permission?.mode === 'string' ? config.butler.permission.mode : 'normal'
+
+  /**
+   * 本机绑定的岗位。
+   *
+   * 为什么岗位来自配置而不是请求：请求里的身份是**客户端可改**的，
+   * 拿它做权限等于没有权限（改一行 localStorage 就是老板）。配置是运维侧写下的，
+   * 一个进程 / 一台机器绑一个岗位——这是「机房常驻、单实例」形态下的正确粒度。
+   *
+   * 空串 = 没配岗位。这时走**不带 role 的老路径**，行为与本版之前完全一致。
+   * 不编一个默认岗位（比如 owner）——那会让「没配」静默变成「全权限」。
+   */
+  // 两个来源，优先用装配期注入的那份（测试与多岗位部署走它），其次读配置。
+  // 注入优先的理由：配置是「这台机器」的，注入了说明调用方明确指定了「这一次是谁」。
+  const injectedRoleId = typeof deps.roleId === 'string' && deps.roleId.trim() !== '' ? deps.roleId.trim() : ''
+  const configuredRoleId = injectedRoleId !== ''
+    ? injectedRoleId
+    : typeof config?.butler?.permission?.role === 'string' && config.butler.permission.role.trim() !== ''
+      ? config.butler.permission.role.trim()
+      : ''
+
+  /**
+   * 岗位对象：配了才组，组不出来就当没配。
+   *
+   * 组不出来（比如配了个不在册的 id）时**不静默退回无岗位**——
+   * 那会把「配错」变成「不判」。这里留一个显式失败，让第一次请求就报出来。
+   */
+  const configuredRole = (() => {
+    if (configuredRoleId === '') return null
+    const composed = composeRole(configuredRoleId, { permissionMode })
+    return composed.ok ? composed.role : { invalid: true, id: configuredRoleId }
+  })()
+
+  /**
+   * 父会话传下来的岗位（自己没岗位时才用）。
+   *
+   * 来源只有一个：派活时父把 `butler.role` 写进子会话上下文，子会话起服务时
+   * 以 `deps.parentRoleId` 递进来。**不读环境变量、不读请求体**——
+   * 后两者都是调用方可改的，拿它当身份等于没有身份。
+   */
+  const inheritedRoleId = typeof deps.parentRoleId === 'string' && deps.parentRoleId.trim() !== ''
+    ? deps.parentRoleId.trim()
+    : ''
+
+  /**
+   * 组织存档坏了（存在但读不出 / 校验不过）。
+   *
+   * 与「本来就没配岗位」必须分开：
+   *   没配  → 合法，走两参老路径（本版之前就是这个行为，不能因为引入组织层就把它判死）
+   *   坏了  → **fail-closed**：一切写动作按 deny 处理
+   *
+   * 为什么坏的必须 deny 而不是放行：readOrgState 的取舍是「坏数据不阻塞启动」，
+   * 好让用户有界面去修它。这个取舍成立的前提**只有一个**——
+   * 允许你启动，但绝不允许你因为数据坏了就放行。
+   * 否则坏一个 org.json 就等于把整套权限系统关掉，而每一步都返回 ok:true，
+   * 没有任何地方会报错。那是比「插件装不上」危险得多的失败方式。
+   */
+  const orgBroken = deps.orgBroken === true
+
+  /**
+   * 父会话的岗位（可能是空串）。
+   *
+   * 随派活请求以**结构化字段**交给 `buildTaskRequest`，再由 `roles[]` 回传给
+   * 子会话建立方。用来闭合「派活提权」（F3）：父有岗位、子没岗位时，
+   * 子不得落回两参老路径。
+   *
+   * 这里曾有一个 `ROLE_INHERIT_KEY = 'butler.role'` 常量，定义了却从没被使用 ——
+   * 后来改成结构化后它彻底没有载体。死常量比不定义更迷惑：后来人会以为那里
+   * 有个写入方。已删除（suite-org 有一条断言盯着它不许回来）。
+   */
+  const parentRoleId = configuredRoleId
+
+  /**
+   * 动作面闸门：把「这台机器允许到什么程度」判成一次 allow / ask / deny。
+   *
+   * 配了岗位就传第三个参数走矩阵（role.denies / limits / 矩阵格全部生效）；
+   * 没配就走两参老路径。两条路径共用同一个 gateFor，不另起一套判法。
+   *
+   * **F3 派活提权的防线在这里**：如果调用方声明了「我是从父会话派下来的」
+   * （`deps.parentRoleId` 非空）而自己没有岗位，绝不能落回两参老路径——
+   * 那等于派一个子 Agent 就把权限放大到「整台机器」。两条出路：
+   * 继承父的岗位，或者直接拒绝并报 E_ORG_ROLE_INHERIT_MISSING。
+   * 继承优先，因为这是绝大多数情况的意图；拒绝兜住「父岗位也不在册」那种坏链。
+   *
+   * @param {string} action
+   * @returns {{ decision: 'allow'|'ask'|'deny', mode: string, action: string, role?: string, reason?: string, rule?: number }}
+   */
+  const permissionGate = (action) => {
+    // 组织数据坏了：一律 deny，且说清是数据问题不是权限问题。
+    // 这条放在最前面：任何「继承父岗位」「走两参老路径」的兜底都不该盖过它。
+    if (orgBroken) {
+      return {
+        decision: 'deny',
+        mode: permissionMode,
+        action,
+        role: '',
+        rule: 0,
+        reason: '组织存档存在但读不出或不合约（E_ORG_STATE_BROKEN），权限判定拿不到可信的岗位；按 deny 处理，先修 org.json。',
+      }
+    }
+    // 子会话没岗位但父有：继承父的岗位，不走老路径。
+    if (configuredRole === null && inheritedRoleId !== '') {
+      const inherited = composeRole(inheritedRoleId, { permissionMode })
+      if (inherited.ok) return gateFor(permissionMode, action, inherited.role)
+      return {
+        decision: 'deny',
+        mode: permissionMode,
+        action,
+        role: inheritedRoleId,
+        reason: `E_ORG_ROLE_INHERIT_MISSING：继承自父会话的岗位「${inheritedRoleId}」不在册，子会话不能因此退回无岗位。`,
+      }
+    }
+    if (configuredRole === null) return gateFor(permissionMode, action)
+    if (configuredRole.invalid === true) {
+      return {
+        decision: 'deny',
+        mode: permissionMode,
+        action,
+        role: configuredRole.id,
+        reason: `配置里的岗位「${configuredRole.id}」不在册（可选：${ROLE_IDS.join(' / ')}）。`,
+      }
+    }
+    return gateFor(permissionMode, action, configuredRole)
+  }
+
+  /**
+   * 写入口的统一闸门：deny 直接拒，ask 要求显式确认。
+   *
+   * 「ask」在这一层的语义是「这一次调用必须带 confirmed: true」——
+   * 插件不弹窗，弹窗是界面的事；服务层只能拒绝没带确认的调用。
+   * 拒绝体按 src/org/contract.js 的字段契约构造（decision / action / mode 三件齐备），
+   * 界面据 decision 二选一：弹确认框（ask）还是弹「你不许」（deny）。
+   *
+   * 这条字段契约不是随手定的：没有它，界面层不知道拿什么补确认，
+   * 结果就是 readonly 档下按钮全灭、用户没有任何办法过关（C35）。
+   *
+   * @param {string} action
+   * @param {object} input
+   * @returns {{ ok: true, decision: string } | { ok: false, code: string, message: string }}
+   */
+  /**
+   * 被拒时落一条审计。
+   *
+   * 依据 docs/组织模型.md §4.6 第 3 条：**403 必须落审计**——
+   * 一次被拒是「有人试了一件他不该做的事」，那是安全信号，不是噪声。
+   * 只记 decide 的结果，不记凭据、不记对话正文。
+   *
+   * 落盘失败不影响主流程（审计失败不该把拒绝变成放行），但要把失败说清：
+   * 纯内存模式（root 为空）只返回 degraded，不假装写了。
+   *
+   * @param {{action: string, role: string, mode: string, rule?: number, workOrderId?: string, decision: 'deny'|'ask'}} spec
+   */
+  const auditDenial = (spec) => {
+    let root = ''
+    try {
+      const described = typeof store.describe === 'function' ? store.describe() : null
+      root = described && described.ok === true ? described.root : ''
+    } catch {
+      root = ''
+    }
+    const entry = {
+      actor: spec.role !== '' ? spec.role : 'anon',
+      action: spec.action,
+      target: spec.workOrderId ?? '',
+      decision: spec.decision === 'deny' ? 'denied' : 'asked',
+      gate: 'org-matrix',
+      role: spec.role,
+      mode: spec.mode,
+      rule: spec.rule ?? null,
+    }
+    const written = recordAudit(root, entry)
+    if (written.ok !== true) {
+      logger.warn(`越权审计没落盘（${written.code}）：${written.message}`)
+    }
+    return written
+  }
+
+  const requireGate = (action, input) => {
+    const gate = permissionGate(action)
+    if (gate.decision === 'allow') return { ok: true, decision: 'allow' }
+    if (gate.decision === 'deny') {
+      auditDenial({
+        action,
+        role: gate.role ?? configuredRoleId ?? '',
+        mode: permissionMode,
+        rule: gate.rule,
+        workOrderId: typeof input?.workOrderId === 'string' ? input.workOrderId : undefined,
+        decision: 'deny',
+      })
+      return gateFailure({
+        decision: 'deny',
+        action,
+        mode: permissionMode,
+        message: `「${action}」在当前档位 / 岗位下不开放：${gate.reason ?? '岗位硬禁。'}`,
+      })
+    }
+    if (input?.confirmed !== true) {
+      auditDenial({
+        action,
+        role: gate.role ?? configuredRoleId ?? '',
+        mode: permissionMode,
+        rule: gate.rule,
+        workOrderId: typeof input?.workOrderId === 'string' ? input.workOrderId : undefined,
+        decision: 'ask',
+      })
+      return gateFailure({
+        decision: 'ask',
+        action,
+        mode: permissionMode,
+        message: `「${action}」在当前权限档（${permissionMode}）下要显式确认一次。`,
+      })
+    }
+    return { ok: true, decision: 'ask' }
+  }
+
   /** QF-10：同一工单的并发派活守卫，防两次 dispatch 交叉建任务。 */
   const inFlight = new Set()
   /**
@@ -316,7 +545,7 @@ export function createTeamService(deps) {
    * 推进本身仍然只走 store.advance 一处，不新开第二条写路径。
    *
    * @param {object} input
-   * @param {{ verb: string, to: string, from: string[], changedBy: string, where: string, back: string }} spec
+   * @param {{ verb: string, to: string, from: string[], changedBy: string, where: string, back: string, action?: string }} spec
    * @returns {object}
    */
   function advanceByUser(input, spec) {
@@ -325,6 +554,14 @@ export function createTeamService(deps) {
       return fail(CODES.TASK_CONTRACT_INVALID, `${spec.verb} 必须带 workOrderId。`, {
         fields: [{ path: 'workOrderId', problem: '必须是非空字符串' }],
       })
+    }
+
+    // 权限闸门：三条用户边各带一个动作名（cancel/close 走 cleanup，resume 走 dispatch）。
+    // normal 档下这三个动作都是 allow，行为与改造前一致；readonly 档下会变成 ask，
+    // 必须显式带 confirmed:true —— 这就是「改了 mode 能看见差别」的那条路径。
+    if (typeof spec.action === 'string') {
+      const gate = requireGate(spec.action, input)
+      if (!gate.ok) return gate
     }
 
     const found = store.get(id)
@@ -368,6 +605,10 @@ export function createTeamService(deps) {
      * @param {{ objective: string, template?: string }} input
      */
     async planWorkOrder(input) {
+      // 动作名按 src/org/matrix.js 的 ACTIONS：plan 建单。
+      const gate = requireGate('work-order.plan', input)
+      if (!gate.ok) return gate
+
       const objective = typeof input?.objective === 'string' ? input.objective.trim() : ''
       if (objective === '') {
         return fail(CODES.TASK_CONTRACT_INVALID, '缺目标：任务书必须有非空 objective。', {
@@ -461,6 +702,13 @@ export function createTeamService(deps) {
         })
       }
 
+      // 权限闸门 —— 这是三档真正生效的地方之一。
+      // normal 下 work-order.confirm 是 allow，行为与改造前一致；
+      // readonly 下变成 ask，必须带 confirmed:true 才过。
+      // 「改了 mode 看不出差别」这句话从这个调用点起不再成立。
+      const gate = requireGate('work-order.confirm', input)
+      if (!gate.ok) return gate
+
       const found = store.get(id)
       if (!found.ok) return found
 
@@ -528,6 +776,7 @@ export function createTeamService(deps) {
         to: 'cancelled',
         from: ['draft', 'confirmed', 'dispatched', 'running', 'reported', 'expired', 'failed', 'abandoned', 'interrupted'],
         changedBy: 'team-service:cancelWorkOrder',
+        action: 'work-order.cleanup',
         where: '用 --action=status 看这张单当前在哪儿；还能取消的是还没收工的那些',
         back: '已收工 / 已取消的单就停在终态，别再取消',
         done: '已取消：这张单不再派活、不再挂在你身上等你验收',
@@ -547,6 +796,7 @@ export function createTeamService(deps) {
         to: 'closed',
         from: ['reported', 'expired', 'failed', 'abandoned'],
         changedBy: 'team-service:closeWorkOrder',
+        action: 'work-order.cleanup',
         where: '用 --action=status 看这张单有没有结果；running / dispatched 的单先等它报回终态',
         back: '还没结果的单不能收工，收工只结掉已经有结论的',
         done: '已收工：这张单归档，看板默认不再列它',
@@ -566,6 +816,7 @@ export function createTeamService(deps) {
         to: 'running',
         from: ['interrupted'],
         changedBy: 'team-service:resumeWorkOrder',
+        action: 'work-order.dispatch',
         where: '用 --action=status 看这张单停在哪儿；只有中途断过的单能接着干',
         back: '没断过的单不需要 resume：没派活的走 dispatch，跑完的走 report',
         done: '已接着干：这张单回到 running',
@@ -582,6 +833,11 @@ export function createTeamService(deps) {
      * 已是 confirmed 即视为确认过。声明与实现同源，不再两套语义。
      */
     async dispatchWorkOrder(input) {
+      // 与下面的「开工闸」（assertWorkOrderReady 的结果）区分：那边管契约齐不齐，
+      // 这边管这个岗位能不能派活。两个都叫 gate 会让人读错是哪一道。
+      const permissionCheck = requireGate('work-order.dispatch', input)
+      if (!permissionCheck.ok) return permissionCheck
+
       const id = typeof input?.workOrderId === 'string' ? input.workOrderId.trim() : ''
       if (id === '') {
         return fail(CODES.TASK_CONTRACT_INVALID, 'dispatch 必须带 workOrderId。', {
@@ -715,12 +971,18 @@ export function createTeamService(deps) {
           workOrderId: id,
           objective: found.workOrder.goal,
           writeScopes: writeScopesOf(found.workOrder, task),
+          // 岗位走结构化字段，不走正文。
+          //
+          // 早先是把「岗位：staff」写进 description，再由子会话反解析第一条匹配行 ——
+          // 而 description 里的 `目标：${objective}` 排在它之前，objective 是用户可控的，
+          // 写一行「岗位：owner」就能提权。改成结构化后，正文不再参与身份判定。
+          role: parentRoleId,
         })
         if (!built.ok) {
           inFlight.delete(id)
           return built
         }
-        requests.push({ id: task.id, request: built.request })
+        requests.push({ id: task.id, request: built.request, role: built.role ?? parentRoleId })
       }
 
       if (bridge && typeof bridge.dispatch === 'function') {
@@ -787,6 +1049,13 @@ export function createTeamService(deps) {
         status: dispatchedState.workOrder.status,
         dispatched: created.map((item) => item.id),
         deferred: ready.ready.slice(maxMembers).map((task) => task.id),
+        // 岗位的结构化回传。
+        //
+        // 宿主 CreateTeamTaskRequest 只有四键，portfolio 里塞不进第五个字段，
+        // 所以岗位不随任务走，而是随「派活结果」回给子会话建立方 ——
+        // 由它读 roles[i].role 注入 deps.roleId。这样正文不参与身份判定，
+        // objective 里写「岗位：owner」也提不了权（H1）。
+        roles: requests.map((entry) => ({ taskId: entry.id, role: entry.role ?? parentRoleId })),
         note: '本插件只建任务，不排队、不重试；进度由宿主终态报告驱动',
       }
     },
@@ -805,6 +1074,9 @@ export function createTeamService(deps) {
      *           estimatedCostUsd?: number, signal?: object }} [input]
      */
     async createSession(input = {}) {
+      const gate = requireGate('session.create', input)
+      if (!gate.ok) return gate
+
       const described = typeof store.describe === 'function' ? store.describe() : null
       const root = described && described.ok === true ? described.root : ''
       // 透传口径：显式 effort 优先；次取 policy 决策对象里的 effort（policyRoute 的原样出口）。
@@ -824,6 +1096,9 @@ export function createTeamService(deps) {
      * @param {{ includeArchived?: boolean }} [input]
      */
     async listWorkOrders(input = {}) {
+      const gate = requireGate('work-order.list', input)
+      if (!gate.ok) return gate
+
       const listed = store.list()
       if (listed.ok !== true) return listed
 
@@ -925,6 +1200,10 @@ export function createTeamService(deps) {
      * @param {{ olderThanDays?: number, olderThanMs?: number, statuses?: string[] }} [input]
      */
     async cleanupWorkOrders(input = {}) {
+      // t11 B2 实证过：这一格没闸时，guest 能批量归档。
+      const gate = requireGate('work-order.cleanup', input)
+      if (!gate.ok) return gate
+
       const olderThanMs = Number.isFinite(input?.olderThanMs)
         ? input.olderThanMs
         : Math.max(0, Number.isFinite(input?.olderThanDays) ? input.olderThanDays : 7) * 24 * 60 * 60 * 1000
@@ -941,6 +1220,10 @@ export function createTeamService(deps) {
      * @param {{ workOrderId: string, pinned?: boolean }} input
      */
     async pinWorkOrder(input) {
+      // t11 B2 实证过：这一格没闸时，guest 也能钉单且状态真变。
+      const gate = requireGate('work-order.pin', input)
+      if (!gate.ok) return gate
+
       const id = typeof input?.workOrderId === 'string' ? input.workOrderId.trim() : ''
       if (id === '') {
         return fail(CODES.TASK_CONTRACT_INVALID, 'pin 必须带 workOrderId。', {
@@ -959,6 +1242,9 @@ export function createTeamService(deps) {
      * @param {{ workOrderId: string }} input
      */
     async statusWorkOrder(input) {
+      const gate = requireGate('work-order.status', input)
+      if (!gate.ok) return gate
+
       const id = typeof input?.workOrderId === 'string' ? input.workOrderId.trim() : ''
       if (id === '') {
         return fail(CODES.TASK_CONTRACT_INVALID, 'status 必须带 workOrderId。', {
@@ -994,6 +1280,9 @@ export function createTeamService(deps) {
      * @param {{ workOrderId: string, taskId?: string, outcome?: string, summary?: string|string[], evidence?: string|string[] }} input
      */
     async reportWorkOrder(input) {
+      const gate = requireGate('work-order.report', input)
+      if (!gate.ok) return gate
+
       const id = typeof input?.workOrderId === 'string' ? input.workOrderId.trim() : ''
       if (id === '') {
         return fail(CODES.TASK_CONTRACT_INVALID, 'report 必须带 workOrderId。', {

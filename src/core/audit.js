@@ -1,9 +1,7 @@
 /**
  * 审计日志 —— 动作面的留痕，独立于工单快照。
- *
  * 只记「谁在什么时候对什么做了什么决定」，不记凭据、不记对话正文、不记用户身份信息。
  * 落点：与 work_orders/ 同级派生的 audit/<YYYY-MM-DD>.jsonl，一行一条 JSON。
- *
  * 为什么独立：工单快照回答「这件事现在到哪一步」，审计回答「这个决定是谁做的、过没过闸」。
  * 两者混在一份文件里，查审计要读快照、查快照要被审计噪声干扰。
  */
@@ -15,7 +13,6 @@ import { emitChanged } from '../web/changed.js'
 
 /**
  * 审计目录：与 workOrderRoot 同级；root 为空（纯内存）时返回空串。
- *
  * @param {string} workOrderRoot
  * @returns {string}
  */
@@ -27,7 +24,6 @@ export function auditRoot(workOrderRoot) {
 
 /**
  * 日期分片文件：按 UTC 日切，避免本地时区把同一批动作拆到两个文件。
- *
  * @param {string} auditDirPath
  * @param {string | Date} [date]
  * @returns {string}
@@ -39,7 +35,6 @@ export function auditFileFor(auditDirPath, date = new Date()) {
 
 /**
  * 追加一条审计。失败不抛：审计失败不能把主流程打断，但要把失败说清楚。
- *
  * @param {string} workOrderRoot
  * @param {object} entry
  * @returns {{ ok: true, written: boolean, dir?: string, degraded?: string }

@@ -1,9 +1,7 @@
 /**
  * 缺 AgentTeams 时的三段式提示 + 降级出口。
- *
  * 依据：任务书 §十「缺了就说清三件事：装哪个、点哪里、装完怎么回来。
  * 装不上时降级为『只产任务书，你自己复制过去』」。
- *
  * 第三键的规范名以旧骨架 host-bridge.js 的 HOST_MISSING_HINTS 为准：`return`。
  * 兼容 `back`，因为 lib/host-api.js 的 nextStep 一直用 `back`，两处都要能读。
  */
@@ -25,7 +23,6 @@ export const FALLBACK_PRODUCE_ONLY = 'produce_only'
 
 /**
  * 归一三个键：return 与 back 都收，缺的用默认值补。
- *
  * @param {object} [hints]
  * @returns {{ install: string, where: string, return: string }}
  */
@@ -40,7 +37,6 @@ export function normalizeHints(hints = {}) {
 
 /**
  * 把三段式渲染成多行文本（命令 / 日志都能直接用）。
- *
  * @param {object} [hints]
  * @returns {string}
  */
@@ -51,7 +47,6 @@ export function formatHostMissing(hints) {
 
 /**
  * 缺宿主时的结构化失败：保留原错误码，带上三段式、降级出口与已产出的任务书。
- *
  * @param {{ code?: string, message?: string, missing?: string[], workOrderId?: string, hints?: object }} [input]
  * @returns {object}
  */

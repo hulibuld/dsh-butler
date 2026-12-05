@@ -1,51 +1,106 @@
-/**
- * 注意力预算：同一时刻最多一次主动打断，其余聚合成一句 digest（t5）。
- *
- * 为什么单独成文件，而不是塞进 team-service（三选一里的这一选，理由必须留在文件头）：
- *   1. team-service 已经背着 16 字段工单契约、状态机、审计、六个动作，再往里加一段
- *      「谁配打断、谁排队」的判据，读者要在一千多行里找一段纯投影逻辑，改一处得先读完上下文；
- *   2. 这里是纯函数：零 I/O、零定时器、零存储、不读 store，输入一批 listWorkOrders 的
- *      派生项，输出 { interrupt, queued, digest }，可以直接单测；
- *   3. 同一份判据要给三处用（/butler 面板、企业微信桥 scripts/wechat-bridge.mjs、以后的通知层），
- *      塞进 team-service 就只能从 service 实例上取，桥那种单文件 companion 拿不到。
- *
- * 打断资格只读现有字段，不新增任何存储字段、不动 16 字段契约。三选一命中即可：
- *   - `reversibility === 'irreversible'`     不可逆：发出去就收不回
- *   - `external_side_effect === true`        对外可见：别人会看见，事后解释成本高
- *   - `tools_allow` 里含能执行第三方代码的工具  执行第三方代码：跑的不是我们的代码，后果不可预判
- * 其余一律进 digest，等用户回来一次看完 —— 这就是「人的注意力有限」的落地。
- *
- * 顺序（对齐队长给的规格）：
- *   - 候选池只取「需要你动手」的单（attention === 'blocked'）；running / done 不打断也不排队，
- *     所以全 running 时 interrupt 为 null、queued 为空（不是「排了一堆但不打断」）。
- *   - 可打断项里取输入序最靠前的那条作 interrupt，其余全部进 queued，queued 也按输入序。
- *     说实话：候选池在上面已经过滤成只留 attention === 'blocked'，所以按 attention 排序恒为
- *     平手，实际生效的是输入序（t17 改正了此前「按 attention 降序」的注释）。若将来放宽候选池
- *     （比如把 done 也纳入候选），byAttentionThenInput 才是真正的多档排序。
- *   - digest 从 queued 生成，**先按目标句去重、再截断**：反过来会在 200 字边界把同一句话切出
- *     半截，用户看到像重复了两遍。
- *
- * 200 字口径不另造：直接 import `src/host/terminal-report.js` 的 `SUMMARY_CHAR_MAX`，
- * 与终态报告的要点上限是同一个常量。空输入返回 `{ interrupt: null, queued: [], digest: '' }`，
- * digest 是空串而不是占位句 —— 下游据此判断「没有要说的」，不用再猜。
- */
+/** 注意力预算：同一时刻最多一次主动打断，其余聚合成一句 digest。 */
 
 import { SUMMARY_CHAR_MAX } from '../host/terminal-report.js'
+import { hasRole, roleNameOf } from '../org/matrix.js'
 
 /** attention 的优先级：越大越该先占用那一次打断。 */
 export const ATTENTION_RANK = Object.freeze({ blocked: 2, done: 1, running: 0 })
 
 /**
- * 能被判定为「执行第三方代码」的工具名。
- *
- * 匹配分两档（t17 改正）：
- *   一档「整名相等」——下表全表生效，`bash`、`sh`、`py`、`cmd` 这些短词只在这一档命中；
- *   二档「按非字母数字切段」——只对 CODE_EXECUTION_SEGMENT_TOKENS 里的长词生效，
- *   所以 `run_shell`、`run-shell`、`python3` 能命中，而 `node_info`、`cmd_palette` 不会被
- *   误判成「执行第三方代码」（旧实现拿全表做切段比，`node`、`cmd` 一段就中）。
- * 名单故意写死在这里，不做「名字里带 code 就算」这种模糊匹配：宁可漏判进 digest，
- * 不可误判把普通工单当断打。
+ * 角色权重：同一张单，对不同岗位的「该不该先看到」不一样。
+ * 为什么要权重而不是过滤：
+ *   过滤（员工根本看不见别人的单）是权限问题，归 org 矩阵管，这里不重复判。
+ *   权重是排序问题：经理与员工看到的是**同一批**可打断项，只是先后不同。
+ *   混为一谈的后果是「看不见」与「排在后面」在界面上长得一样，用户分不清
+ *   是自己无权还是系统没排上来。
+ * 权重只管「同级之间谁先」。跨 attention 档（blocked > done > running）仍然
+ * 先按 ATTENTION_RANK 排 —— 一条 running 的经理单不该因为职位高就压过 blocked。
+ * 取值口径：3 = 全公司视角，2 = 部门视角，1 = 个人视角，0 = 外部协作（只看自己被点名的）。
+ * 数字只用于比较，没有单位。
  */
+export const ROLE_WEIGHTS = Object.freeze({
+  owner: 3,
+  manager: 2,
+  staff: 1,
+  finance: 1,
+  hr: 1,
+  intern: 1,
+  guest: 0,
+})
+
+/**
+ * 取一个角色的权重。不在册返回 1（与普通成员同档），不返回 0 ——
+ * 0 是「外部协作」的语义，不能让一个拼错的岗位名混进去。
+ * @param {string} role
+ * @returns {number}
+ */
+export function roleWeightOf(role) {
+  const id = typeof role === 'string' ? role.trim() : ''
+  if (id === '') return 1
+  return Object.prototype.hasOwnProperty.call(ROLE_WEIGHTS, id) ? ROLE_WEIGHTS[id] : 1
+}
+
+/**
+ * 这个角色看不看得到全公司的阻塞项。
+ * 判据是「至少经理级」。不能写成 `>= ROLE_WEIGHTS.owner` —— 那是「只有老板」，
+ * 经理会被判成看不见，与任务要求（经理看全公司）正好相反。
+ * 也不能写成 `> ROLE_WEIGHTS.staff`：那会把「1 以上」当成全公司，而 1 就是普通成员。
+ * @param {string} role
+ * @returns {boolean}
+ */
+export function seesWholeCompany(role) {
+  return roleWeightOf(role) >= ROLE_WEIGHTS.manager
+}
+
+/**
+ * 一条工单属不属于这个角色。
+ * 判据取三个来源，任一对上即算「自己的」：
+ *   · owner_role / role 字段（工单自己声明的归属岗位）
+ *   · assignee / assignee_role（派给了谁）
+ *   · origin_role（谁发起的）
+ * 一个都对不上时返回 false —— 不猜「大概是我的」。
+ * @param {unknown} item
+ * @param {string} role
+ * @returns {boolean}
+ */
+export function ownedByRole(item, role) {
+  const id = typeof role === 'string' ? role.trim() : ''
+  if (id === '') return false
+  if (item === null || typeof item !== 'object') return false
+  for (const key of ['owner_role', 'role', 'assignee_role', 'origin_role']) {
+    if (typeof item[key] === 'string' && item[key].trim() === id) return true
+  }
+  return false
+}
+
+/**
+ * 按角色给一条候选加权，供排序用。
+ * @param {unknown} item
+ * @param {{ role?: string, viewerRole?: string }} [options]
+ * @returns {number}
+ */
+export function weightForViewer(item, options = {}) {
+  const viewer = typeof options.viewerRole === 'string' ? options.viewerRole.trim() : ''
+  const viewerWeight = roleWeightOf(viewer)
+  if (viewer === '') return 0
+  // 自己名下的单总是最该先看到：给一个高于任何职位加成的固定分。
+  // 用 100 而不是「权重 + 5」，是为了让「我的单」与「职位加成」在数值上不可能重叠。
+  if (ownedByRole(item, viewer)) return 100
+  // 经理看全公司：别人的单也按岗位本身的权重排。
+  if (seesWholeCompany(viewer)) return roleWeightOf(pickRole(item))
+  return 0
+}
+
+/** 取工单声明的角色，取不到返回空串。 */
+function pickRole(item) {
+  if (item === null || typeof item !== 'object') return ''
+  for (const key of ['owner_role', 'role', 'assignee_role']) {
+    if (typeof item[key] === 'string' && item[key].trim() !== '') return item[key].trim()
+  }
+  return ''
+}
+
+/** 能被判定为「执行第三方代码」的工具名。 不可误判把普通工单当断打。 */
 export const CODE_EXECUTION_TOKENS = Object.freeze([
   'bash',
   'sh',
@@ -93,11 +148,26 @@ const ATTENTION_BY_STATUS = Object.freeze({
   draft: 'blocked',
   reported: 'blocked',
   expired: 'blocked',
-  abandoned: 'blocked',
+  // 「结局已定、用户不必再处理」的三种才算 done。
+  //
+  // 实测事故：本机 27 张单全被启动扫描推成 abandoned，而这里原本把 abandoned
+  // 投影成 blocked，于是看板「等你动手」段里堆了 27 张「停了：太久没回复」。
+  // 用户能做的事是零 —— 既不 needsYou，也没有需要他选的岔路，卡片却永远不会消失。
+  //
+  // 判据是状态机的出边，不是感觉：
+  //   closed / cancelled  → TERMINAL_STATUSES，零出边，确实不必处理
+  //   abandoned           → 出边只剩 closed/cancelled，都是「收尾」，不是待办
+  //   failed / interrupted→ **有**岔路（failed→closed|cancelled；
+  //                          interrupted→running|cancelled），要人来选，仍算 blocked
+  // 所以只把前三种归 done，别顺手把 failed 也归进去 —— 那会把「该重试的单」
+  // 藏进「已结束」，用户就再也看不到它了。
+  abandoned: 'done',
+  cancelled: 'done',
+  closed: 'done',
+  // 这两个不能归 done：出边还在，有岔路要人选。归 done 会让「该重试的单」
+  // 藏进「已结束」，用户再也看不到它。
   failed: 'blocked',
   interrupted: 'blocked',
-  cancelled: 'blocked',
-  closed: 'done',
   confirmed: 'running',
   dispatched: 'running',
   running: 'running',
@@ -105,7 +175,6 @@ const ATTENTION_BY_STATUS = Object.freeze({
 
 /**
  * 这批工具里有没有能执行第三方代码的。
- *
  * @param {unknown} tools
  * @returns {boolean}
  */
@@ -124,7 +193,6 @@ export function toolsHitCodeExecution(tools) {
 
 /**
  * 这张单配不配占用那一次主动打断（三选一）。只读现有字段，不写回任何东西。
- *
  * @param {unknown} item
  * @returns {boolean}
  */
@@ -137,7 +205,6 @@ export function isInterruptWorthy(item) {
 
 /**
  * 取 attention。优先用 listWorkOrders 已经算好的字段，缺了才按 status 兜底。
- *
  * @param {unknown} item
  * @returns {'blocked' | 'done' | 'running'}
  */
@@ -151,7 +218,6 @@ export function attentionOf(item) {
 /**
  * 目标句：去重用它。goal 缺失时退到 digest，都没有给一个可读占位（不返回空串，
  * 否则多张缺目标句的单会被去重成一条，用户会以为只剩一张）。
- *
  * @param {unknown} item
  * @returns {string}
  */
@@ -165,7 +231,6 @@ export function goalOf(item) {
 
 /**
  * 按字符裁断（terminal-report 的 200 字也是按 `String.length` 数的，口径保持一致）。
- *
  * @param {string} text
  * @param {number} max
  * @returns {string}
@@ -189,7 +254,6 @@ function labelOf(item) {
 
 /**
  * 由 queued 生成一句 digest：去重在前、截断在后。
- *
  * @param {object[]} queued
  * @returns {string}
  */
@@ -216,28 +280,45 @@ function buildDigest(queued) {
 
 /**
  * 算一次注意力预算。纯函数：同样的输入永远同样的输出，不改入参、不读环境。
- *
  * @param {{ workOrders?: object[] } | object[]} [input]
  * @returns {{ interrupt: object | null, queued: object[], digest: string }}
  */
 export function budgetAttention(input = {}) {
   const workOrders = Array.isArray(input) ? input : Array.isArray(input.workOrders) ? input.workOrders : []
+  // 看的人是谁。缺省空串 = 不知道是谁在看，此时不加任何角色权重，
+  // 排序退化成「按 attention 档 + 输入序」—— 与加权重之前逐字节一致。
+  const viewerRole = Array.isArray(input) || input === null || typeof input !== 'object'
+    ? ''
+    : (typeof input.viewerRole === 'string' ? input.viewerRole.trim() : '')
+
   const waiting = workOrders
-    .map((item, index) => ({ item, index, attention: attentionOf(item) }))
+    .map((item, index) => ({
+      item,
+      index,
+      attention: attentionOf(item),
+      weight: weightForViewer(item, { viewerRole }),
+    }))
     .filter((entry) => entry.attention === 'blocked')
 
-  const byAttentionThenInput = (left, right) => {
+  // 两级排序，顺序不能反：
+  //   ① attention 档（blocked > done > running）
+  //   ② 角色权重（我的单 100 > 职位加成 > 0）
+  //   ③ 输入序（同权重保持稳定，不给用户「同样的单每次位置都不一样」的观感）
+  // 权重放在 attention 之后：一条 running 的经理单不该压过一条 blocked 的普通单。
+  const byAttentionThenWeight = (left, right) => {
     const delta = (ATTENTION_RANK[right.attention] ?? 0) - (ATTENTION_RANK[left.attention] ?? 0)
     if (delta !== 0) return delta
+    const weightDelta = (right.weight ?? 0) - (left.weight ?? 0)
+    if (weightDelta !== 0) return weightDelta
     return left.index - right.index
   }
 
-  const interruptible = waiting.filter((entry) => isInterruptWorthy(entry.item)).sort(byAttentionThenInput)
+  const interruptible = waiting.filter((entry) => isInterruptWorthy(entry.item)).sort(byAttentionThenWeight)
   const chosen = interruptible.length > 0 ? interruptible[0] : null
 
   const queued = waiting
     .filter((entry) => entry !== chosen)
-    .sort(byAttentionThenInput)
+    .sort(byAttentionThenWeight)
     .map((entry) => entry.item)
 
   return {
@@ -248,13 +329,37 @@ export function budgetAttention(input = {}) {
 }
 
 /**
+ * 只看不改：算出「按谁的眼睛排的」。
+ * 为什么不把 viewerRole 塞进 budgetAttention 的返回值：它的返回形状（恰三键）
+ * 被既有断言钉住，加一个键会让那条断言红。排序结果本身已经体现了权重，
+ * 这一句说明是给人看的，单独出一个函数，调用方要用就自己调。
+ * @param {string} viewerRole
+ * @returns {string}
+ */
+export function viewerOf(viewerRole) {
+  return typeof viewerRole === 'string' ? viewerRole.trim() : ''
+}
+
+/**
+ * 某一句 digest 之外，单独给出一行「你这个岗位管到哪」的说明。
+ * 为什么要说：经理与员工看到同一批单，只是顺序不同。不说明的话，
+ * 员工看到别人单排在前面会以为是权限出了问题；经理看到自己的单排在后面
+ * 会以为系统没认他的职位。
+ * @param {string} viewerRole
+ * @returns {string}
+ */
+export function describeScope(viewerRole) {
+  const id = typeof viewerRole === 'string' ? viewerRole.trim() : ''
+  if (id === '') return ''
+  const weight = roleWeightOf(id)
+  if (weight >= ROLE_WEIGHTS.owner) return `按「${roleNameOf(id)}」排：全公司的阻塞项都在你这一屏，你在末尾的单排最前。`
+  if (weight >= ROLE_WEIGHTS.manager) return `按「${roleNameOf(id)}」排：部门范围的阻塞项优先，你自己的单永远排最前。`
+  if (weight <= 0) return `按「${roleNameOf(id)}」排：只把你被点名的单排上来，其余只计数不展开。`
+  return `按「${roleNameOf(id)}」排：你自己的单排最前，其余按岗位权重排。`
+}
+
+/**
  * 把一份注意力预算渲染成面板顶部那两行（t13 接线）。
- *
- * 放在这个文件而不是 commands/butler.js，是因为 dashboard 分支与 /butler board 都要用同一份措辞；
- * 放 butler.js 会让 dashboard.js 反过来 import 命令层，绕成环。纯函数、零 I/O。
- *
- * 规则：没有 interrupt 就不出这一行（不写「无打断」占位废话）；digest 为空串也不出那一行。
- *
  * @param {{ interrupt?: object | null, digest?: string }} [budget]
  * @returns {string[]}
  */

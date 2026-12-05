@@ -1,14 +1,4 @@
-/**
- * 终态报告的唯一契约 —— 命令路径（`reportWorkOrder`）与事件路径（`subagent/end` / 对账）
- * 都必须先过这里。
- *
- * 形状（任务书 §六「回」）：
- *   { workOrderId, taskId?, outcome: 'succeeded'|'failed', summary: string[≤3], evidence: string[] }
- *
- * 旧实现有两套：事件路径用 `summary` 数组，命令路径用 `summary: evidence` 字符串。
- * 同一个字段两种类型，下游谁也不知道该按哪个读。现在字符串也收，但**一律归一成数组**，
- * 且最多三条（任务书 §三：一句话 + ≤3 要点）。
- */
+/** 终态报告的唯一契约 —— 命令路径（`reportWorkOrder`）与事件路径（`subagent/end` / 对账） 都必须先过这里。 */
 
 import { CODES, fail } from '../lib/errors.js'
 
@@ -26,14 +16,6 @@ export const OUTCOMES = Object.freeze(['succeeded', 'failed'])
 
 /**
  * 把任意来源的输入归一成唯一契约。
- *
- * 兼容三种历史写法：
- *   - 事件路径：`{ workOrderId, taskId, outcome, summary: string[], evidence: string[] }`
- *   - 命令路径：`{ workOrderId, evidence: '一句话结果' }`（旧实现把 evidence 当 summary 用）
- *   - 简写：`{ workOrderId, summary: '一句话' }`
- *
- * 归一之后：`summary` 一定是字符串数组（≤3），`evidence` 一定是字符串数组。
- *
  * @param {object} input
  * @returns {{ ok: true, report: object } | { ok: false, code: string, message: string, fields?: object[] }}
  */
@@ -79,7 +61,6 @@ export function normalizeTerminalReport(input) {
 
 /**
  * 要点：数组或字符串都收，去空、截到 3 条。
- *
  * @param {unknown} summary
  * @param {unknown} evidence
  * @returns {string[]}
@@ -93,7 +74,6 @@ export function normalizePoints(summary, evidence) {
 
 /**
  * 证据：数组或字符串都收，去空，不截断（证据可以长）。
- *
  * @param {unknown} evidence
  * @param {unknown} summary
  * @returns {string[]}
@@ -118,9 +98,7 @@ function toLines(value) {
 
 /**
  * 报告是否带得动一次推进（有没有实质性内容）。
- *
  * 「没报告」与「报告说没事」是两件事：前者停在原地，后者才推进状态机。
- *
  * @param {object} input
  * @returns {boolean}
  */

@@ -1,18 +1,6 @@
 /**
  * 宿主接入桥 —— 把宿主层四个模块接成一个统一入口，方法清单见 `BRIDGE_METHODS`。
- *
- *   probe(extra?)                每次派活前调一次，不只启动时
- *   dispatch(order)              建任务并回报 task_ids；部分失败返回已建成的 ids，不静默重试
- *   wake(originSession, message) 终态唤醒回 origin_session；失败 woken:false，状态不回退
- *   publish(action, payload)     只认 PUBLISH_ACTIONS；失败原样报错、最多重试一次
- *   onTerminalReport(report)     终态报告落盘 + 唤醒（命令路径）
  *   subscribe(onReport)          订宿主真实事件 → 同一套终态处理（事件路径）
- *
- * 桥本身不做这些事，只把本目录的模块接起来：probe-ledger / idempotent-dispatch /
- * wake / publish-script / task-request。装配期只保存引用，不做任何 ctx.* 调用。
- *
- * 全都走注入：createTask / deliver / execute 由调用方给，
- * 于是整条链路能在没有宿主、没有网的情况下验证。
  */
 
 import { CODES, fail } from '../lib/errors.js'
@@ -26,7 +14,6 @@ import { assertTaskRequest } from './task-request.js'
 
 /**
  * bridge 上实现的方法名清单。
- *
  * 旧清单写的是 `dispatch(order, members)` —— 声明两个参数，实现只有一个，
  * 第二参从来没有被用过；同时漏掉两个已经在跑的方法（`onTerminalReport` / `subscribe`），
  * 于是「清单」和「实现对不上」。现在逐条对着实现列，签名照抄实现。
@@ -54,11 +41,10 @@ export function createHostBridge(options = {}) {
   const ledger = createDispatchLedger({ logger })
 
   const bridge = {
-    /**
-     * 每次派活前调一次。返回 { ok, route, checked_at, methods, missing }，并落一条记录。
-     *
-     * @param {{ route?: string, workOrderId?: string }} [extra]
-     */
+/**
+ * 每次派活前调一次。返回 { ok, route, checked_at, methods, missing }，并落一条记录。
+ * @param {{ route?: string, workOrderId?: string }} [extra]
+ */
     async probe(extra = {}) {
       const result = await probes.beforeDispatch(host, extra)
       if (!result.ok) {
@@ -76,14 +62,13 @@ export function createHostBridge(options = {}) {
       }
     },
 
-    /**
-     * 派活：先重探，再按幂等键建任务。重复调用返回上次结果，不建第二个任务。
-     *
-     * @param {{ workOrderId: string, rev?: number|string,
-     *           tasks?: Array<{ id: string, request?: object, subject?: string, description?: string,
-     *                           blockedBy?: string[], writeScopes?: string[] }>,
-     *           caller?: object }} order
-     */
+/**
+ * 派活：先重探，再按幂等键建任务。重复调用返回上次结果，不建第二个任务。
+ * @param {{ workOrderId: string, rev?: number|string,
+ *           tasks?: Array<{ id: string, request?: object, subject?: string, description?: string,
+ *                           blockedBy?: string[], writeScopes?: string[] }>,
+ *           caller?: object }} order
+ */
     async dispatch(order = {}) {
       const workOrderId = String(order.workOrderId ?? '').trim()
       if (workOrderId === '') {
@@ -142,12 +127,11 @@ export function createHostBridge(options = {}) {
       }))
     },
 
-    /**
-     * 终态唤醒：按 origin_session 把结果送回原会话。
-     *
-     * @param {string} originSession
-     * @param {string} message
-     */
+/**
+ * 终态唤醒：按 origin_session 把结果送回原会话。
+ * @param {string} originSession
+ * @param {string} message
+ */
     async wake(originSession, message) {
       const session = String(originSession ?? '').trim()
       if (session === '') {
@@ -179,12 +163,11 @@ export function createHostBridge(options = {}) {
       }
     },
 
-    /**
-     * 发布：只认四个动作，失败原样报错、最多重试一次。
-     *
-     * @param {string} action
-     * @param {{ args?: object, done?: string[] }} [payload]
-     */
+/**
+ * 发布：只认四个动作，失败原样报错、最多重试一次。
+ * @param {string} action
+ * @param {{ args?: object, done?: string[] }} [payload]
+ */
     async publish(action, payload = {}) {
       const checked = validatePublishAction(action, payload.done)
       if (!checked.ok) return checked
@@ -203,12 +186,11 @@ export function createHostBridge(options = {}) {
       return handleTerminalReport(report, { store, logger, deliver: options.deliver })
     },
 
-    /**
-     * 订宿主真实事件，返回可回收句柄。
-     *
-     * 事件 → 报告候选由 wake 层出，落盘与唤醒统一走 `onTerminalReport`，
-     * 于是「事件路径」和「命令路径」共用同一套推进者校验。
-     */
+/**
+ * 订宿主真实事件，返回可回收句柄。
+ * 事件 → 报告候选由 wake 层出，落盘与唤醒统一走 `onTerminalReport`，
+ * 于是「事件路径」和「命令路径」共用同一套推进者校验。
+ */
     subscribe(onReport) {
       return subscribeTerminalReports(host, {
         logger,
@@ -249,10 +231,8 @@ export function createHostBridge(options = {}) {
 
 /**
  * 一条派活条目 → 宿主 `CreateTeamTaskRequest`。
- *
  * 上游（team-service）现在给的是已经拼好的 `request`；旧调用方给的是散字段。
  * 两条都收，但**输出只有一份形状**：四键，且带 `blockedBy` / `writeScopes`。
- *
  * @param {{ id?: string, request?: object, subject?: string, description?: string, blockedBy?: string[], writeScopes?: string[] }} task
  * @returns {object}
  */
@@ -265,4 +245,3 @@ function taskRequestOf(task) {
     writeScopes: Array.isArray(task?.writeScopes) ? task.writeScopes : [],
   }
 }
-

@@ -1,8 +1,4 @@
-/**
- * DSH 版本区间比较（硬约束 ②：只写 engines.dsh 一处真源）。
- *
- * 除本文件与 package.json 之外，任何地方都不许再出现 `<0.3.0-0` 这类字面量。
- */
+/** DSH 版本区间比较（硬约束 ②：只写 engines.dsh 一处真源）。 除本文件与 package.json 之外，任何地方都不许再出现 `<0.3.0-0` 这类字面量。 */
 
 import { CODES, fail } from './errors.js'
 

@@ -1,19 +1,16 @@
 /**
  * 链执行器（docs/交接.md §11 / §12）。
- *
  * 只做编排：按路由结果决定「出草稿」还是「派活」。
  * 不判定路由（在 router.js），不做落盘（那是 work-order-store 的事），不拼 shell。
  * 本模块无长期状态，所以不注册成 service：需要 dispose 的只有 commands / tools / effects。
  */
 
 import { CODES, fail } from '../lib/errors.js'
-import { ROUTES } from './router.js'
+import { ALL_ROUTES } from './router.js'
 
 /**
  * 取 pluginTeam 服务。缺失时返回结构化错误，绝不抛异常（docs/交接.md §11 硬性）。
- *
  * 认三种形态：宿主 ctx.get('pluginTeam')、ctx.pluginTeam、以及调用方直接传进来的 service。
- *
  * @param {object} host 宿主 cordis Context
  * @param {object} [override] 测试或上层注入时直接给一个 service
  * @returns {{ ok: true, service: object } | { ok: false, code: string, message: string }}
@@ -51,7 +48,6 @@ export function getPluginTeam(host, override) {
 
 /**
  * 不可逆动作的草稿。只描述打算做什么，不执行、不落盘。
- *
  * @param {{ chain: string, skill: string, produce: string }} route
  * @param {string} request
  * @returns {{ chain: string, skill: string, steps: string[] }}
@@ -65,7 +61,6 @@ const DRAFT_TARGETS = Object.freeze({
 
 /**
  * 不可逆动作的草稿（t27 ④）：必须写清「会改什么 / 会执行什么」与逐步确认方式。
- *
  * @param {{ chain: string, skill: string, produce: string }} route
  * @param {string} request
  */
@@ -89,7 +84,6 @@ export function draftFor(route, request) {
 
 /**
  * 执行一条已判定好的链。
- *
  * @param {{ host: object, config: object, logger: object }} runtime
  * @param {{ chain: string, request: string, dryRun?: boolean }} input
  * @returns {Promise<object>}
@@ -100,7 +94,7 @@ export async function run(runtime, input) {
   const request = typeof input?.request === 'string' ? input.request.trim() : ''
   const dryRun = input?.dryRun === undefined ? true : Boolean(input.dryRun)
 
-  const route = ROUTES.find((entry) => entry.chain === chain)
+  const route = ALL_ROUTES.find((entry) => entry.chain === chain)
   if (!route) {
     return fail(CODES.CHAIN_UNKNOWN, `没有这条链：${chain}`, { supported: config.chainsEnabled })
   }
@@ -133,12 +127,17 @@ export async function run(runtime, input) {
   }
 
   if (route.chain !== 'team') {
+    // 没有 skill 的链（目前只有 approval）：别说「加载一个空名字的 skill」。
+    // 它要的是当场按矩阵判一次写入口，而那件事在 gateFor，不在一份说明书里。
+    const nextStep = route.skill === ''
+      ? '这条链不吃 skill：它当场按岗位权限矩阵判一次写入口（放行 / 要你确认 / 不许），结论直接回给你。'
+      : `加载 skill「${route.skill}」并按它推进；本插件只负责路由，不做这条链的实现。`
     return {
       ok: true,
       chain: route.chain,
       skill: route.skill,
       produce: route.produce,
-      nextStep: `加载 skill「${route.skill}」并按它推进；本插件只负责路由，不做这条链的实现。`,
+      nextStep,
     }
   }
 

@@ -1,6 +1,5 @@
 /**
  * 编排器：只做三件事——任务图构建、依赖就绪判定、把任务交给宿主既有接口。
- *
  * 明确不做（captain 约束 2 / 任务书 §二.2）：
  *   - 不实现队列、不重试、定时器、子进程
  *   - 不自己轮询进度；进度只由宿主终态报告或用户提问触发读取
@@ -10,9 +9,7 @@ import { CODES, fail } from './lib/errors.js'
 import { membersFor } from './members.js'
 import { STAGE_ARTIFACTS } from './stages.js'
 
-/**
- * 标准 DAG 的依赖形状。assignee 由成员编制决定，不在这里写死人名。
- */
+/** 标准 DAG 的依赖形状。assignee 由成员编制决定，不在这里写死人名。 */
 const DAG = Object.freeze([
   { id: 'T1', subject: '调研 GitHub 同类插件', stage: 'T1', dependsOn: [] },
   { id: 'T2', subject: '调研 npm 同类包与可复用实现', stage: 'T2', dependsOn: [] },
@@ -55,7 +52,6 @@ const OWNER_ALIASES = Object.freeze({
 
 /**
  * 按档位解析某阶段的归属成员；解析不出来返回 undefined（由调用方报错，不猜）。
- *
  * @param {string} template
  * @param {string} stage
  * @param {{ members: Array<{name: string}> }} roster
@@ -71,7 +67,6 @@ function ownerFor(template, stage, roster) {
 
 /**
  * 建图。成员名取自编制，产物与验收取自阶段表——两处都不在这里重写。
- *
  * @param {'standard'|'slim'|'scaled'} template
  * @param {number} maxMembers
  * @returns {{ ok: true, graph: { template: string, tasks: object[] } } | { ok: false, code: string, message: string }}
@@ -113,7 +108,6 @@ export function buildTaskGraph(template = 'standard', maxMembers = 3) {
 
 /**
  * 图自检：id 唯一、依赖存在、无环。
- *
  * @param {{ tasks: object[] }} graph
  * @returns {{ ok: true } | { ok: false, code: string, message: string, fields?: object[], cycle?: string[] }}
  */
@@ -144,7 +138,6 @@ export function validateGraph(graph) {
 
 /**
  * 三色 DFS 找环，返回环上的 id 序列。
- *
  * @param {object[]} tasks
  * @returns {string[] | undefined}
  */
@@ -177,9 +170,7 @@ function findCycle(tasks) {
 
 /**
  * 依赖就绪判定：依赖全部完成、自己尚未完成的那些任务。
- *
  * 只做判定，不执行、不排队、不重试。
- *
  * @param {{ tasks: object[] }} graph
  * @param {Iterable<string>} [doneIds]
  * @returns {{ ok: true, ready: object[], blocked: string[] } | { ok: false, code: string, message: string, fields?: object[] }}
@@ -206,10 +197,8 @@ export function readyTasks(graph, doneIds = []) {
 
 /**
  * 派活请求的唯一适配器在 `src/host/task-request.js`（四键 CreateTeamTaskRequest + 断言）。
- *
  * 这里只做 re-export，不保留第二份实现：桥路径、非桥路径、测试与诊断都拿同一份，
  * 否则「两边字段不一致」这类问题会随副本数量一起长回来。
- *
  * `toAgentTeamsRequest` 保留原名与 `dependencies` / `assignee` 两个本地字段，
  * 给测试与诊断用；**真派活用 `buildTaskRequest().request`（严格四键）**。
  */

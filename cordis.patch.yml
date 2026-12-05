@@ -20,6 +20,10 @@
 #   butler.publishMaxRetry 1            失败原样报错，最多重试一次；消费者是
 #                                       src/host/bridge.js 的 publish → runPublishPlan({maxRetry})
 #   butler.permission.mode normal       动作面三档：full 不问 / normal 核心批准要同意 / readonly 只读放行其余先问
+#   butler.permission.role ''           本机绑定的岗位。**留空 = 不带岗位，走两参老路径**（矩阵不被读）；
+#                                       填 owner / manager / staff / finance / hr / intern / guest 之一才走岗位矩阵。
+#                                       一个进程一台机器绑一个岗位——这是「机房常驻、单实例」形态下的正确粒度。
+#                                       配一个不在册的 id 会在第一次写动作时显式报错，不会静默退回无岗位。
 # 另外 routing.* 是预留键，本版不生效（空串 = 继承宿主运行时路由，不写死任何 provider）。
 - insert:
     - id: dsh-butler-root
@@ -44,3 +48,59 @@
           publishMaxRetry: 1
           permission:
             mode: normal
+            # 留空 = 本机不绑岗位，权限只按上面的三档判（与改造前完全一致）。
+            # 要启用「按岗位变权限 / 变界面」，把它填成 src/org/matrix.js 里在册的岗位 id。
+            role: ''
+        # ── W0 预留面 ──
+        #
+        # 这些键**现在只占位、不驱动任何行为**（本版没有消费者）。
+        # 写进 patch 的目的不是让它们生效，而是让运维在配置文件里就能看见
+        # 「有这么些开关、默认值是什么」，不用去读源码。
+        #
+        # 每一项的默认值都取关闭侧：衡量标准是「忘了配会怎样」。
+        # 忘配就默认开的功能，装上第一天就会开始做事，而用户还没同意。
+        im:
+          outbound:
+            enabled: false
+            maxAttempts: 3
+            baseDelayMs: 2000
+            chunkBytes: 4000
+            outboxPath: ''
+        kb:
+          routes:
+            fts: true
+            structured: true
+            semantic: true
+            fuse: rrf
+            rrfK: 60
+          chunk:
+            size: 1200
+            overlap: 150
+        gate:
+          enabled: true
+          rules: []
+          allowTools: []
+          denyTools: []
+          autoApprove: []
+        orders:
+          dag:
+            enabled: true
+            maxDepth: 8
+        sessions:
+          index: false
+          root: ''
+        memory:
+          longTerm: false
+          dir: ''
+          encrypt: false
+        auth:
+          enabled: false
+          mode: none
+          passwordHash: ''
+          sharedTokenHash: ''
+          totpSecret: ''
+          sessionTtlMin: 120
+          maxFailPerMin: 5
+          lockMinutes: 5
+        deploy:
+          healthPath: /health

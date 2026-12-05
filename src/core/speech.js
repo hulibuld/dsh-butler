@@ -1,16 +1,6 @@
 /**
  * 语音合成（TTS）的宿主侧实现 —— 形状照 `dsh-plugin-xiaomi-mimo-tts` 的接入方式，但不照抄它那一堆供应商。
- *
- * 边界（写给下一个改它的人）：
  *   - **零依赖**：只用 `node:buffer` 与全局 `fetch`，`package.json` 的 dependencies 必须还是 `{}`；
- *   - **只认小米一家**：`provider: 'browser'` 是客户端用 `window.speechSynthesis` 兜底的档，
- *     宿主侧没有对应的云端引擎，所以这里如实回「没配好」，不假装能合成；
- *   - **密钥不外泄**：所有回给调用方的 message 都过 `safeSpeechError`，
- *     `publicSpeechCapabilities` 只回 `hasApiKey` 布尔，永远不回明文；
- *   - **不自己记账定时器**：超时用 `AbortSignal.timeout`，体积超限用 `reader.cancel()`。
- *
- * 常量在这里定义一次，客户端 `client.js` 另存一份同名同值 —— 两边靠契约对齐，不共享模块
- * （客户端不能 import 宿主的 node 侧文件）。
  */
 
 import { Buffer } from 'node:buffer'
@@ -98,9 +88,7 @@ function pickFrom(list, value, fallback) {
 
 /**
  * 把任意形状的 `speech` 归一成完整对象：缺键补默认，越界夹紧，白名单外回默认。
- *
  * 每次返回**新对象**（默认对象是 frozen 的，直接返回会让调用方改坏常量）。
- *
  * @param {unknown} raw
  * @returns {{ enabled: boolean, autoPlay: boolean, provider: string, apiKey: string, baseURL: string,
  *   model: string, voice: string, instruction: string, rate: number, volume: number }}
@@ -125,7 +113,6 @@ export function normalizeSpeech(raw) {
 /**
  * 「现在能不能合成」：开关打开且填了密钥。`provider` 不在这里判 ——
  * `browser` 档也能「用」，只是宿主侧合成不了（由 `synthesizeSpeech` 如实说明）。
- *
  * @param {object} speech
  * @returns {boolean}
  */
@@ -136,7 +123,6 @@ export function speechConfigured(speech) {
 
 /**
  * 给客户端的能力清单 —— **永远不含 apiKey 明文**，只回 `hasApiKey` 布尔。
- *
  * @param {object} speech
  * @returns {object}
  */
@@ -158,11 +144,7 @@ export function publicSpeechCapabilities(speech) {
 
 /**
  * 拼小米 chat/completions 的 `messages`。
- *
  * 反直觉但必须这样（照那个插件的实测）：**要朗读的正文放 `assistant`**，
- * `instruction`（语气/情绪）放 `user`，且 user 在前。写反了模型会「回答」这段文字，
- * 而不是把这段文字念出来。
- *
  * @param {object} speech
  * @param {string} text
  * @returns {Array<{ role: string, content: string }>}
@@ -178,10 +160,8 @@ export function requestMessages(speech, content) {
 
 /**
  * 从上游错误体里取一句能给人看的话。
- *
  * 四种输入：`error` 是字符串 → 原样；`error` 是对象 → `.message`；
  * 顶层 `message` → 用它；都没有 → `小米语音合成失败（HTTP <status>）`。
- *
  * @param {number} status
  * @param {unknown} parsed
  * @returns {string}
@@ -199,7 +179,6 @@ export function apiErrorMessage(status, parsed) {
 /**
  * 把一段文字清成「适合念出来」的样子：代码块整块删掉、表格行删掉、URL 删掉，
  * 行内反引号/井号/列表符号去掉，Markdown 图片与链接只留文字，多空白折叠。
- *
  * @param {string} value
  * @returns {string}
  */
@@ -223,7 +202,6 @@ export function cleanForSpeech(value) {
 
 /**
  * 按句末标点与换行切段，单段超长再硬切。客户端兜底与测试都按这个形状来。
- *
  * @param {string} value
  * @param {number} [limit]
  * @returns {string[]}
@@ -268,13 +246,6 @@ function hasAudioMagic(buffer) {
 
 /**
  * 把上游给的 base64 解成音频字节，并在这里一次性把「像不像音频」判掉。
- *
- * 四条都要过，任何一条不过都是 `speech-audio-invalid`：
- *   - 严格 base64（字符集 + 长度 4 的倍数 + 补位）；
- *   - 解出来的字节数与 base64 声明的一致；
- *   - 字节数不超过 `limit`；
- *   - 头部是 MP3 / WAV。
- *
  * @param {unknown} base64
  * @param {number} [limit]
  * @returns {{ ok: true, data: Buffer } | { ok: false, code: string, message: string }}
@@ -303,7 +274,6 @@ export function decodeCompleteAudio(base64, limit = SPEECH_MAX_AUDIO_BYTES) {
 /**
  * 脱敏：先把已知密钥逐个替换成 `[redacted]`，再用正则兜住 `Bearer xxx` / `Authorization: xxx`
  * 这类「密钥没登记但形状对」的泄漏，最后截到 500 字符。
- *
  * @param {unknown} value 字符串或 Error
  * @param {string[]} [secrets]
  * @returns {string}
@@ -351,16 +321,10 @@ async function readCappedBody(response, limit) {
 
 /**
  * 合成一次语音。**不打日志、不落盘、不缓存** —— 它只把字节交回去，由路由层写出。
- *
- * 顺序说明（为什么先查文字再查开关）：文字为空/超长是**请求本身**错了，
- * 与「语音开没开」无关；先查它，客户端拿到的是「你这段字有问题」而不是「功能没开」。
- *
  * @param {object} speech 设置里的 speech 段（未归一也行）
  * @param {{ text?: string, voice?: string, instruction?: string }} request
  * @param {{ fetchImpl?: Function }} [options] `fetchImpl` 只为测试注入
  * @returns {Promise<
- *   { ok: true, data: Buffer, format: 'mp3', contentType: 'audio/mpeg', provider: 'xiaomi', voice: string } |
- *   { ok: false, code: string, message: string }>}
  */
 export async function synthesizeSpeech(speech, request = {}, options = {}) {
   const settings = normalizeSpeech(speech)

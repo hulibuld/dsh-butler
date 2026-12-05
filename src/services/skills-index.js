@@ -1,20 +1,8 @@
 /**
  * skills 索引 —— 本插件唯一一处读 `~/.dsh/skills` 的 IO。
- *
- * 为什么要单独一格：`src/services/router.js` 是纯函数（无状态、无 IO），
- * 五个判定层全部接收 skillsIndex 作为参数。读盘只发生在这里，于是路由逻辑
- * 仍然可以 `node tests/suite-router.mjs` 直接单测。
- *
- * 物理形状（本机实测，两棵树、四层深）：
- *   <skills 根>/<A-文学|B-非文学>/<Ax|Bx-类别>/<skill-name>/SKILL.md
- * 只认这一种。`find -maxdepth 3 -name SKILL.md` 返回空就是这个原因。
- *
- * 三条纪律：
  *   1. 只抽 frontmatter 的 name / description（外加 displayName），**不读正文**。
- *      正文按需加载，catalog 里出现一个字都是违约。
  *   2. 带缓存：同一进程 60 秒内不重扫；目录 mtime 变了立即失效。
  *   3. 扫不到、读不动、目录不在——返回空结构 + 一句人话，**绝不抛**。
- *      上层（Butler 第一次开口）不能因为没装 skills 就整条链路挂掉。
  */
 
 import { readdirSync, readFileSync, statSync } from 'node:fs'
@@ -42,7 +30,6 @@ export function clearSkillsIndexCache() {
 
 /**
  * 定位 skills 根目录：先 `$DSH_HOME/skills`，其次 `~/.dsh/skills`。
- *
  * @param {{ env?: Record<string, string | undefined>, home?: string }} [options]
  * @returns {{ ok: true, root: string, source: 'dsh-home' | 'home' }
  *          | { ok: false, root: '', source: 'none', tried: string[], message: string }}
@@ -80,11 +67,6 @@ export function resolveSkillsRoot(options = {}) {
 
 /**
  * 解析 SKILL.md 的 frontmatter。
- *
- * 只认 `key: value` 与折行标量（`description: >-` 后面缩进的续行，
- * taste-skill 那种写法）。嵌套 map / 列表只收成一行文本，不解释结构——
- * 这里要的是「一行摘要」，不是完整的 YAML 解析器。
- *
  * @param {string} text
  * @returns {Record<string, string>}
  */
@@ -123,7 +105,6 @@ export function parseFrontmatter(text) {
 
 /**
  * 从 description 里取第一句，作为「什么时候用」那一行摘要。
- *
  * @param {string} description
  * @param {number} [max]
  * @returns {string}
@@ -138,7 +119,6 @@ export function firstSentence(description, max = 72) {
 
 /**
  * `B5-编程与DSH` → `编程与DSH`；没有前缀就原样返回。
- *
  * @param {string} name
  * @returns {string}
  */
@@ -157,7 +137,6 @@ function usableDir(entry) {
 
 /**
  * 扫一棵树。任何一层读不动就跳过那一层，不打断整次扫描。
- *
  * @param {string} root
  * @returns {{ roots: object[], branches: object[], leaves: object[] }}
  */
@@ -270,7 +249,6 @@ function emptyIndex(resolved) {
 
 /**
  * 读索引。默认吃缓存（60 秒 / 目录 mtime 变了就重扫）。
- *
  * @param {{ root?: string, env?: Record<string, string | undefined>, home?: string,
  *           now?: number, forceRefresh?: boolean }} [options]
  * @returns {object} 结构见文件头；扫不到时 ok:true + empty:true

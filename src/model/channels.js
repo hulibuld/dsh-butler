@@ -1,23 +1,9 @@
 /**
  * 跨渠道模型枚举 —— Butler 选模型 / 调思考档位的**真值来源**。
- *
- * 为什么要有这个文件：`model/policy.js` 的 `chooseModel()` 里 `preset` / `provider` /
- * `model` 恒为字符串 `'inherited'`，因为全 `src/` 没有任何一处调过宿主的 `llm.*`。
- * 策略表给出「该用多强的模型」，「哪几家渠道、各有哪些模型、各自有哪些思考档位」
  * 只能问宿主。这里就是那一次问话，结果通过 `/policy` 的 `available` 出口出去，
- * `decision` 的既有语义一个字不动。
- *
- * 三条取证结论写死在实现里：
  *   1. **取服务必须走 `resolveService`**。真 cordis Context 是 Proxy，裸读未在 `inject`
- *      里声明的服务会抛 `cannot get property "llm" without inject`。
  *   2. **档位名不许编**。`reasoning.efforts` 为空就返回 `efforts: []` +
- *      `defaultEffort: undefined`。`light` / `balanced` / `deep` 只是某一条 lane 自己的
- *      三档，别的渠道是 `on` / `off`，还有的干脆没有。
  *   3. **不读面板过滤层**。`~/.dsh/channel-pack/state.json` 的 `disabledModels` 是面板
- *      的显示过滤：模型在面板里关掉了，adapter 仍全挂着，读了会得出「这些渠道没有这个
- *      模型」的错误结论。
- *
- * 不做定时轮询：枚举结果进一个模块级缓存，60 秒 TTL，过期后由下一次调用重新枚举。
  */
 
 import { CODES } from '../lib/errors.js'
@@ -47,9 +33,7 @@ function messageOf(error) {
 
 /**
  * 把宿主 `reasoning.efforts` 归一成 `{ id, name }[]`。
- *
  * 空数组原样返回空数组 —— 这里的职责是转述，不是补齐。
- *
  * @param {unknown} reasoning
  * @returns {Array<{ id: string, name: string }>}
  */
@@ -67,7 +51,6 @@ function normalizeEfforts(reasoning) {
 
 /**
  * 枚举宿主当前挂着的渠道与模型。
- *
  * @param {object} host 宿主 Context（真 cordis Context 或测试夹具）
  * @returns {Promise<{ ok: true, providers: object[], warnings: string[], cached: boolean }
  *   | { ok: false, code: string, message: string, missing?: string[] }>}

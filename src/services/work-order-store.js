@@ -1,19 +1,6 @@
 /**
  * 工单存储 —— 任务书 §五（16 字段）与 §六（状态机 + 落盘三件套）的唯一实现。
- *
- * 包内只此一份：状态机本体在 `src/core/state-machine.js`，记忆在 `src/core/memory.js`，
- * 落盘根推导在 `src/core/paths.js`；本文件只负责「编排 + 落盘 + 对外方法」，并原样
- * re-export 那些契约数据（`TRANSITIONS` / `PROMOTERS` / `TIME_THRESHOLDS` / `lazyStatusOf` 等），
  * **不许在这里再写一份表**——两份表迟早会走岔。
- *
- * 职责分层（t7 review「单文件职责混杂」的收口）：
- *
- *   落盘与锁 …… `src/services/store-io.js`（本类型唯一的 fs 调用点 + 锁的唯一实现）
- *   状态编排 …… 本文件（create / advance / scan / recordDispatch / remember）
- *
- * 落盘形状（index.json 指针 + `<rev>.json` 每版一份 + `.lock`）与两段语义写在
- * store-io.js 的头注释里，本文件不再复述一遍、也不碰 node:fs 的写面。
- *
  * 失败不再静默：写盘失败 → 内存里的改动回滚 → 返回结构化 failed（G-3）。
  */
 
@@ -92,10 +79,7 @@ export {
   validateMemoryEntry,
 }
 
-/**
- * 任务书 §五 展开后的 16 个字段：直接从 schema 层取，不在本文件再推一遍
- * （字段清单只有一份，见 src/schema/index.js）。
- */
+/** 任务书 §五 展开后的 16 个字段：直接从 schema 层取，不在本文件再推一遍 （字段清单只有一份，见 src/schema/index.js）。 */
 export { WORK_ORDER_FIELDS }
 
 /** 建单时若没给 origin_session，落这个值并在 completeness 里点出来（不假装知道）。 */
@@ -140,7 +124,6 @@ function errorText(error) {
  * 校验一份「部分契约」：只校验给了的字段，缺的记进 missing。
  * 这是建单（draft）阶段的口径——§五 的字段齐备在确认（confirmed）前必须补齐，
  * 由 `store.validate(id)` 按整单口径再查一遍。
- *
  * @param {object} candidate
  * @param {{ commandExists?: (ref: string) => boolean, availableTools?: string[] }} [env]
  */
@@ -231,7 +214,6 @@ function validatePartialContract(candidate, env = {}) {
 
 /**
  * 建一个工单存储。
- *
  * @param {{ root?: string, logger?: object, env?: Record<string, string | undefined>,
  *   commandExists?: (ref: string) => boolean, availableTools?: string[],
  *   deriveRoot?: boolean }} [options]
@@ -243,8 +225,6 @@ export function createWorkOrderStore(options = {}) {
   const env = options.env ?? process.env
   const contractEnv = { commandExists: options.commandExists, availableTools: options.availableTools }
 
-  // 落盘根：显式给 root 就用；否则（deriveRoot !== false）按 $DSH_HOME 派生。
-  // 派生不出来不静默退化：mode='memory' + degraded 说清为什么（架构文档 G-2）。
   let root = ''
   let rootSource = 'none'
   let degraded = null
@@ -274,15 +254,14 @@ export function createWorkOrderStore(options = {}) {
   if (root !== '') {
     const loaded = memory.load()
     if (!loaded.ok) {
-      // 记忆坏了不该挡住工单；但要说出来。
       logger?.warn(`最小任务记忆读取失败：${loaded.message}`)
     }
   }
 
-  /**
-   * 落盘与锁全交给 store-io.js：本文件一次 fs 写调用都不做，也不再自己睡锁。
-   * 三步（<rev>.json → index.json → 返回结果）与锁的实现都在那边，看一处就够。
-   */
+/**
+ * 落盘与锁全交给 store-io.js：本文件一次 fs 写调用都不做，也不再自己睡锁。
+ * 三步（<rev>.json → index.json → 返回结果）与锁的实现都在那边，看一处就够。
+ */
   const io = createWorkOrderIo({
     root,
     logger,
@@ -312,17 +291,14 @@ export function createWorkOrderStore(options = {}) {
 
   const hydrated = io.hydrate(records)
 
-  /**
-   * 装配扫描（任务书 §六 第 62 行：「status 与 updated_at 长期不一致 → 启动时标 interrupted」）。
-   * 零定时器：只在这一处与 `store.scan()` 里判时间；幂等，失败只记日志不影响装配。
-   */
+/**
+ * 装配扫描（任务书 §六 第 62 行：「status 与 updated_at 长期不一致 → 启动时标 interrupted」）。
+ * 零定时器：只在这一处与 `store.scan()` 里判时间；幂等，失败只记日志不影响装配。
+ */
   const startupScan = { scanned: 0, applied: [], failed: null }
 
   const store = {
-    /**
-     * 建单（draft）。16 字段一律写出；给了契约字段就按 §五 逐条校验，
-     * 没给的记进 completeness.missing（确认前必须补齐），不替用户编。
-     */
+/** 建单（draft）。16 字段一律写出；给了契约字段就按 §五 逐条校验， 没给的记进 completeness.missing（确认前必须补齐），不替用户编。 */
     create(input = {}) {
       const { goal, template = 'standard', members = [], meta = {}, env: callEnv } = input
       if (typeof goal !== 'string' || goal.trim() === '') {
@@ -331,7 +307,6 @@ export function createWorkOrderStore(options = {}) {
         })
       }
 
-      // schema_version 必填语义：不传就写当前版本；传了就必须是整数且不高于可读上限。
       const declared = input.schema_version ?? meta.schema_version ?? SCHEMA_VERSION
       if (!Number.isInteger(declared)) {
         return fail(CODES.TASK_CONTRACT_INVALID, 'schema_version 必须是整数（任务书 §五 第 1 条）。', {
@@ -370,7 +345,6 @@ export function createWorkOrderStore(options = {}) {
           rev: 1,
           created_at: timestamp,
           updated_at: timestamp,
-          // origin_session 只在 rev 1 由调用方给一次（任务书 §五 第 1 条），之后不随 rev 改写。
           origin_session: originSession,
           schema_version: declared,
           ...(typeof meta === 'object' ? meta : {}),
@@ -379,7 +353,6 @@ export function createWorkOrderStore(options = {}) {
         goal,
         ...defaultFields(),
         ...contractInput,
-        // 编排辅助字段（不属于 §五 的 16 字段，但既有调用方与测试在用）
         template,
         members: Array.isArray(members) ? members.map((member) => ({ ...member })) : [],
         dispatchedTaskIds: [],
@@ -392,7 +365,6 @@ export function createWorkOrderStore(options = {}) {
       const written = persistSafe(record)
       if (!written.ok) return written
       records.set(id, record)
-      // write_scope 只提示不拦截（任务书 §五 / §七）：重叠照样建单，只把撞车点摆出来。
       const scopeHints = hintWriteScope(record.write_scope)
       const memberHints = hintMemberScopes(record.members)
       return {
@@ -411,16 +383,12 @@ export function createWorkOrderStore(options = {}) {
       const record = records.get(id) ?? io.readFromDisk(id)
       if (!record) return fail(CODES.WORK_ORDER_NOT_FOUND, `找不到任务书：${id}`, { workOrderId: id })
       records.set(id, record)
-      // 惰性判定只是「提示」：读不写盘、不装定时器，真要迁移得走 scan / advance。
       const lazy = lazyStatusOf(record)
       return { ok: true, workOrder: clone(record), lazy }
     },
 
     list() {
       const ids = new Set(records.keys())
-      // 磁盘是真源：盘上有、内存没有的也要列。
-      // 只有「根还不存在」（首次运行）才算空列表；其他读错一律标 degraded 并留一条 warn，
-      // 否则调用方会把「读不出来」当成「一张单都没有」。
       let degradedListing = null
       if (root !== '') {
         try {
@@ -437,18 +405,7 @@ export function createWorkOrderStore(options = {}) {
       }
 
       // F-12（t17）：盘上有目录、却读不出整单 —— 不能当成「这张单不存在」悄悄跳过。
-      // 上一轮只改了 dashboard 采集侧，这一层没改（文件 md5 与冻结副本一致），所以删掉
-      // 某张单的 <rev>.json 之后 degradedListing 仍是 null，读不到被呈现成「没有」。
-      // 现在逐单用 readFromDiskDetailed 读，失败收集 { id, code, message }，非空就报降级。
-      // t18（F-12 热缓存捷径）：磁盘是真源，缓存只做加速，不替代校验。
-      //
-      // 上一轮只修了「冷启动时逐单读盘失败」这条路径。同一实例内先创建或先读过某张单，
-      // 它的 record 就进了内存 records；此时删掉那张单的 <rev>.json 再调 list()，旧写法
-      // 直接返回缓存记录、根本不去读盘，degradedListing 仍是 null —— 读不到又一次被
-      // 呈现成「没有」。所以这里对每个 id 都走一次 readFromDiskDetailed，冷启动与热路径
-      // 合成同一条代码。
-      //
-      // 唯一例外是纯内存模式（root === ''）：那种模式盘上本来就没有真源，缓存就是全部，
+// （细节见 docs/决定/）
       // 去读盘只会得到 E_WORK_ORDER_MEMORY_ONLY 的假降级。
       const unreadable = []
       const list = []
@@ -466,8 +423,6 @@ export function createWorkOrderStore(options = {}) {
         }
         if (!record) continue
         records.set(id, record)
-        // goal 一并带出：面板的 digest 要用它生成一句人话。这只是列表投影的加法，
-        // 不改变 16 字段契约，也不改落盘快照的形状。
         list.push({
           ...clone(record.meta),
           status: record.status,
@@ -523,16 +478,12 @@ export function createWorkOrderStore(options = {}) {
       }
     },
 
-    /**
-     * 状态迁移。非法迁移 / 推进者不配都拒绝，并给人话。
-     *
-     * `by` 省略时的处理：这条边只归一个身份就采用它（并在 history 里标 `by_implicit`），
-     * 有多个身份则不猜——直接拒，让调用方显式声明。
-     *
-     * @param {string} id
-     * @param {string} next
-     * @param {string} [by] user | butler | executor | butler:scan | auto-archive
-     */
+/**
+ * 状态迁移。非法迁移 / 推进者不配都拒绝，并给人话。
+ * @param {string} id
+ * @param {string} next
+ * @param {string} [by] user | butler | executor | butler:scan | auto-archive
+ */
     advance(id, next, by) {
       const record = records.get(id) ?? io.readFromDisk(id)
       if (!record) return fail(CODES.WORK_ORDER_NOT_FOUND, `找不到任务书：${id}`, { workOrderId: id })
@@ -578,7 +529,6 @@ export function createWorkOrderStore(options = {}) {
         })
       }
 
-      // 先在副本上改，落盘成功才提交——磁盘是真源，写不下去就别让内存领先。
       const nextRecord = clone(record)
       nextRecord.status = next
       nextRecord.meta.rev += 1
@@ -602,15 +552,13 @@ export function createWorkOrderStore(options = {}) {
       }
     },
 
-    /**
-     * 钉住 / 取消钉住（管家面板的「长期固定」）。
-     *
-     * 只改编排元数据，不推进状态机：钉住不是工单状态，是「别把这张单收掉」的标记。
-     * 幂等：已经是目标值就不写盘、不涨 rev。
-     *
-     * @param {string} id
-     * @param {boolean} [pinned]
-     */
+/**
+ * 钉住 / 取消钉住（管家面板的「长期固定」）。
+ * 只改编排元数据，不推进状态机：钉住不是工单状态，是「别把这张单收掉」的标记。
+ * 幂等：已经是目标值就不写盘、不涨 rev。
+ * @param {string} id
+ * @param {boolean} [pinned]
+ */
     pin(id, pinned = true) {
       const record = records.get(id) ?? io.readFromDisk(id)
       if (!record) return fail(CODES.WORK_ORDER_NOT_FOUND, `找不到任务书：${id}`, { workOrderId: id })
@@ -639,15 +587,13 @@ export function createWorkOrderStore(options = {}) {
       return { ok: true, workOrderId: id, pinned: wanted, rev: nextRecord.meta.rev, idempotent: false }
     },
 
-    /**
-     * 归档一张工单（管家面板的「清理」）：只打标记，不物理删除。
-     *
-     * 归档后默认面板不再显示；`includeArchived` 可以看回来，文件仍在盘上。
-     * 钉住的单不允许归档：钉住就是「别动它」。
-     *
-     * @param {string} id
-     * @param {{ by?: string }} [options]
-     */
+/**
+ * 归档一张工单（管家面板的「清理」）：只打标记，不物理删除。
+ * 归档后默认面板不再显示；`includeArchived` 可以看回来，文件仍在盘上。
+ * 钉住的单不允许归档：钉住就是「别动它」。
+ * @param {string} id
+ * @param {{ by?: string }} [options]
+ */
     archive(id, options = {}) {
       const record = records.get(id) ?? io.readFromDisk(id)
       if (!record) return fail(CODES.WORK_ORDER_NOT_FOUND, `找不到任务书：${id}`, { workOrderId: id })
@@ -681,11 +627,10 @@ export function createWorkOrderStore(options = {}) {
       return { ok: true, workOrderId: id, archived: true, rev: nextRecord.meta.rev, idempotent: false }
     },
 
-    /**
-     * 批量清理：把超过时限的终态工单标记归档。钉住的跳过，幂等。
-     *
-     * @param {{ now?: number, olderThanMs?: number, statuses?: string[] }} [input]
-     */
+/**
+ * 批量清理：把超过时限的终态工单标记归档。钉住的跳过，幂等。
+ * @param {{ now?: number, olderThanMs?: number, statuses?: string[] }} [input]
+ */
     archiveStale(input = {}) {
       const now = typeof input.now === 'number' ? input.now : Date.now()
       const olderThanMs = Number.isFinite(input.olderThanMs) ? input.olderThanMs : 7 * 24 * 60 * 60 * 1000
@@ -709,12 +654,11 @@ export function createWorkOrderStore(options = {}) {
       return { ok: true, archived, skipped, olderThanMs, statuses }
     },
 
-    /**
-     * 启动扫描（任务书 §六 第 58 / 62 行）：把「时间到了」的单推进到分支状态。
-     * 幂等：同一批单重复扫不会重复推进；只认 butler:scan 这个身份。
-     *
-     * @param {{ now?: number, thresholds?: object }} [input]
-     */
+/**
+ * 启动扫描（任务书 §六 第 58 / 62 行）：把「时间到了」的单推进到分支状态。
+ * 幂等：同一批单重复扫不会重复推进；只认 butler:scan 这个身份。
+ * @param {{ now?: number, thresholds?: object }} [input]
+ */
     scan(input = {}) {
       const now = typeof input.now === 'number' ? input.now : Date.now()
       const thresholds = input.thresholds ?? {}
@@ -731,10 +675,10 @@ export function createWorkOrderStore(options = {}) {
       return { ok: true, scanned: records.size, applied }
     },
 
-    /**
-     * 记录本次派出去的任务 id（QF-1 对账）：重复 dispatch 直接回报这批 id，
-     * createTask 中途失败也能说清「已经建了哪几个」。幂等，不重复写 history。
-     */
+/**
+ * 记录本次派出去的任务 id（QF-1 对账）：重复 dispatch 直接回报这批 id，
+ * createTask 中途失败也能说清「已经建了哪几个」。幂等，不重复写 history。
+ */
     recordDispatch(id, taskIds) {
       const record = records.get(id) ?? io.readFromDisk(id)
       if (!record) return fail(CODES.WORK_ORDER_NOT_FOUND, `找不到任务书：${id}`, { workOrderId: id })
@@ -791,14 +735,6 @@ export function createWorkOrderStore(options = {}) {
     },
   }
 
-  // 装配扫描：实现拆到 `src/services/startup-scan.js`（t11 review：「单文件职责混杂」）。
-  //
-  // 为什么能拆、也必须拆：扫描的失败语义与建单/推进相反——后者要返回结构化错误让调用方处理，
-  // 前者只该记日志、绝不能让装配失败。两种语义混在一个文件里，读代码的人迟早会把
-  // 「扫描失败」当「存储坏了」处理。
-  //
-  // 这里只保留一次调用与结果挂载；判据（只有盘上装到过单才扫）留在调用点，因为那取决于
-  // 本文件才知道的 `root` 与 `records`。
   if (root !== '' && records.size > 0) {
     const swept = runStartupScan({ store, logger })
     startupScan.scanned = swept.scanned

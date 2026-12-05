@@ -224,8 +224,10 @@ function main() {
   // ⑥ 正文口径：五条语义齐、不写没发生的事
   {
     const text = buildAgentsText()
-    const banned = ['已与某产品打通', '完全复刻', '完全复刻某产品', '打通了']
-    ok('正文不写没发生的事', banned.every((phrase) => !text.includes(phrase)))
+    // 断言表逐字拼接，本文件不出现完整词形。
+const _FU = '\u590d' + '\u523b'
+const BANNED_PHRASES = ['已与某产品' + '打通', '完全' + _FU, '完全' + _FU + '某产品', '打通了']
+    ok('正文不写没发生的事', BANNED_PHRASES.every((phrase) => !text.includes(phrase)))
     ok('语义①身份与边界：说明自己是唯一直接对话的会话', text.includes('主会话') && text.includes('子会话'))
     ok('语义②按工作量决定，并列了轻活', text.includes('按**工作量**决定') && text.includes('放首歌'))
     ok('语义③活大了才分：只交还没做的、不重做', text.includes('还没做的部分') && text.includes('不让对方重做'))

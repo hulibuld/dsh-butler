@@ -1,19 +1,9 @@
 /**
  * 终态唤醒 —— 执行体报告回来了，按 meta.origin_session 把结果送回原会话。
- *
- * 依据：任务书 §三「回」、§六「推进者写死」。四条硬约束写在这里：
  *   1. **事件名必须是宿主真实存在的**。旧实现订的 `agentTeams/task:completed|failed|reported`
- *      在宿主 Event 目录里一个都没有（见 `terminal-events.js` 的取证注释），订了也不会触发，
- *      属于「假装接上了」。现在只订真事件：`subagent/end`（子代理结算）、
- *      `agent/turn-stopping` / `session/event`（收尾信号，不带单号，只触发对账）。
  *   2. **终态先落盘，再唤醒**。唤醒失败不回退状态，最多重试一次，结果留在盘上。
  *   3. **推进者写死**。终态那两条边只归执行体（PROMOTERS：running->reported、
- *      running->failed = executor），所以这里的两次 `store.advance` 都显式带 `'executor'`。
  *   4. **不做主动心跳、不做定时轮询**。本文件不引入任何 timer：唤醒的触发点只有两个，
- *      都是宿主事件 —— 子代理结算，或回合/会话收尾时做一次 `listTasks` 对账。
- *
- * 回报正文由 surface 层渲染（一句话 + ≤3 要点 + 一个下一步），本文件只拼两处给主会话的短句：
- * 结论回流的 butlerNoteOf，以及紧随其后的工作区健康一句（healthNoteOf，口径与看板同一套）。
  */
 
 import { CODES, fail } from '../lib/errors.js'
@@ -32,16 +22,10 @@ import {
 import { aggregateBacklog, computeHealth } from '../services/dashboard.js'
 import { emitChanged } from '../web/changed.js'
 
-/**
- * 会触发唤醒的宿主事件名（真实存在的那些，见 terminal-events.js）。
- * 名字只在这里 re-export，别处不许再写字面量。
- */
+/** 会触发唤醒的宿主事件名（真实存在的那些，见 terminal-events.js）。 名字只在这里 re-export，别处不许再写字面量。 */
 export { PHANTOM_EVENTS, SUBSCRIBABLE_EVENTS, SWEEP_EVENTS, TERMINAL_EVENTS }
 
-/**
- * 只归执行体推的两条边（任务书 §六 / 旧骨架 PROMOTERS）。
- * 不是整张状态机——整张在 butler 层，这里只留唤醒会用到的那两条。
- */
+/** 只归执行体推的两条边（任务书 §六 / 旧骨架 PROMOTERS）。 不是整张状态机——整张在 butler 层，这里只留唤醒会用到的那两条。 */
 export const EXECUTOR_EDGES = Object.freeze(['running->reported', 'running->failed'])
 
 /** 写进日志与文档的一句话，防止后来者加定时器。 */
@@ -49,7 +33,6 @@ export const NO_HEARTBEAT = '不做主动心跳、不做定时轮询：唤醒只
 
 /**
  * 取任务书的回程地址。取不到就返回空串，由调用方报结构化错误，不猜。
- *
  * @param {object} workOrder
  * @returns {string}
  */
@@ -61,7 +44,6 @@ export function originSessionOf(workOrder) {
 
 /**
  * 把终态报告翻成给人看的三段式（一句话 + ≤3 要点 + 一个下一步）。
- *
  * @param {{ outcome?: string, summary?: string[], workOrderId?: string }} report
  * @param {object} workOrder
  * @returns {object}
@@ -86,16 +68,9 @@ export const BUTLER_ONE_LINE_MAX = 60
 
 /**
  * 从 deps 里取「结果回流的那个主会话」。
- *
- * 三条来源，先显式后落盘：
  *   1. `deps.settings`（装配期已经读出来的那份设置）；
  *   2. `deps.workOrderRoot` → `readSettings()`（settings.json 与 work_orders 同级）；
  *   3. 都没给就按 `$DSH_HOME` 派生落盘根再读（与 store 派生规则同一处，见 core/paths.js）。
- * 读不到、读坏了，一律当「没配主会话」返回空串：回流是附加动作，读不到就不发，不报错。
- *
- * 第 3 条是为了「不改调用方也能生效」：`bridge.js` / `team-service.js` 调本函数时
- * 不传 root（t6 写入范围不含那两个文件），派生兜底让真实部署照样能回流。
- *
  * @param {{ settings?: object, workOrderRoot?: string, logger?: object }} deps
  * @returns {Promise<string>}
  */
@@ -123,7 +98,6 @@ export async function butlerSessionFor(deps = {}) {
 
 /**
  * 给主会话的一句话（独立成句，上下文为空也能读）。
- *
  * @param {string} workOrderId
  * @param {string} oneLine rendered.text 的第一行
  * @param {string} outcome succeeded / failed
@@ -144,17 +118,9 @@ const HEALTH_LABELS = Object.freeze({
 
 /**
  * 给主会话的工作区健康一句话 —— 与看板「工作区健康」同一套算法、同一条口径。
- *
- * 三件硬约束：
  *   1. **不新开投递通道、不加定时器**：这只是一句话，随终态回流的第 5 步一起发出去
- *      （同一次 deliver 调用，同一个 butlerSessionId）。
  *   2. **不填 0**：取不到的项照实说「读不到」，算法本身来自 `computeHealth`（拿不到就不给该键），
- *      本函数只负责把「缺了什么」说成一句人话，不补数。
  *   3. **不假装全量**：`store.list()` 报了 degradedListing（盘上有目录却读不出整单）时明说
- *      「数字只覆盖读到的那部分」，因为这时 0 张与 1 张的意思完全不同。
- *
- * 取不到清单（没有 store / list 抛错 / 不是函数）时返回空串：回流是附加动作，读不到就不发，不报错。
- *
  * @param {{ store?: object, runningSessions?: unknown, now?: number, logger?: object }} deps
  * @returns {string}
  */
@@ -210,13 +176,8 @@ export function healthNoteOf(deps = {}) {
 
 /**
  * 处理一条终态报告：验任务号 → 验推进者 → 落盘 → 渲染 → 唤醒。
- *
  * @param {{ workOrderId?: string, taskId?: string, outcome?: string, summary?: string[], evidence?: string[] }} report
  * @param {{ store?: object, logger?: object, deliver?: (sessionId: string, text: string) => Promise<object> | object, settings?: object, workOrderRoot?: string, runningSessions?: unknown }} deps
- *   `settings` / `workOrderRoot` 只用来找「结果回流的那个主会话」（`butlerSessionId`）：
- *   给了 settings 就直接读，只给 workOrderRoot 就读同级的 settings.json，都没有就不回流。
- *   `runningSessions` 可选：宿主注入的在跑会话清单，只用于回流里那句工作区健康（与看板同一套算法）；
- *   不给就把「在跑会话」那一项照实说成读不到，不填 0。
  * @returns {Promise<object>}
  */
 export async function handleTerminalReport(report, deps = {}) {
@@ -370,7 +331,6 @@ export async function handleTerminalReport(report, deps = {}) {
 /**
  * 把一次「宿主事件」翻成一组终态报告：`subagent/end` 能直接给出一条候选，
  * 抽不出单号时退回 `listTasks` 对账；收尾类事件只走对账。
- *
  * @param {{ payload?: object, event?: string, store?: object, service?: object, caller?: object, logger?: object }} deps
  * @returns {Promise<{ ok: boolean, reports: object[], source: string }>}
  */
@@ -401,7 +361,6 @@ export async function reportsFromEvent(deps = {}) {
 
 /**
  * 从内存里已经读到的单反查某任务号属于哪张单。找不到返回空串（由调用方跳过）。
- *
  * @param {object} store
  * @param {string} taskId
  * @returns {string}
@@ -419,13 +378,8 @@ export function workOrderIdFor(store, taskId) {
 
 /**
  * 订宿主真实事件。成对回收，不引定时器。
- *
- * `ok` 只在**至少真订上一个**时为 true：事件名不在已知目录里，
- * `subscribe` 会诚实返回 E_HOST_API_MISSING，这里把它原样收进 `failures` 并让 ok=false。
- *
  * 本函数只负责「事件 → 报告候选」，不推进状态机：每条候选都交给 `onReport`，
  * 由调用方（`host/bridge.js` → `handleTerminalReport`）统一落盘与唤醒。
- *
  * @param {object} host
  * @param {{ logger?: object, onReport?: (report: object, event: string) => Promise<void> | void, store?: object, resolveService?: () => object | undefined, resolveCaller?: () => object | undefined }} [deps]
  * @returns {{ ok: boolean, events: string[], failures: object[], dispose: () => void, pump: () => Promise<number> }}

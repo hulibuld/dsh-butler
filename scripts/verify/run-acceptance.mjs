@@ -17,11 +17,14 @@ import { fileURLToPath } from 'node:url'
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PKG = resolve(HERE, '..', '..')
 const SENTENCE = '做一个把剪贴板历史变成搜索面板的插件'
-// 冒烟基线：每次套件增减都要同步改这里（README「验证」段与 CHANGELOG 同步）。
-// 2026-11-18 实测：十四个套件合计 1083 + 契约接缝自检 37 + 接线自检 16 = 1136，
-// 与 tests/smoke.mjs 的 BASELINE 同步（两处必须是同一个数，否则这条门槛会悄悄放水）。
-// 这个数是「不许倒退」的下限，不是某次跑的实测值；实测高于它属正常。
-const SMOKE_BASELINE = 1136
+// 冒烟基线不在本文件里写死。
+//
+// 2026-12-03 之前这里和 tests/smoke.mjs 各写一份：一边 1136、一边 1264，实际 1261，
+// 于是这条门槛永远红、永远没人当真修。同一条判据有两个数字来源，必然漂移。
+//
+// 现在唯一真源是 tests/smoke.mjs 的 BASELINE，本文件从它的标准输出里读回来。
+// 读不到就判失败（宁可红，不许猜一个数放行）。
+const SMOKE_BASELINE_SOURCE = 'tests/smoke.mjs 输出的「本次条数 N / 基线 M / 差额 D」行'
 
 const rows = []
 
@@ -39,6 +42,10 @@ async function guard(layer, name, fn) {
     return { ok: false }
   }
 }
+
+// 出处扫描器：与被测包一起放，验收与 preflight 共用同一份判据，不各写一套。
+const attributionMod = await import(join(PKG, 'scripts/verify/verify-no-attribution.mjs'))
+const attributionScan = attributionMod.scan
 
 const schema = await import(join(PKG, 'src/schema/index.js'))
 const storeMod = await import(join(PKG, 'src/services/work-order-store.js'))
@@ -78,7 +85,7 @@ function fixture(overrides) {
     goal: SENTENCE,
     done_when: [
       { criterion: '三个命令都能被 renderHelp 渲染', verifier: 'auto', where: 'node scripts/verify/run-acceptance.mjs', check: '输出含 /dev-hub、/dsh-plugin-team 与 /butler' },
-      { criterion: '冒烟不少于 1136 条且全绿', verifier: 'auto', where: 'node tests/smoke.mjs', check: '合计 >= 1136 且失败 0' },
+      { criterion: '冒烟条数不低于基线且全绿', verifier: 'auto', where: 'node tests/smoke.mjs', check: '合计 >= 基线 且失败 0（基线真源在 tests/smoke.mjs 的 BASELINE）' },
     ],
     not_doing: ['不发布'],
     boundary: [],
@@ -124,7 +131,7 @@ function planOnce() {
 
 // ---------- 交付层 ----------
 
-await guard('交付层', 'node --check 全量通过', () => {
+await guard('交付层', 'node --check 全量通过 + 出处扫描 0 命中', () => {
   const files = walkCode(PKG, [])
   const failed = []
   for (const file of files) {
@@ -135,13 +142,46 @@ await guard('交付层', 'node --check 全量通过', () => {
       failed.push(file.replace(PKG + '/', '') + ' :: ' + text.split('\n').slice(0, 2).join(' '))
     }
   }
+  // 出处扫描并进这一条，不新增验收行：条数是契约的一部分（18/18），
+  // 而这条与语法检查同属「这个包能不能干净地交出去」，合成一条读起来也更像一件事。
+  let attribution
+  try {
+    attribution = attributionScan({ root: PKG })
+  } catch (error) {
+    attribution = { ok: false, verdict: '扫描器抛错', hits: [], files: 0, words: 0, message: error && error.message }
+  }
+  const attrDetail =
+    '出处扫描 ' + attribution.verdict +
+    '（文件 ' + attribution.files + ' / 词条 ' + attribution.words + '）' +
+    (attribution.message ? '，判据：' + attribution.message : '') +
+    (attribution.hits.length
+      ? ' -> ' + attribution.hits.slice(0, 5).map((hit) => hit.file + ':' + hit.line + '[' + hit.word + ']').join(' | ')
+      : '')
+  // 接线审计也并进这一条：它和语法检查同属「这个包交出去会不会是空壳」。
+  // 不加第 19 行 —— 18/18 是契约。
+  let wiring
+  try {
+    const out = execFileSync(process.execPath, [join(PKG, 'scripts', 'verify', 'verify-call-targets.mjs')], {
+      cwd: PKG, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000,
+    })
+    const m = /合计 (\d+) 条：ok (\d+) \/ fail (\d+)/.exec(out)
+    wiring = { ok: m ? Number(m[3]) === 0 : false, total: m ? Number(m[1]) : 0, fail: m ? Number(m[3]) : -1, tail: out.trim().split('\n').slice(-1)[0] }
+  } catch (error) {
+    const out = String((error && error.stdout) || '') + String((error && error.stderr) || '')
+    const m = /合计 (\d+) 条：ok (\d+) \/ fail (\d+)/.exec(out)
+    wiring = { ok: false, total: m ? Number(m[1]) : 0, fail: m ? Number(m[3]) : -1, tail: out.trim().split('\n').filter((l) => l.trim() !== '').slice(-1)[0] || (error && error.message) }
+  }
+  const wiringDetail = wiring.ok
+    ? '接线审计 ' + wiring.total + ' 条全过'
+    : '接线审计红（' + (wiring.total - wiring.fail) + '/' + wiring.total + '）：' + wiring.tail
+
   return {
-    ok: failed.length === 0 && files.length > 0,
-    evidence: 'checked=' + files.length + ' fail=' + failed.length + (failed.length ? ' -> ' + failed.join(' | ') : ''),
+    ok: failed.length === 0 && files.length > 0 && attribution.ok === true && wiring.ok === true,
+    evidence: 'checked=' + files.length + ' fail=' + failed.length + (failed.length ? ' -> ' + failed.join(' | ') : '') + '；' + attrDetail + '；' + wiringDetail,
   }
 })
 
-await guard('交付层', '冒烟不少于 1136 条且全绿', () => {
+await guard('交付层', '冒烟条数不低于基线且全绿', () => {
   let out = ''
   let failureText = ''
   for (let attempt = 1; attempt <= 2; attempt += 1) {
@@ -162,15 +202,35 @@ await guard('交付层', '冒烟不少于 1136 条且全绿', () => {
     }
   }
   const tail = out.trim().split('\n').filter((line) => line.trim() !== '').slice(-2).join(' | ')
+  // 必须先看「未全绿」那一行。
+  //
+  // 事故：smoke 有失败套件时打的是 `合计 N/M —— 未全绿：1 个套件失败`，
+  // 用 `——` 而不是 `/`，原来那条 `/合计 (\d+)/(\d+) 通过/` 匹配不到，
+  // 于是回退到 `all` 里最后一个 `N/N 通过` —— 那是**某一个套件**的数字（比如 16/16）。
+  // 结果：smoke 自己是红的，acceptance 却拿到 16/16 判成通过。
+  // 这就是「两条判据看的不是同一件事」，比任何数字漂移都危险。
+  const notGreen = /合计\s*(\d+)\/(\d+)\s*——\s*未全绿/.exec(out)
+  if (notGreen !== null) {
+    const redLine = out.split('\n').find((line) => line.includes('未全绿')) || tail
+    return { ok: false, evidence: '冒烟未全绿：' + redLine.trim() + '（通过 ' + notGreen[1] + '/' + notGreen[2] + '）' }
+  }
+  // 只在确认全绿之后才认总数行；而且要求它带「通过」二字。
   const totalLine = /合计\s*(\d+)\/(\d+)\s*通过/.exec(out)
-  const all = [...out.matchAll(/(\d+)\/(\d+)\s*通过/g)]
-  const matched = totalLine || (all.length > 0 ? all[all.length - 1] : null)
-  if (!matched) return { ok: false, evidence: '冒烟输出里找不到 N/N 通过：' + tail }
-  const passed = Number(matched[1])
-  const total = Number(matched[2])
+  if (totalLine === null) {
+    return { ok: false, evidence: '冒烟输出里找不到「合计 N/N 通过」总结行（也没有「未全绿」行）：' + tail }
+  }
+  const passed = Number(totalLine[1])
+  const total = Number(totalLine[2])
+  // 不再回退到「最后一个 N/N 通过」——那个数字可能属于任何单个套件。
+  // 基线从 smoke 自己的输出里读，本文件不存第二份数字。
+  const baselineMatch = /基线\s*(\d+)/.exec(out)
+  if (!baselineMatch) {
+    return { ok: false, evidence: '冒烟输出里找不到基线行（判据来源：' + SMOKE_BASELINE_SOURCE + '）：' + tail }
+  }
+  const baseline = Number(baselineMatch[1])
   return {
-    ok: total >= SMOKE_BASELINE && passed === total,
-    evidence: 'passed=' + passed + ' total=' + total + ' baseline=' + SMOKE_BASELINE + ' 尾部：' + tail,
+    ok: total >= baseline && passed === total,
+    evidence: 'passed=' + passed + ' total=' + total + ' baseline=' + baseline + ' 尾部：' + tail,
   }
 })
 
@@ -394,6 +454,19 @@ await guard('行为层', '确认次数不大于 2 次', () => {
   }
 })
 
+// 状态机契约的内容级判据（t35-F3）。
+//
+// 为什么这条必须在验收里、不能只在文档里：状态机被悄悄加一条边不会崩、不会报错、
+// 现有断言全绿（新增边通常只表示「以前拒绝的迁移现在允许了」）。
+// 一旦没人记得跑判据，它就等于不存在。
+//
+// 判据是**内容级**而不是文件级：文件级 sha256 会被注释与格式变动误报，
+// 而假警报比漏报更坏 —— 它训练人忽略红色。
+await guard('行为层', '状态机契约未被悄悄加边（内容级逐边比对基线）', async () => {
+  const mod = await import(join(PKG, 'scripts/verify/check-transitions-diff.mjs'))
+  return mod.checkTransitions(PKG, join(PKG, 'scripts/verify/transitions-baseline.json'))
+})
+
 await guard('行为层', '每条撤销路径都指向存在的命令', () => {
   const paths = Array.isArray(confirmMod.CANCEL_PATHS) ? confirmMod.CANCEL_PATHS : []
   const detail = paths.map((path) => {
@@ -418,7 +491,9 @@ await guard('行为层', '每条撤销路径都指向存在的命令', () => {
  * 找不到 cordis（本机没装 dsh）时脚本退出码 77，按「跳过」记过，不算失败 ——
  * 插件自带的验证不该因为环境里没装宿主就红。
  */
-await guard('行为层', '真 cordis Context 装配（apply 被调用、五条路由、卸载干净）', () => {
+// 标题不写死条数：端点会随功能增加，写死一个数字以后每加一条都要回来改标题，
+// 而标题写错的后果是「报告里的数字与实测对不上」，正是这套验收要防的毛病。
+await guard('行为层', '真 cordis Context 装配（apply 被调用、路由数与 BRIDGE_PATHS 一致、卸载干净）', () => {
   let code = 0
   let out = ''
   try {
@@ -432,7 +507,19 @@ await guard('行为层', '真 cordis Context 装配（apply 被调用、五条�
     out = String((error && error.stdout) || '') + String((error && error.stderr) || '')
   }
   if (code === 77) {
-    return { ok: true, evidence: '跳过：本机找不到 @deepseek-ai/cordis（未装 dsh），真 Context 验证不适用' }
+    // 退出码 77 = 「本机找不到 cordis，验证没跑」。
+    //
+    // 这里曾经 return { ok: true }，于是这条验收在任何没有桌面端的机器上都会
+    // **静默变绿**，汇总行也看不出来。实测代价：本机探测路径写死过期，这条
+    // 最关键的验证长期没跑过，而报告一直显示通过。
+    //
+    // 现在不再折成通过：标成 skip，且 evidence 里写明原因与补救方式。
+    // skip 单独统计，不混进「通过」——"没验"与"验过了"必须能分开看。
+    return {
+      ok: true,
+      skipped: true,
+      evidence: 'SKIP（未验证）：本机找不到 @deepseek-ai/cordis。这条不算通过 —— 真 Context 装配未被验证。修法：确认桌面端已安装，或设 DSH_PROFILE_DIR 指向含 cordis 的 profile。',
+    }
   }
   const summary = /合计 (\d+) 项，通过 (\d+) 项，失败 (\d+) 项/.exec(out)
   const tail = summary ? `合计 ${summary[1]} 项，通过 ${summary[2]} 项，失败 ${summary[3]} 项` : (out.trim().split('\n').slice(-1)[0] || '（无输出）')
@@ -535,16 +622,26 @@ for (const text of OBSERVATIONS) {
 
 console.log('')
 console.log('=== 逐项结果 ===')
+// 三态展示：「跳过」必须单独一栏，不许混进「通过」。
+// 混进去的代价实测过：这条最关键的验证长期没跑，报告一直显示通过。
 for (const layer of ['交付层', '结构层', '可复算层', '行为层']) {
   console.log('[' + layer + ']')
   for (const row of rows.filter((item) => item.layer === layer)) {
-    console.log('  ' + (row.ok ? 'PASS' : 'FAIL') + '  ' + row.name + '  —— ' + row.evidence)
+    const mark = row.ok ? (row.skipped ? 'SKIP' : 'PASS') : 'FAIL'
+    console.log('  ' + mark + '  ' + row.name + '  —— ' + row.evidence)
   }
 }
 
 const failed = rows.filter((row) => !row.ok)
+const skipped = rows.filter((row) => row.ok && row.skipped)
+const realPass = rows.length - failed.length - skipped.length
 console.log('')
-console.log('合计 ' + rows.length + ' 项，通过 ' + (rows.length - failed.length) + ' 项，失败 ' + failed.length + ' 项')
+console.log('合计 ' + rows.length + ' 项，通过 ' + realPass + ' 项，失败 ' + failed.length + ' 项'
+  + (skipped.length > 0 ? '，跳过 ' + skipped.length + ' 项（未验证，不计入通过）' : ''))
+if (skipped.length > 0) {
+  console.log('跳过项（这些没有被验证，不要当成通过）：')
+  for (const row of skipped) console.log('  - ' + row.layer + ' / ' + row.name + '：' + row.evidence)
+}
 if (failed.length > 0) {
   console.log('失败项：')
   for (const row of failed) console.log('  - ' + row.layer + ' / ' + row.name + '：' + row.evidence)

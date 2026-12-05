@@ -1,23 +1,20 @@
 /**
  * /dev-hub 命令本体（一命令一文件）。
- *
  * 只做：参数归一 → 调 router 判定 → 调 hub-service 执行。
  * 不写路由表（在 services/router.js），不拼 shell，不直接读写磁盘。
  * 参数定义见 docs/交接.md §11。
  */
 
 import { CODES, fail } from '../lib/errors.js'
-import { CHAIN_IDS, resolve, routeOf } from '../services/router.js'
+import { ALL_CHAIN_IDS, CHAIN_IDS, OFFICE_CHAIN_IDS, resolve, routeOf } from '../services/router.js'
 import { run } from '../services/hub-service.js'
 
-const CHAIN_SET = new Set(CHAIN_IDS)
+const CHAIN_SET = new Set(ALL_CHAIN_IDS)
 
 /**
  * 把斜杠命令的原话拆成结构参数。
- *
  * 只认两种写法：`--chain=<id>` 与 `--dry-run=<true|false>`。
  * 其余 token 原样拼回 request，不做语法猜测、不做 shell 解析。
- *
  * @param {string} rawInput
  * @returns {{ request: string, chain: string, dryRun: boolean }}
  */
@@ -56,18 +53,21 @@ export async function hubHandler(runtime, input) {
 
   if (request === '') {
     return fail(CODES.CHAIN_UNKNOWN, '没读到要做什么：把你要做的事用一句话说出来。', {
-      supported: [...CHAIN_IDS],
+      supported: [...ALL_CHAIN_IDS],
     })
   }
 
   let route
   if (explicitChain !== '') {
     if (!CHAIN_SET.has(explicitChain)) {
-      return fail(CODES.CHAIN_UNKNOWN, `没有这条链：${explicitChain}`, { supported: [...CHAIN_IDS] })
+      return fail(CODES.CHAIN_UNKNOWN, `没有这条链：${explicitChain}`, { supported: [...ALL_CHAIN_IDS] })
     }
-    if (!runtime.config.chainsEnabled.includes(explicitChain)) {
+    // 办公四条不受 chainsEnabled 管的理由与 resolve() 里那段一样：
+    // 配置项的取值域仍是开发六条，把办公链写进去会被 normalize 当成非法值拒掉。
+    const office = OFFICE_CHAIN_IDS.includes(explicitChain)
+    if (!office && !runtime.config.chainsEnabled.includes(explicitChain)) {
       return fail(CODES.CHAIN_UNKNOWN, `这条链在配置里被关了：${explicitChain}`, {
-        supported: [...runtime.config.chainsEnabled],
+        supported: [...runtime.config.chainsEnabled, ...OFFICE_CHAIN_IDS],
       })
     }
     const found = routeOf(explicitChain)

@@ -1,6 +1,5 @@
 /**
  * 宿主桥的 HTTP 原语 —— guard / JSON 读写 / 来源校验。
- *
  * 逐条照 `dsh-free-search/lib/index.js` 的同名实现（1265–1345、1605），
  * 语义与字符串一字不改，理由见 `docs/交接.md` §10：
  *   1. 先来源再方法 —— 顺序反过来，外部来源能用 405 探测端点存在；
@@ -16,7 +15,6 @@ export const BRIDGE_TRUST = Object.freeze({ hosts: Object.freeze([]), publicHost
 
 /**
  * `new URL("http://" + authority)`；畸形 authority 返回 null。
- *
  * @param {string} authority
  * @returns {URL | null}
  */
@@ -49,7 +47,6 @@ export function isLoopbackHostname(hostname) {
 
 /**
  * 与宿主 isTrustedAuthority 同规则：无端口条目匹配任意端口，带端口条目精确匹配。
- *
  * @param {URL} hostUrl
  * @param {string} entry
  * @returns {boolean}
@@ -62,7 +59,6 @@ function matchesTrustedAuthority(hostUrl, entry) {
 
 /**
  * 桥的来源围栏（六道闸，契约 §2.2）。
- *
  * @param {object} request node:http IncomingMessage
  * @param {{ hosts: string[], publicHost: string }} [trust]
  * @returns {boolean}
@@ -108,19 +104,6 @@ export function writeJson(res, status, body) {
 
 /**
  * 读请求体并解析 JSON。
- *
- * 返回 `{ ok:true, value }` 或 `{ ok:false, code:'bridge-bad-request', message }`。
- * 「超 64 KiB」与「解析失败」共用同一条 400 文案（契约 §2.3）——两者对调用方没有区别：
- * 都没得到一个可用的 JSON body。
- *
- * **0 字节是合法的空 body，不是坏 JSON**：此时返回 `{ ok:true, value: undefined }`，
- * 由调用方决定「没有 body」是什么意思。`readObjectBody` 把它当 `{}`（契约 §1.3
- * 「`{}`（或省略）」），这正是 `fetch(url, { method:'POST' })` 不带 body 的情形。
- * 空串 `''` 走的也是这里（0 个 chunk），所以「省略」与「空串」语义一致。
- *
- * 只放行**空**：`'{'` 这类坏 JSON 仍然抛进 catch 返回 400，`null` / `[]` / `"x"`
- * 这类合法但非对象的 JSON 由 `readObjectBody` 另判 400。别在这里放宽这些边界。
- *
  * @param {object} req
  * @returns {Promise<{ ok: true, value: unknown } | { ok: false, code: string, message: string }>}
  */
@@ -146,7 +129,6 @@ export async function readJsonBody(req) {
 
 /**
  * 数据端点的 guard：先来源后方法（契约 §2.1）。
- *
  * @param {object} req
  * @param {object} res
  * @param {{ trust?: { hosts: string[], publicHost: string } }} [options]
@@ -166,9 +148,7 @@ export function guard(req, res, options = {}) {
 
 /**
  * `/events` 的 guard：同一套来源校验，方法白名单换成 GET / HEAD（契约 §2.4）。
- *
  * 只返回布尔值，不写 JSON —— SSE 端点自己写 405 空响应（照 client-hmr:141）。
- *
  * @param {object} req
  * @param {{ trust?: { hosts: string[], publicHost: string } }} [options]
  * @returns {boolean}

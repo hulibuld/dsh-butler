@@ -1,17 +1,7 @@
 /**
  * 错误码表与结构化错误构造 —— 单包唯一真源。
- *
- * 合并说明（t35）：原 plugins/dev-hub 与 plugins/dsh-plugin-team 各有一张码表，
- * 合并时取并集，一个码只有一个字符串。两条语义变化：
  *   1. `E_CHAIN_NOT_INSTALLED` 不再表示「另一个插件没装」——单包之后不存在这个状态。
- *      它只保留一种内部装配失败：`pluginTeam` 服务没注册上（属 bug，不是用户可修的状态）。
  *   2. 新增 `E_SUBACTION_NOT_IMPLEMENTED`，用来表达「这条子动作本版还没做」。
- *      原来靠 `E_CHAIN_NOT_INSTALLED` 承载的那种「跑不通但你能修」的场景，统一改到它名下。
- *
- * 规则：
- *   - 正常分支不抛异常，返回 { ok:false, code, message, ...extra }
- *   - throw 只用于装配期失败与编程错误
- *   - 给模型看的错误不带 stack，带下一步
  */
 
 export const CODES = Object.freeze({
@@ -98,7 +88,6 @@ export function guidanceFor(code) {
 
 /**
  * 构造一个结构化失败结果。
- *
  * @param {string} code   取值见 CODES
  * @param {string} message 一句人话
  * @param {Record<string, unknown>} [extra] 结构化上下文（nextStep / supported / fields …）
@@ -110,7 +99,6 @@ export function fail(code, message, extra = {}) {
 
 /**
  * 装配期失败或断言失败专用。宿主捕获后应视为 bug，不是用户输入问题。
- *
  * @param {string} message
  * @returns {Error}
  */

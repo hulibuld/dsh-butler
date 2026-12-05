@@ -1,17 +1,9 @@
 /**
  * 首次使用说明文件 —— 计划书 §九。
- *
- * 为什么要有它：界面上的小组件、封板键、占满窗口这些能力，装完插件的人不会自己去翻
- * README。第一次装配成功时在桌面放一份说明，是唯一「真被看见」的办法。
- *
- * 四条规则（计划书 §九 原文）：
  *   1. 首次 `apply` 成功时写 `~/Desktop/DSH-Butler-使用方式.md`
  *   2. 用 state.json 的 `firstRunDone` 标记；用户删了文件**不再自动重建**
  *   3. 重建走 `/butler doctor --rewrite-guide`
  *   4. 写完顺手 `open -R` 一次；写失败只 warn，不抛、不阻断装配
- *
- * 全部副作用可注入（desktopDir / open / now），所以能在临时目录里验，
- * 不会往测试机的桌面扔文件。
  */
 
 import { spawn } from 'node:child_process'
@@ -33,12 +25,6 @@ export const FIRST_RUN_KEY = 'firstRunDone'
 
 /**
  * 状态文件路径：落在 work_orders 的**同级**。
- *
- * 默认 workOrderRoot 是 `$DSH_HOME/butler/work_orders`，所以状态文件正好是
- * `$DSH_HOME/butler/state.json`（计划书写的那个位置）。用户配了自定义
- * workOrderRoot 时跟着它走 —— 比「硬找 $DSH_HOME」可靠，因为桌面端进程
- * 本来就不一定继承这个环境变量。
- *
  * @param {string} workOrderRoot
  * @returns {string}
  */
@@ -48,7 +34,6 @@ export function guideStatePath(workOrderRoot) {
 
 /**
  * 读状态文件。读不到、坏 JSON、不是对象，一律当成空状态 —— 不抛。
- *
  * @param {string} statePath
  * @returns {{ state: object, existed: boolean, corrupted: boolean }}
  */
@@ -67,7 +52,6 @@ export function readGuideState(statePath) {
 
 /**
  * 写状态文件（读-改-写，不覆盖别人的键）。
- *
  * @param {string} statePath
  * @param {object} patch
  * @returns {{ ok: true } | { ok: false, message: string }}
@@ -86,9 +70,7 @@ export function writeGuideState(statePath, patch) {
 
 /**
  * 说明正文。
- *
  * 只写**真的能用的**与**已知不能用的**，不写没发生过的事。
- *
  * @param {{ version?: string }} [meta]
  * @returns {string}
  */
@@ -288,7 +270,6 @@ window.__DSH_BUTLER__.addWidget('hello')
 
 /**
  * 写完把 Finder 打开到该文件。失败无声（这只是「顺手」那一步）。
- *
  * @param {string} file
  * @returns {void}
  */
@@ -305,16 +286,7 @@ function revealInFinder(file) {
 
 /**
  * 首次使用文件的总入口。
- *
  * @param {{
- *   workOrderRoot: string,
- *   desktopDir?: string,
- *   logger?: { warn: Function, info?: Function },
- *   open?: (file: string) => void,
- *   now?: () => number,
- *   force?: boolean,
- *   version?: string,
- * }} options
  * @returns {{ ok: boolean, action: 'wrote' | 'skipped' | 'failed', file: string, statePath: string, reason?: string, message?: string }}
  */
 export function ensureGuide(options) {
@@ -374,7 +346,6 @@ export function ensureGuide(options) {
 
 /**
  * `/butler doctor` 用：读状态，可选重写。
- *
  * @param {{ workOrderRoot: string, desktopDir?: string, logger?: object, rewrite?: boolean, open?: Function, now?: Function }} options
  * @returns {{ ok: boolean, file: string, statePath: string, exists: boolean, firstRunDone: boolean, guideVersion?: number, action?: string, message?: string }}
  */

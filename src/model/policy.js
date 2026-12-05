@@ -1,15 +1,4 @@
-/**
- * 模型策略表（P1–P8）—— 纯函数，不碰宿主。
- *
- * 五个判据全部可观测（docs/交接.md §15）：
- *   T 任务类型（六条链之一）
- *   S 写面大小（write_scope 条数：≤3 小 / 4–15 中 / >15 大）
- *   R 是否审查（任务图里 review 节点数）
- *   F 同类失败历史（最小任务记忆里的 failed 计数）
- *   C 成本余量（butler.model.costCeilingUsdPerOrder − 本次已用预估）
- *
- * 复核口径：拿 inputs 能反推出唯一 rule；对不上就是实现漂移。
- */
+/** 模型策略表（P1–P8）—— 纯函数，不碰宿主。 */
 
 export const POLICY_RULES = Object.freeze(['P1', 'P2', 'P3', 'P4', 'P5', 'P6', 'P7', 'P8'])
 
@@ -21,7 +10,6 @@ const INHERITED = 'inherited'
 
 /**
  * 写面大小：write_scope 条数 ≤3 小、4–15 中、>15 大。
- *
  * @param {unknown} writeScope
  * @returns {'小'|'中'|'大'}
  */
@@ -34,7 +22,6 @@ export function sizeOf(writeScope) {
 
 /**
  * 按策略表选一行。
- *
  * @param {{ taskType?: string, size?: string, writeScope?: string[], reviewCount?: number, failureCount?: number, costRemainingUsd?: number }} [inputs]
  * @returns {{ rule: string, preset: string, provider: string, model: string, effort: string, ceilingUsd: number, requiresConfirmation: boolean }}
  */
@@ -61,9 +48,7 @@ function row(rule, effort, ceilingUsd, requiresConfirmation) {
   return { rule, preset: INHERITED, provider: INHERITED, model: INHERITED, effort, ceilingUsd, requiresConfirmation }
 }
 
-/**
- * 策略表的可读描述（给文档/面板用，不参与选择）。
- */
+/** 策略表的可读描述（给文档/面板用，不参与选择）。 */
 export function describePolicy() {
   return [
     { rule: 'P1', when: 'constraint 且写面小且不审查', effort: INHERITED, ceilingUsd: 0.2 },

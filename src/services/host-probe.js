@@ -1,10 +1,8 @@
 /**
  * 宿主能力探测（任务书 §十 / docs/交接.md §11）。
- *
  * 两件事分开：
  *   1. AgentTeams 是否可派活 —— 每次派活前都要重探，不是启动时探一次。
  *   2. 宿主注册面（commands / tools / effect / on / set）—— 装配期探一次，结果写 DECISIONS.md。
- *
  * 探测只读：不建团队、不改任何状态、不缓存「不可用」。
  */
 
@@ -16,7 +14,6 @@ export const AGENT_TEAMS_METHODS = Object.freeze(['createTask', 'updateTask', 'l
 
 /**
  * 派活前重探 AgentTeams。
- *
  * @param {object} host
  * @returns {{ ok: true, methods: string[] } | { ok: false, code: string, message: string, missing?: string[], nextStep?: object }}
  */
@@ -41,7 +38,6 @@ export function probeAgentTeams(host) {
 
 /**
  * 装配期探测宿主注册面，结果用于写 DECISIONS.md。
- *
  * @param {object} host
  * @returns {{ ok: boolean, report: object, code?: string, message?: string, missing?: string[] }}
  */

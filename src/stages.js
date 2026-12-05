@@ -1,6 +1,5 @@
 /**
  * 阶段产物落盘表（captain 约束 3 / t1 borrow：阶段之间靠文件交接，不靠会话）。
- *
  * 四审的清单正文在 docs/审查清单.md（由 t9 写），本文件只放**引用路径常量**，
  * 不在代码里复制审查条目——复制就会漂移。
  */
@@ -23,7 +22,6 @@ export const REPAIR_LOG_PATH = 'docs/修复记录.md'
 
 /**
  * 全部阶段产物。新增阶段必须同时补这里与审查清单。
- *
  * @type {ReadonlyArray<StageArtifact>}
  */
 export const STAGE_ARTIFACTS = Object.freeze([
@@ -45,7 +43,6 @@ export const REVIEW_STAGES = Object.freeze(['T6', 'T7', 'T8'])
 
 /**
  * 校验阶段表自身是否自洽：stage 唯一、字段齐全、路径不含绝对路径。
- *
  * @param {ReadonlyArray<StageArtifact>} [artifacts]
  * @returns {{ ok: true, count: number } | { ok: false, code: string, message: string, fields: Array<{path: string, problem: string}> }}
  */
@@ -72,7 +69,6 @@ export function validateStageArtifacts(artifacts = STAGE_ARTIFACTS) {
 
 /**
  * 取某阶段的产物；不存在返回 undefined。
- *
  * @param {string} stage
  * @returns {StageArtifact | undefined}
  */
@@ -82,7 +78,6 @@ export function artifactFor(stage) {
 
 /**
  * 渲染成一段可贴进帮助文本的表。
- *
  * @returns {string}
  */
 export function renderStageTable() {

@@ -547,10 +547,16 @@ check('没有任务时画静息态（低亮度空柱 + 一句说明），不是�
 check('静息态柱高 ≥6px（3px 在 2 倍屏上等于没画：实测与背景亮度差 <5 级）',
   Number(restingBarHeight) >= 6,
   'RESTING_BAR_HEIGHT=' + String(restingBarHeight) + 'px')
-check('静息态亮度 ≥.35 且有底线（只有高度不够，还得有形）',
-  /\.dbutler-strip\[data-resting="true"\] \.dbutler-lamp-bar\{background:var\(--dsh-text-muted\);opacity:\.(3[5-9]|[4-9]\d)/.test(SOURCE)
-  && /\.dbutler-strip\[data-resting="true"\] \.dbutler-lamp\{[\s\S]{0,120}border-bottom:1px solid var\(--dsh-line\)/.test(SOURCE),
-  '低亮度不等于看不见：柱子要有高度、有不透明度和一条底线')
+check('静息态亮度 ≥.35（只有高度不够，还得有形）',
+  /\.dbutler-strip\[data-resting="true"\] \.dbutler-lamp-bar\{background:var\(--dsh-text-muted\);opacity:\.(3[5-9]|[4-9]\d)/.test(SOURCE),
+  '低亮度不等于看不见：柱子要有高度和不透明度')
+// 原先这里还断言「有一條 bottom 底线」，那条底线满宽贯穿整条细条，
+// 真机上就是用户说的「贴着边，且有一条明显的线」。设计改了，断言跟着改：
+// 现在要求静息态居中，且不再给整条画贯穿底线。
+check('静息态居中，不再给整条画贯穿底线',
+  /\.dbutler-strip\[data-resting="true"\]\{flex-direction:column;align-items:center/.test(SOURCE)
+  && !/\.dbutler-strip\[data-resting="true"\][^{]*\{[^}]*border-(top|bottom):/.test(SOURCE),
+  '静息态内容居中；贯穿底线上屏是一条贴着边的长线')
 check('还没拿到速率时也画静息态（细条不会先空一下再冒出来）',
   /if \(rateState\.phase !== 'ready'\) \{\s*drawResting\('正在看有没有任务在跑…'\)/.test(CODE_ONLY))
 check('静息态每次重画先清掉标记（切回任务态不残留）',
@@ -571,8 +577,6 @@ check('灯柱开关只看 state.lampbar：关掉时整条不出现（不是「�
 check('layoutAll 里先量输入区再摆灯柱（顺序反了就用的是上一帧的旧矩形）',
   /const composer = measureComposer\(overlay\.getBoundingClientRect\(\)\)[\s\S]{0,400}placeLampStrip\(composer\)/.test(CODE_ONLY),
   '宿主重排时跟着重排靠的就是这条链')
-
-
 
 // ── 8.6 骨架实测信标：一条能分开「没建」与「建了看不见」 ─────────────────
 //

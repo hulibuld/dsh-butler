@@ -15,8 +15,9 @@
  *   - cordis 按候选路径探测（它不装进 profile 的 node_modules，而在 dsh 安装目录里）；
  *   - 断言照真宿主行为写：缺必需服务要抛**结构化错误**，而不是抛 Proxy 的 inject 错。
  */
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
+import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -45,6 +46,34 @@ async function guard(name, fn) {
  *
  * @returns {string | null} 可直接 import 的 cordis 入口文件绝对路径
  */
+/**
+ * 列出 /Applications 下所有 .app 目录，名字带 DeepSeek 的排前面。
+ *
+ * 不写死应用名：改过名的、装了新旧两版的、放在别处的都能找到。
+ *
+ * @returns {string[]}
+ */
+function listAppBundles() {
+  const roots = ['/Applications', join(homedir(), 'Applications')]
+  const named = []
+  const rest = []
+  for (const root of roots) {
+    let entries
+    try {
+      entries = readdirSync(root)
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      if (!entry.endsWith('.app')) continue
+      const full = join(root, entry)
+      if (/deepseek/i.test(entry)) named.push(full)
+      else rest.push(full)
+    }
+  }
+  return [...named, ...rest]
+}
+
 function findCordis() {
   const candidates = []
   try {
@@ -56,7 +85,14 @@ function findCordis() {
   if (process.env.DSH_PROFILE_DIR) {
     candidates.push(join(process.env.DSH_PROFILE_DIR, 'node_modules', '@deepseek-ai', 'cordis'))
   }
-  candidates.push(join('/Applications/DeepSeek.app/Contents/Resources/app.asar.unpacked/dsh/node_modules/@deepseek-ai/cordis'))
+  // 安装目录的路径曾经写死成「DeepSeek + app.asar.unpacked」，两处都过期了：
+  // 应用现在叫 DeepSeek.app，且 dsh 在 Contents/Resources/app/dsh 下而不是 asar 里。
+  // 写死一条路径的结果是这个最关键的验证长期「跳过」——跳过被当成通过，插件装没装上没人知道。
+  // 改成扫 /Applications 下所有 *DeepSeek*.app，再退到 /Applications/*.app 逐个找。
+  for (const appDir of listAppBundles()) {
+    candidates.push(join(appDir, 'Contents', 'Resources', 'app', 'dsh', 'node_modules', '@deepseek-ai', 'cordis'))
+    candidates.push(join(appDir, 'Contents', 'Resources', 'app.asar.unpacked', 'dsh', 'node_modules', '@deepseek-ai', 'cordis'))
+  }
   for (const dir of candidates) {
     const entry = join(dir, 'lib', 'index.js')
     if (existsSync(entry)) return entry
@@ -76,6 +112,9 @@ console.log('')
 
 const { Context } = await import(pathToFileURL(cordisEntry).href)
 const butler = await import(join(PKG, 'src', 'index.js'))
+// 端点声明表从插件里 import，不在这里再抄一份。
+// 断言两侧：BRIDGE_PATHS（声明）与 stateA.routes（运行期实际），必须逐条对上。
+const { BRIDGE_PATHS } = await import(join(PKG, 'src', 'web', 'routes.js'))
 
 /**
  * 造一个「像真宿主」的服务集：dsh / commands / tools / webServer 全部 provide 好。
@@ -128,6 +167,23 @@ async function makeHostServices(app, options = {}) {
 }
 
 /**
+ * 本次验证专用的一次性落盘根。
+ *
+ * 本脚本会真的跑 `apply()`，而 `apply` 会按 `$DSH_HOME` 派生落盘根，并对真实工单做
+ * 时间阈值迁移（实测把 14 张单从 confirmed 推成 abandoned）。验证不许改用户数据，
+ * 所以显式给 `workOrderRoot`，让它不再走 `$DSH_HOME` 派生那条路。
+ *
+ * @returns {string}
+ */
+function makeScratchRoot() {
+  const dir = join(tmpdir(), 'dsh-butler-verify-' + process.pid + '-' + Date.now())
+  mkdirSync(dir, { recursive: true })
+  return dir
+}
+
+const SCRATCH_ROOT = makeScratchRoot()
+
+/**
  * 在真 Context 上装本插件，返回 apply 的结果。
  *
  * @param {object} app 真 cordis Context
@@ -139,7 +195,8 @@ async function mount(app, sink) {
     inject: butler.inject,
     apply(ctx, config) {
       try {
-        sink({ ok: true, disposer: butler.apply(ctx, config ?? {}) })
+        // 落盘根钉在临时目录：验证不碰真实工单（见 makeScratchRoot）。
+        sink({ ok: true, disposer: butler.apply(ctx, { ...(config ?? {}), workOrderRoot: SCRATCH_ROOT }) })
       } catch (error) {
         sink({ ok: false, error })
       }
@@ -195,27 +252,20 @@ await guard('真 Context：pluginTeam 服务真的挂上了', async () => {
   return { ok: Boolean(service), evidence: `ctx.get('pluginTeam') = ${service ? 'object' : 'undefined'}` }
 })
 
-await guard('真 Context：客户端桥十三条路由注册成功（十条 exact + advance + beacon + session）', async () => {
-  const expected = [
-    'exact:/api/dsh-butler/board',
-    'exact:/api/dsh-butler/dashboard',
-    'exact:/api/dsh-butler/policy',
-    'exact:/api/dsh-butler/audit',
-    'exact:/api/dsh-butler/rate',
-    'exact:/api/dsh-butler/settings',
-    'exact:/api/dsh-butler/presets',
-    'exact:/api/dsh-butler/events',
-    // 语音两条是后加的读口，跟着 createBridgeRoutes 的返回顺序排在 events 之后
-    // （数组里最后两条）；下一条 advance 才是挂在数组外面的写口。
-    'exact:/api/dsh-butler/speech',
-    'exact:/api/dsh-butler/speech-capabilities',
-    // 第 3 批加的看板写口：不进 createBridgeRoutes 那十条，但在 webServer 上同样注册。
-    'exact:/api/dsh-butler/advance',
-    // 第 9 批 A 加的客户端自证信标：同样挂在数组外面，所以排在最后一条。
-    'exact:/api/dsh-butler/beacon',
-    // t8 加的会话写口（/session）：同样挂在数组外面，排在 beacon 之后。
-    'exact:/api/dsh-butler/session',
-  ]
+await guard('真 Context：客户端桥二十二条路由注册成功（二十一条 exact + 一条 prefix）', async () => {
+  // 期望名单**从 BRIDGE_PATHS 派生**，不在这里手写第二份。
+  //
+  // 为什么改：这份名单原先是逐条手写的，每次加端点都要有人记得回来补一行。
+  // 忘补 → 这条断言红，但红的原因看起来像"端点没注册"，实际是"名单没更新"，
+  // 两种完全不同的故障给同一个信号。手写的名单就是第二套真源。
+  //
+  // 派生之后断言反而更强：BRIDGE_PATHS 是**声明**，stateA.routes 是**运行期实际**。
+  // 「声明了的都真注册了」+「注册了的都在声明里」两侧都照，
+  // 而且新端点只要进了 BRIDGE_PATHS 就自动进入比对，不可能漏。
+  const expected = Object.values(BRIDGE_PATHS).map((path) => `exact:${path}`)
+  // 入站是 prefix 挂法（三家平台共用一条 handler，平台名是尾段参数），
+  // 所以它不从 BRIDGE_PATHS 的某个值直接派生，而是由 im 那条拼出来。
+  expected.push(`prefix:${BRIDGE_PATHS.im}/inbound`)
   const actual = [...stateA.routes.keys()]
   // 等长比对，不是「包含」：少一条要红，多挂一条也要红。
   const missing = expected.filter((key) => !actual.includes(key))

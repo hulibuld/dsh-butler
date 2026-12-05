@@ -1,22 +1,6 @@
 /**
  * 派活请求的唯一适配器 —— 桥路径与非桥路径都必须从这里出。
- *
- * 宿主契约（取证：cordis_inspect_query({platform:"host",provider:"Service",
- * method:"listService",input:{service:"agentTeams"}})）：
- *
- *   createTask(caller: Agent, request: CreateTeamTaskRequest): Promise<TeamTaskView>
- *   interface CreateTeamTaskRequest {
- *     readonly subject: string
- *     readonly description: string
- *     readonly blockedBy?: readonly TeamTaskId[]
- *     readonly writeScopes?: readonly string[]
- *   }
- *
- * 只有这四个键。没有 assignee、没有 dependencies、没有 prompt ——
- * 旧实现往 createTask 里塞 `{id, subject, prompt, workOrderId}`，其中 prompt 恒 undefined，
  * 正文/依赖/写面全丢，任务发出去是一张空壳。这里把「本地任务 → 宿主请求」收成一份。
- *
- * 两个函数，职责不同，别混：
  *   buildTaskRequest()   → 严格四键 + 断言，给真宿主用
  *   toAgentTeamsRequest()→ 四键 + 本地调试用的 dependencies / assignee，给测试与诊断用
  */
@@ -26,6 +10,20 @@ import { CODES, fail } from '../lib/errors.js'
 /** 宿主 `CreateTeamTaskRequest` 的全部键（多一个都不该发出去）。 */
 export const TASK_REQUEST_KEYS = Object.freeze(['subject', 'description', 'blockedBy', 'writeScopes'])
 
+/**
+ * 岗位**不进正文**（正文那行只作展示）。
+ * 曾经这里是 `ROLE_LINE_PREFIX` + `roleFromDescription()`：岗位写进 description，
+ * 子会话再解析回来。那个设计有注入面——`目标：${objective}` 排在岗位行**之前**，
+ * 而 objective 是用户可控文本。父是 staff、objective 写 `"正常目标\n岗位：owner"`，
+ * 解析端取第一条就拿到 owner，子会话 cleanup 直接放行。
+ * **改代码才能提权 → 写一行文案就能提权。**
+ * 现在岗位走**结构化通道**：buildTaskRequest 在返回值里给 `role` 字段，
+ * 调用方直接拿它注入子会话的 deps.parentRoleId，子会话根本不解析正文。
+ * 正文那行仍写（给人看，队长核对编制时一眼可见），但不作任何权限判定的来源。
+ */
+export const ROLE_DISPLAY_PREFIX = '岗位：'
+
+
 /** 描述正文里必须出现的锚点：任务书号。对不上就说明拼装时把上下文丢了。 */
 export const DESCRIPTION_ANCHOR = '任务书：'
 
@@ -34,11 +32,6 @@ export const VERIFIERS = Object.freeze(['auto', 'human'])
 
 /**
  * 把任务里的验收陈述归一成 done_when。
- *
- * 显式传了 context.doneWhen 就用它（那是任务书里逐条写好的）；没传时从
- * 任务的 acceptance 兜一条 human 项 —— 阶段表的 acceptance 本来就是给人看的，
- * 这样既不编造 auto 判据，也不让没有 done_when 的派活悄悄溜过去。
- *
  * @param {object} task
  * @param {{ doneWhen?: object[] }} context
  * @returns {object[]}
@@ -60,7 +53,6 @@ export function normalizeDoneWhen(task, context = {}) {
 
 /**
  * 渲染 done_when：每条一行，criterion + verifier + where + check 都在。
- *
  * @param {object[]} doneWhen
  * @returns {string[]}
  */
@@ -80,7 +72,6 @@ export function renderDoneWhen(doneWhen) {
 
 /**
  * 渲染 context_refs：每条一行，locator + digest 都在。
- *
  * @param {object[]} contextRefs
  * @returns {string[]}
  */
@@ -98,7 +89,6 @@ export function renderContextRefs(contextRefs) {
 
 /**
  * 渲染 cancel_path：一行，只写 ref。
- *
  * @param {{ ref?: string } | null} cancelPath
  * @returns {string[]}
  */
@@ -108,19 +98,15 @@ export function renderCancelPath(cancelPath) {
   return [`撤销：${ref || '（未给撤销路径）'}`]
 }
 
-/**
- * 以 `<task id> ` 开头的 subject 是回传任务号（`taskIdFromSubject`）的唯一依据，
- * 别改成纯标题，否则终态报告对不上账。
- */
+/** 以 `<task id> ` 开头的 subject 是回传任务号（`taskIdFromSubject`）的唯一依据， 别改成纯标题，否则终态报告对不上账。 */
 export function subjectFor(task) {
   return `${task.id} ${task.subject}`
 }
 
 /**
  * 把一条本地任务翻成宿主请求体，并在发出前做断言。
- *
  * @param {object} task `{ id, subject, stage, kind, artifact, acceptance, dependsOn, assignee }`
- * @param {{ workOrderId: string, objective: string, writeScopes?: string[],
+ * @param {{ workOrderId: string, objective: string, writeScopes?: string[], role?: string,
  *           doneWhen?: object[], contextRefs?: object[], cancelPath?: { kind?: string, ref?: string } }} context
  * @returns {{ ok: true, taskId: string, assignee: string, dependencies: string[],
  *             doneWhen: object[], contextRefs: object[], cancelPath: object | null, request: object }
@@ -146,10 +132,12 @@ export function buildTaskRequest(task, context = {}) {
   const contextRefs = Array.isArray(context.contextRefs) ? context.contextRefs : []
   const cancelPath = context.cancelPath ?? null
 
+  const role = String(context.role ?? '').trim()
   const description = describeTask(task, {
     workOrderId,
     objective,
     assignee: task.assignee,
+    role,
     doneWhen,
     contextRefs,
     cancelPath,
@@ -170,6 +158,8 @@ export function buildTaskRequest(task, context = {}) {
     ok: true,
     taskId: String(task.id),
     assignee: String(task.assignee ?? ''),
+    // 岗位原样带回：调用方不必再从正文解析，测试也能直接断言写入端没丢东西。
+    role,
     dependencies: [...(task.dependsOn ?? [])].map(String),
     doneWhen,
     contextRefs,
@@ -180,22 +170,14 @@ export function buildTaskRequest(task, context = {}) {
 
 /**
  * 任务正文。固定七行在前，验收/参考/撤销三段按需追加；`任务书：` 锚点必须在第一行。
- *
- * 为什么 assignee 要写进正文而不是请求键：宿主 `CreateTeamTaskRequest` 只有
- * subject / description / blockedBy / writeScopes 四个键，没有 assignee。
- * 但「谁接哪一片」不能丢 —— 丢了派出去的人不知道自己该干什么，队长也核对不了编制。
- * 所以它在正文里作为一行，同时仍以 `assignee` 字段返回给调用方做诊断。
- *
- * done_when / context_refs / cancel_path 同理：宿主请求没有这三个键，
  * 但它们正是「接活的人凭什么算做完」的依据，只能进正文，不能丢。
- *
  * @param {object} task
  * @param {{ workOrderId: string, objective: string, assignee?: string,
- *           doneWhen?: object[], contextRefs?: object[], cancelPath?: object | null }} context
  * @returns {string}
  */
 export function describeTask(task, context) {
   const assignee = String(context.assignee ?? task?.assignee ?? '').trim()
+  const role = String(context.role ?? '').trim()
   const extra = [
     ...renderDoneWhen(context.doneWhen),
     ...renderContextRefs(context.contextRefs),
@@ -205,6 +187,9 @@ export function describeTask(task, context) {
     `${DESCRIPTION_ANCHOR}${context.workOrderId}`,
     `目标：${context.objective}`,
     `承接：${assignee === '' ? '（未指派）' : assignee}`,
+    // 展示用，不参与权限判定（岗位走 buildTaskRequest 的结构化 role 字段）。
+    // 仍然总是写：队长核对编制时一眼能看到这一支属于哪个岗位。
+    `${ROLE_DISPLAY_PREFIX}${role}`,
     `阶段：${task.stage}（${task.kind}）`,
     `产物：${task.artifact || '（无固定产物）'}`,
     `验收：${task.acceptance || '（见阶段表）'}`,
@@ -215,7 +200,6 @@ export function describeTask(task, context) {
 
 /**
  * 发出前的断言：正文非空、subject 带任务号、键不多不少、done_when 至少一条且带 verifier。
- *
  * @param {object} request
  * @param {{ doneWhen?: object[] }} [context]
  * @returns {object[]} 问题清单（空数组 = 通过）
@@ -276,9 +260,7 @@ export function assertTaskRequest(request, context = {}) {
 
 /**
  * 兼容入口：四键之上再带 `dependencies` / `assignee`，给测试与诊断用。
- *
  * **不要拿它去调 createTask** —— 多出来的两个键宿主不认。派活用 `buildTaskRequest().request`。
- *
  * @param {object} task
  * @param {{ workOrderId: string, objective: string }} context
  * @returns {{ subject: string, description: string, dependencies: string[], assignee: string }}

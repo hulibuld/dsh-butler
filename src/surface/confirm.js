@@ -1,9 +1,7 @@
 /**
  * 确认卡 —— 只有三样：一个具体样例 + 三条不做的事 + 一句风险人话。
- *
  * 依据：任务书 §八。只放这三样，是因为「我理解你要的是 X」那种复述校对
  * 是全流程里最难的一次抽象校对，压给最不会校对的人只会退化成点头。
- *
  * 本文件只管结构与校验；话术在 src/prompts/confirm.md ——
  * 文案频改不该发版，换一句话不该动代码。
  */
@@ -20,10 +18,7 @@ export const NOT_DOING_COUNT = 3
 /** 样例只有两种形状：现成东西的指向，或一张示意图。不许现做——现做算一次派活。 */
 export const SAMPLE_KINDS = Object.freeze(['ref', 'mock'])
 
-/**
- * 风险人话：键是 `${external_side_effect}|${reversibility}`。
- * 只答两个问题——别人能不能看到、删不删得掉。不写抽象代价。
- */
+/** 风险人话：键是 `${external_side_effect}|${reversibility}`。 只答两个问题——别人能不能看到、删不删得掉。不写抽象代价。 */
 export const RISK_LINES = Object.freeze({
   'false|reversible': '这条只动你本机的东西，改坏了能退回去。',
   'false|replayable': '这条在本机跑一遍，跑坏了重跑一次就行。',
@@ -70,7 +65,6 @@ function normalizeBool(value) {
 
 /**
  * 把 external_side_effect + reversibility 翻成一句风险人话。
- *
  * @param {boolean|string} externalSideEffect
  * @param {string} reversibility
  * @returns {{ ok: true, line: string } | { ok: false, code: string, message: string, fields?: object[] }}
@@ -97,7 +91,6 @@ export function riskLineOf(externalSideEffect, reversibility) {
 /**
  * 撤销路径必须指向一个真的能点的东西：`/` 开头的命令去 COMMANDS 里查注册，
  * pnpm / npm 放行，其余一律拒。
- *
  * @param {{ kind?: string, ref?: string }} cancelPath
  * @returns {{ ok: true, kind: string, ref: string } | { ok: false, code: string, message: string, fields?: object[], supported?: string[] }}
  */
@@ -211,10 +204,8 @@ function readRiskLine(card, fields) {
 
 /**
  * 撤销路径单独检查，不合格时保留原错误码与 supported 列表。
- *
  * 不能把它折进「确认卡字段不合格」的 E_TASK_CONTRACT_INVALID 里：
  * 「/ 开头但没注册」和「样例没给」是两类问题，前者用户需要知道有哪些命令可用。
- *
  * @param {unknown} cancelPath
  * @returns {object}
  */
@@ -225,9 +216,7 @@ function readCancelPath(cancelPath) {
 
 /**
  * 渲染确认卡。恰好三样；多传一个键就整张拒。
- *
  * 撤销行不是一个「样」，是一个可点动作，所以单独一行、不占 CONFIRM_FIELDS。
- *
  * @param {{ sample?: object, notDoing?: string[], riskLine?: string, externalSideEffect?: boolean|string, reversibility?: string, cancelPath?: object }} card
  * @returns {{ ok: true, text: string, fieldCount: number, cancelPath: object } | { ok: false, code: string, message: string, fields: object[] }}
  */

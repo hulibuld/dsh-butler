@@ -67,6 +67,11 @@ window.__ModuleLoader__.load({
 
     // 审计流：向端点要多少条、卡里最多铺多少条。两者都不大 —— 这是一块便签大小的卡，
     // 不是日志查看器；要更多就点刷新，端点自己也会把上限夹在 200。
+    // 三档的本地常量。**只用来渲染下拉的选项与兜底读值**，不用来判定 ——
+    // 判定在服务端的 gateFor，说明文案在 describeMode。这一份与
+    // src/core/permission.js 的 PERMISSION_MODES 同集合（有断言逐字比对）。
+    const PERMISSION_MODE_FALLBACK = ['full', 'normal', 'readonly']
+
     const AUDIT_LIMIT = 40
     const AUDIT_RENDER_LIMIT = 20
     // 渠道表最多列这么多行：一台机器上可能枚举出几十个模型，全列出来卡片就成了一张长名单。
@@ -147,12 +152,20 @@ window.__ModuleLoader__.load({
     // 「快捷操作」也不是小组件（那四颗按钮已拆，能力搬进设置页的「管家界面」），
     // 灯柱更不是小组件（设置里的开关控制一条常驻细条）。这三种都不是数据卡，
     // 做成可拖动的方块只会占地方。
+    // 小组件类型表。**这张表就是设置页的类型清单**（`Object.keys(WIDGET_TYPES)`），
+    // 所以加一个键等于同时「登记了能加这个组件」与「设置页列出它」。
+    //
+    // channels / kbadmin 是本轮开的位置：它们现在只有登记，没有画法（renderBody 不接，
+    // 落到占位分支如实说「界面还没做」）。开位而不实现，是为了让后面做这两块的
+    // 任务只改自己的渲染函数，不用回来动这张表 —— 这张表是并发冲突点。
     const WIDGET_TYPES = {
       board: { title: '工单看板', icon: 'board', source: 'board', styles: null },
       dashboard: { title: '仪表盘', icon: 'gauge', source: 'dashboard', styles: ['compact', 'detail'] },
       audit: { title: '审计流', icon: 'audit', source: 'audit', styles: ['compact', 'detail'] },
       clock: { title: '时钟', icon: 'clock', source: null, styles: ['digital', 'analog', 'electronic'] },
-      notes: { title: '便签', icon: 'notes', source: null, styles: null }
+      notes: { title: '便签', icon: 'notes', source: null, styles: null },
+      channels: { title: '渠道', icon: 'gauge', source: null, styles: null, pending: true },
+      kbadmin: { title: '知识库', icon: 'policy', source: null, styles: null, pending: true }
     }
 
     // 默认实例的三个 key。loadState 只给这三个恢复几何，其余类型走 `extra` 通道。
@@ -183,7 +196,10 @@ window.__ModuleLoader__.load({
       dashboard: { w: 320, h: 220 },
       audit: { w: 320, h: 190 },
       clock: { w: 240, h: 190 },
-      notes: { w: 260, h: 200 }
+      notes: { w: 260, h: 200 },
+      // 两个预留位与 audit 同档：内容形态还没定，先给一个不挤的格子。
+      channels: { w: 320, h: 190 },
+      kbadmin: { w: 320, h: 190 }
     }
 
     function typeOfSpec(spec) {
@@ -335,14 +351,11 @@ window.__ModuleLoader__.load({
         }
         // 关掉的组件只记 key（不记款式与几何，重新打开时用默认值）。
         //
-        // 自愈：默认三键（board / audit / clock）一律不允许留在 hidden 里。
-        // 为什么：hidden 记的是「用户关掉的组件」，而这套界面的默认四卡就是它的全部内容 ——
-        // 三张默认卡同时被记成「关掉」，界面只剩一条灯柱，等于整个插件没装。
-        // 这种存档不是用户在本版点出来的：老版本把「隐藏 = 关掉整块」写进同一个键，
-        // 跨版本又被原样读回来；真机排查时撞见过（hidden 含默认键，applied 信标照样报
-        // registered:5，界面上一张卡都不建，排查方向被带偏很久）。
-        // 自愈放在读这一侧而不是另写一段迁移：不需要版本号、不新增存储，每次启动清一遍，
-        // 下次 persist() 存盘时脏键自然消失（与「不新增第二套存储」的约束一致）。
+        // 自愈：默认三键（board / audit / clock）一律不许留在 hidden 里 ——
+        // 三张默认卡同时被记成「关掉」时界面只剩灯柱，等于插件没装。
+        // 脏存档来自老版本，跨版本被原样读回。自愈放在读这一侧，不另写迁移：
+        // 不要版本号、不新增存储，下次 persist() 存盘时脏键自然消失。
+        // 完整机理：docs/决定/客户端踩过的坑.md 二
         const hidden = new Set()
         if (Array.isArray(parsed.hidden)) {
           for (const item of parsed.hidden) {
@@ -532,6 +545,16 @@ window.__ModuleLoader__.load({
       '.dbutler-btn[data-armed="true"]{border-color:var(--dsh-danger);color:var(--dsh-danger);}',
       '.dbutler-body{flex:1;padding:10px 12px;overflow:auto;font-size:var(--dsh-font-12,12px);}',
       '.dbutler-muted{color:var(--dsh-text-muted);font-size:var(--dsh-font-11,11px);line-height:1.6;}',
+      // deny 的那张卡：整块降亮度 + 不吃指针事件，原因那一行除外（它要能被选中、被读屏读到）。
+      //
+      // 用 opacity 而不是灰度滤镜：filter 会新建一个合成层，而这一层位于宿主的
+      // overlay 里，跟拖拽/重排叠在一起时会明显掉帧（实测过）。opacity 只走合成。
+      '.dbutler-card[data-disabled="true"]{opacity:.72;}',
+      '.dbutler-card[data-disabled="true"] .dbutler-body{pointer-events:none;}',
+      '.dbutler-card[data-disabled="true"] .dbutler-denied-note{pointer-events:auto;user-select:text;}',
+      '.dbutler-denied-note{padding:6px 8px;border-radius:6px;border:1px solid var(--dsh-border);',
+      'background:var(--dsh-bg-sunken);color:var(--dsh-text-muted);',
+      'font-size:var(--dsh-font-11,11px);line-height:1.6;}',
       '.dbutler-note{margin-top:8px;padding:6px 8px;border-radius:6px;border:1px solid var(--dsh-border);',
       'background:var(--dsh-bg-sunken);color:var(--dsh-text-muted);',
       'font-size:var(--dsh-font-11,11px);line-height:1.6;}',
@@ -665,9 +688,22 @@ window.__ModuleLoader__.load({
       // 「灯柱显示不出来」就是这么来的，不是没画，是画了看不见。
       // 改成「低亮度但有形」的刻度带：柱高 ≥6px、亮度 ≥.35，底下垫一条 1px 底线
       // 把整排柱串成一条刻度带。仍然只有语音/任务真起时的几分之一亮，不会喧宾夺主。
-      '.dbutler-strip[data-resting="true"]{flex-direction:column;align-items:stretch;gap:4px;}',
-      '.dbutler-strip[data-resting="true"] .dbutler-lamp{flex:0 0 14px;align-items:flex-end;',
-      'border-bottom:1px solid var(--dsh-line);padding-bottom:1px;}',
+      // 静息态排版：居中 + 不给整条画底线。
+      //
+      // 早先是 column + align-items:stretch，而整条又是 left:16px/right:16px 的满宽盒子，
+      // 于是「正在看有没有任务在跑…」那句话和一排空柱全挤在左端贴着边；
+      // 同一个规则里还给了 .dbutler-lamp 一条 border-bottom，满宽贯穿 → 用户原话
+      // 「贴着边，不美观，且有一条明显的线」。两处一起改成居中、且只给柱排垫一条短分隔。
+      '.dbutler-strip[data-resting="true"]{flex-direction:column;align-items:center;',
+      'justify-content:flex-end;gap:4px;}',
+      // 这里必须用 0 1 auto 而不是 0 0 14px。
+      //
+      // 第一版修静息态贴边时只改了外层 align-items:center，看起来"居中了"，
+      // 实际居中的是这 14px 宽的盒子本身 —— 盒子在通栏容器里仍然贴最左，
+      // 而 24 根柱需要 24×5 + 23×4 = 212px，多出来的部分被 overflow:hidden 裁掉，
+      // 用户只看到前两根柱子挤在最左边。改对的位置是宽度约束，不是对齐方式。
+      '.dbutler-strip[data-resting="true"] .dbutler-lamp{flex:0 1 auto;align-items:flex-end;',
+      'justify-content:center;padding-bottom:1px;}',
       '.dbutler-strip[data-resting="true"] .dbutler-lamp-bar{background:var(--dsh-text-muted);opacity:.35;}',
       '.dbutler-strip[data-resting="true"] .dbutler-muted{font-size:var(--dsh-font-11,11px);',
       'line-height:1;padding-left:2px;}',
@@ -934,16 +970,49 @@ window.__ModuleLoader__.load({
     // SSE 通道健康度。buildCard 建事件角标时要读它，所以必须早于任何渲染声明。
     // phase: idle（没连过）| live（连着）| down（断了 / 构造失败）
     //
-    // **这张表本来是漏掉的**：updateEventBadge()、connectEvents()、buildCard() 里一共 8 处
-    // 读写它（client.js 的 :2766 / :2796-2797 / :2802-2803 / :2807-2808 / :3063-3064），
-    // 全文件却没有声明行。引用点全在函数体内，所以 node --check 过得去、模块能加载、
-    // apply 也能一路跑到 render —— 直到 buildCard 建第一张看板卡真读 `eventState.phase`
-    // 才抛 ReferenceError。render() 的建卡循环当场断在头一张，后面的审计流、时钟与灯柱
-    // 全都轮不到，真机上就是「五张卡和灯柱一张都不出来」；而 applied 信标在骨架段之前
-    // 就发了，宿主控制台那条 warn 又被 step() 吞掉，于是表现成「注册成功但界面全空」。
-    // 声明放在模块级 let 区，不放进 connectEvents()：updateEventBadge 要在通道还没连上
-    // 时就能读到 'idle'。
+    // 这条声明曾经漏过，后果是「注册成功但界面全空」—— 8 处函数体内读写，
+    // node --check 与 apply 都过得去，直到建第一张卡才抛 ReferenceError。
+    // 不能放进 connectEvents()：updateEventBadge 要在通道未连时就读到 'idle'。
+    // 完整机理：docs/决定/客户端踩过的坑.md 一
     let eventState = { phase: 'idle', error: '' }
+
+    // ── 岗位面投影（服务端下发的那一份）──────────────────────────────────
+    //
+    // 形状与 src/org/surface.js 的 publicSurfaces 逐字对应：
+    //   { roleId, known, render: [{ id, title, kind, state, denyReason }], hiddenCount, note }
+    //
+    // **hide 的面根本不在 render 里** —— 服务端没把这条发下来。所以客户端这一层
+    // 判据不是「把某张卡 display:none」，而是「按 ids 建卡，不在列表里的一张都不建」。
+    // display:none 在 DOM 里还留着节点，控制台一行 querySelectorAll 就翻出来了；
+    // 而这里是物理上没有那个节点。判据在 tests/suite-im-v2.mjs 里：
+    // 断言 root 的子节点里不含该卡的 data-key。
+    //
+    // null 的语义是「还没读到」—— 那时**不裁**（按全建），因为首屏刚挂上来
+    // bootstrap 还没回；裁早了会让用户看到一闪而过的空白，再闪回来。
+    // 读到 known:false（没配岗位）时按"全建"处理：零个面会让界面整块空掉，
+    // 而那种空不是"这个岗位不该看"，是"还没配"，得让用户能点进设置页去配。
+    let surfacePolicy = null
+
+    /** 这个面在服务端的投影里是什么状态（show / deny），不在 render 里就是 null（= hide）。 */
+    function surfaceStateOf(surfaceId) {
+      const policy = surfacePolicy
+      if (!policy || policy.known !== true || !Array.isArray(policy.render)) return 'show'
+      const hit = policy.render.find((item) => item && item.id === surfaceId)
+      return hit && (hit.state === 'deny' || hit.state === 'show') ? hit.state : null
+    }
+
+    /** 这个面该不该建节点。null（hide）→ 不建。 */
+    function surfaceVisible(surfaceId) {
+      return surfaceStateOf(surfaceId) !== null
+    }
+
+    /** deny 时那句话；show 时是空串。 */
+    function surfaceDenyReason(surfaceId) {
+      const policy = surfacePolicy
+      if (!policy || !Array.isArray(policy.render)) return ''
+      const hit = policy.render.find((item) => item && item.id === surfaceId)
+      return hit && hit.state === 'deny' && typeof hit.denyReason === 'string' ? hit.denyReason : ''
+    }
 
     // 各卡的数据状态。phase: idle | loading | ready | error
     // 同一类型被用户加出第二张卡时，它们共享同一份数据（一次拉取，多处显示）——
@@ -958,6 +1027,12 @@ window.__ModuleLoader__.load({
     // 派活默认（渠道 / 模型 / 思考档位）：读的是宿主 settings.json 里那一份，不是 localStorage ——
     // 真正要它的是 launcher 建子会话那一刻，那时代码在宿主进程里。
     const settingsState = { phase: 'idle', error: '', data: null, at: 0 }
+    // 身份自证：服务端说我是谁。**岗位与档片的唯一权威**。
+    //
+    // 这一份与 settingsState 分开存，因为它们答的不是同一件事：settings 是"我偏好什么"，
+    // whoami 是"服务端认为我是谁"。合并之后，一次设置读取失败就会连带把岗位判定打成
+    // 未知，界面上会突然全开或全关。
+    const whoamiState = { phase: 'idle', error: '', data: null, at: 0 }
     // 草稿与已存的那一份分开：逐字段比对才知道「改过没存」。
     let settingsPick = { provider: '', model: '', reasoningEffort: '' }
     let savedPick = { provider: '', model: '', reasoningEffort: '' }
@@ -1220,7 +1295,12 @@ window.__ModuleLoader__.load({
       failed: [['收工', 'closed'], ['取消', 'cancelled']],
       abandoned: [['收工', 'closed'], ['取消', 'cancelled']],
       interrupted: [['接着干', 'running'], ['取消', 'cancelled']],
-      confirmed: [['取消', 'cancelled']],
+      // confirmed 必须能往下走一条。
+      //
+      // 原先这里是 [['取消','cancelled']] —— 用户点完「确认」，卡上就只剩取消，
+      // 而 confirmed 的唯一出边是 dispatched（派活），桥上也确实没有这个入口。
+      // 对用户来说等于「确认之后插件坏了」。ADVANCE_TARGETS 已补 dispatched。
+      confirmed: [['派活', 'dispatched'], ['取消', 'cancelled']],
       dispatched: [['取消', 'cancelled']],
       running: [['取消', 'cancelled']]
     }
@@ -1674,7 +1754,10 @@ window.__ModuleLoader__.load({
     async function refreshPolicy() {
       if (isLoading(policyState)) return
       markLoading(policyState)
-      renderAllOfType('policy')
+      // 这里原先有 renderAllOfType('policy')：空转。
+      // `policy` 不在 WIDGET_TYPES 里，typeOfSpec 永远不返回它，drawn 恒为 0。
+      // 策略结果真正的显示处是下面那行 renderAllOfType('board') —— 工单卡底部
+      // 那行「谁判断 / 谁执行」。留着这个调用只会让人以为有张 policy 卡。
       try {
         const data = await callBridge('policy', policyBody())
         policyState.data = data
@@ -1685,7 +1768,7 @@ window.__ModuleLoader__.load({
         policyState.error = error instanceof Error ? error.message : String(error)
         policyState.phase = 'error'
       }
-      renderAllOfType('policy')
+      // 同上：不发第二次空转。
       // 工单卡底部要显示「谁判断 / 谁执行」；刚拿到或丢掉了策略结果都得跟着刷一次。
       renderAllOfType('board')
       // 设置页的「派活默认」三行读的是同一份 /policy 快照（渠道与模型的唯一真源），
@@ -1734,11 +1817,47 @@ window.__ModuleLoader__.load({
         (effort && textOf(effort.name) ? textOf(effort.name) : pick.reasoningEffort)
     }
 
+    /**
+     * 问服务端「我是谁」，并据此定界面。
+     *
+     * 为什么这件事必须问服务端，而不是读 localStorage：岗位决定了哪些卡建、
+     * 哪些卡禁用、哪些按钮能点。如果这个值存在浏览器里，`localStorage.setItem(
+     * 'dsh.butler.role', 'owner')` 之后刷新一下，界面就会按老板渲染 —— 用户在界面上
+     * 看到的是"我有成本账"，点进去拿到 403。**界面在骗人**这件事，比"看不到"更坏。
+     *
+     * 本版**不把岗位存进 localStorage 任何一个键**。界面上唯一能改档位的地方是
+     * 设置页，而它走 POST /settings 落 settings.json（服务端文件）。
+     * `tests/suite-im-v2.mjs` 里有一条断言直接扫源码：不许出现 role 相关的 localStorage 键。
+     */
+    async function refreshWhoami() {
+      if (isLoading(whoamiState)) return
+      markLoading(whoamiState)
+      try {
+        const data = await callBridge('whoami', {})
+        whoamiState.data = isPlainObject(data) ? data : null
+        whoamiState.error = ''
+        whoamiState.phase = 'ready'
+        // 服务端这一份覆盖 bootstrap 那一份：bootstrap 是首屏那次快照，
+        // 而 whoami 可以在设置改过之后重问。两份同时存在时以"最近一次服务端答复"为准。
+        if (whoamiState.data && isPlainObject(whoamiState.data.surfaces)) {
+          applySurfacePolicy({ surfaces: whoamiState.data.surfaces })
+        }
+      } catch (error) {
+        // 拿不到就**不裁**（surfacePolicy 保持上一份）。这里绝不能默认 owner：
+        // 一次网络抖动就把权限全开，是最不该有的失效方向。
+        whoamiState.error = messageOf(error)
+        whoamiState.phase = 'error'
+      }
+    }
+
     async function refreshSettings() {
       if (isLoading(settingsState)) return
       markLoading(settingsState)
       renderSettings()
       try {
+        // 岗位与档位一起问：两个端点各回一半会让界面出现"档位是 readonly、岗位还不知道"
+        // 的中间态，而那一瞬间画出来的界面是错的（全会或全空）。串行两问、一次落地。
+        await refreshWhoami()
         const data = await callBridge('settings', {})
         const stored = data && isPlainObject(data.settings) && isPlainObject(data.settings.defaultModel)
           ? data.settings.defaultModel
@@ -1797,17 +1916,14 @@ window.__ModuleLoader__.load({
 
     // ── 按「派活默认」开一个会话 ──────────────────────────────────────────
     //
-    // 设置页那句 hint 写的是「之后新建的子会话按这份渠道 / 模型 / 档位派活」，
-    // 这个函数就是那句话的后续动作：把同一份默认真的送进 /session，建一个会话。
+    // 把设置页那份默认真的送进 /session，建一个会话。
     //
-    // 思考档位**原样递**：settingsPick.reasoningEffort 是空串就照带（服务端
-    // src/session/launcher.js 的 EFFORT_TO_HOST 第一条就是 ''，语义等于继承宿主）。
-    // 客户端不把空串换成 inherited / medium —— 页面上那一格写的是「用这个模型的
-    // 默认档」，这里自己补一个档位，面板说的和建出来的会话就成了两套账；
-    // 档位词汇表与换算只许有一份，在 launcher.js 里。
-    //
-    // 失败写进设置页现有的状态位（saveNotice → dispatch-status 那行），不 alert、
-    // 不 throw：开会话是顺带做的事，它失败不该把存默认、重新读设置一起带崩。
+    // 思考档位**原样递**：空串就照带（语义 = 继承宿主）。客户端不许换成
+    // inherited / medium —— 那会让面板说的和建出来的会话变成两套账。
+    // 档位词汇表与换算只许有一份，在 src/session/launcher.js。
+    // 失败写进设置页状态位，不 alert、不 throw：开会话是顺带的事，
+    // 它失败不该把「存默认 + 重新读设置」一起带崩。
+    // 完整说明：docs/决定/客户端踩过的坑.md 三
     let openingSession = false
     async function openButlerSession() {
       // 连点两颗不建两个会话：同一趟只放行一个，第二个直接跳过。
@@ -2348,7 +2464,6 @@ window.__ModuleLoader__.load({
         if (view) view.paint(now)
       }
     }
-
 
     // ── 便签卡 ───────────────────────────────────────────────────────────
     // 所有便签卡共用一份本地存储（同样的 textarea、同样的 300ms 落盘、同样的字数），
@@ -3080,6 +3195,77 @@ window.__ModuleLoader__.load({
       return Boolean(settings && settings.silent === true)
     }
 
+    // ── 权限档位 ─────────────────────────────────────────────────────────
+    //
+    // 三档的文字说明**不在这一层写**：它跟着 `permissionModeLabel` 从服务端下来，
+    // 而那一句的唯一产出点是 src/core/permission.js 的 describeMode —— 它和 gateFor
+    // 在同一层、改行为就得改它。客户端再抄一份的后果是"面板说会问你、实际不问"，
+    // 而用户会照面板那句话去判断风险。
+    //
+    // 与静默同一个生效时机：装配期读一次，改完要重开桌面端。所以保存成功后
+    // 端会回 `appliesAfterRestart`，界面上那句提示也据此写。
+    let modeNotice = null
+
+    function modeNow() {
+      const w = whoamiState.data
+      if (isPlainObject(w) && typeof w.activePermissionMode === 'string') return w.activePermissionMode
+      const settings = settingsState.data && isPlainObject(settingsState.data.settings) ? settingsState.data.settings : null
+      return settings && PERMISSION_MODE_FALLBACK.includes(settings.permissionMode) ? settings.permissionMode : ''
+    }
+
+    /** 服务端下发的档位表；拿不到就退回本地这三个已知值（不是"猜"，是同一份契约的常量）。 */
+    function modeOptions() {
+      const w = whoamiState.data
+      if (isPlainObject(w) && Array.isArray(w.permissionModes) && w.permissionModes.length > 0) return w.permissionModes
+      return PERMISSION_MODE_FALLBACK
+    }
+
+    /** 当前档位的人话说明。服务端给什么就显示什么；没给就明说拿不到，不自己编一句。 */
+    function modeLabelOf(mode) {
+      const w = whoamiState.data
+      if (isPlainObject(w) && typeof w.permissionModeLabel === 'string' && w.activePermissionMode === mode) {
+        return w.permissionModeLabel
+      }
+      const settings = settingsState.data && isPlainObject(settingsState.data.settings) ? settingsState.data.settings : null
+      if (settings && settings.permissionMode === mode && typeof settings.permissionModeLabel === 'string') {
+        return settings.permissionModeLabel
+      }
+      return ''
+    }
+
+    async function savePermissionMode(next) {
+      const wanted = textOf(next)
+      if (wanted === '') return modeNotice
+      try {
+        const data = await callBridge('settings', { permissionMode: wanted })
+        if (!isPlainObject(data) || data.saved !== true) {
+          modeNotice = {
+            ok: false,
+            text: '没存下来：' + (data && textOf(data.message) ? textOf(data.message) : '端没说原因'),
+          }
+        } else {
+          if (isPlainObject(data.settings)) settingsState.data = data
+          settingsState.phase = 'ready'
+          settingsState.error = ''
+          const stored = isPlainObject(data.settings) ? textOf(data.settings.permissionMode) : ''
+          if (stored !== wanted) {
+            modeNotice = { ok: false, text: '没存下来：写进去的值回读出来不一样' }
+          } else if (data.appliesAfterRestart === true) {
+            // 端明确回了"这次装载还按旧档判"：照它给的原话显示，不自己改写。
+            modeNotice = { ok: true, text: textOf(data.note) || '已存下，重开桌面端才生效' }
+          } else {
+            modeNotice = { ok: true, text: '已换成「' + wanted + '」' }
+          }
+          // 存完重问一次是谁：档位没变但 label 会跟着变（比如 host 配置已被改过）。
+          await refreshWhoami()
+        }
+      } catch (error) {
+        modeNotice = { ok: false, text: '没存下来：' + messageOf(error) }
+      }
+      announce(modeNotice.text)
+      return modeNotice
+    }
+
     async function saveSilent(next) {
       const wanted = next === true
       try {
@@ -3189,8 +3375,14 @@ window.__ModuleLoader__.load({
     // ── 卡片骨架：拖拽 / 缩放 / 布局 ─────────────────────────────────────
 
     function attachDrag(card, handle, spec) {
-      handle.addEventListener('mousedown', (event) => {
+      card.addEventListener('mousedown', (event) => {
         if (event.button !== 0) return
+        // 交互元素不参与拖动：按钮、输入框、下拉、链接、可编辑区、以及显式标了
+        // data-no-drag 的地方（帮助文字要能选中、便签要能打字）。grip 本身永远可拖。
+        if (!handle.contains(event.target) && event.target.closest
+          && event.target.closest('button,input,textarea,select,a,[contenteditable="true"],[data-no-drag]')) {
+          return
+        }
         event.preventDefault()
         const startX = event.clientX
         const startY = event.clientY
@@ -3203,19 +3395,40 @@ window.__ModuleLoader__.load({
         const ox0 = base.left
         const oy0 = base.top
         spec.anchor = ''
+        // 拖动期间冻结测量：composer 的几何在整段拖动里不会变，但 layoutCard 每次
+        // 都会重新 querySelector + 逐层 getBoundingClientRect。真机上这就是卡顿的
+        // 主因——每个 mousemove 触发 4~6 次强制同步布局（写完样式又读布局）。
+        // 这里先量一次、拖完再放开；拖动中一律用快照。
+        const frozen = beginMeasureFreeze()
+        let pending = null
+        let raf = 0
+        const flush = () => {
+          raf = 0
+          if (pending === null) return
+          const { x, y } = pending
+          pending = null
+          spec.ox = x
+          spec.oy = y
+          layoutCard(card, spec)
+        }
         const move = (moveEvent) => {
           const dx = moveEvent.clientX - startX
           const dy = moveEvent.clientY - startY
           // 夹到视口内：拖出去一半就再也抓不回来的事不该发生（右/下边也要夹，
           // 老版本只夹了 ox/oy ≥ 0，卡能整块拖出右下角）。
           const viewport = layoutViewport()
-          spec.ox = clamp(ox0 + dx, 0, Math.max(0, viewport.w - spec.w))
-          spec.oy = clamp(oy0 + dy, 0, Math.max(0, viewport.h - spec.h))
-          layoutCard(card, spec)
+          pending = {
+            x: clamp(ox0 + dx, 0, Math.max(0, viewport.w - spec.w)),
+            y: clamp(oy0 + dy, 0, Math.max(0, viewport.h - spec.h))
+          }
+          // 一帧最多画一次：mousemove 的频率可以远高于刷新率，逐个处理等于白算。
+          if (raf === 0) raf = requestAnimationFrame(flush)
         }
         const up = () => {
           document.removeEventListener('mousemove', move)
           document.removeEventListener('mouseup', up)
+          if (raf !== 0) { cancelAnimationFrame(raf); raf = 0; flush() }
+          frozen()
           persist()
         }
         document.addEventListener('mousemove', move)
@@ -3397,12 +3610,32 @@ window.__ModuleLoader__.load({
       const card = node('div', 'dbutler-card')
       card.dataset.key = spec.key
       card.dataset.type = type
+      // 三态里的第二态：deny = **建节点、但禁用**，并在卡上写一句人话原因。
+      //
+      // 为什么 deny 不能也不建：hide 的判据是"这个岗位不该知道有这个东西"，
+      // deny 的判据正好相反 —— "他知道有这个功能，只是不能用"。后者不给他看，
+      // 他会去问人"为什么我这里没有审计流"，而答案是"你有，只是点不动"。
+      // 那句话必须写在界面上，否则等于把一次说明成本转成一次投诉。
+      //
+      // data-disabled 是唯一的机器判据（样式与断言都读它），不是 aria-disabled：
+      // 后者是给读屏用的语义，两者都要有，但不能拿它当"禁没禁"的唯一真相。
+      const denied = surfaceStateOf(type) === 'deny'
+      if (denied) {
+        card.dataset.disabled = 'true'
+        card.setAttribute('aria-disabled', 'true')
+        card.title = surfaceDenyReason(type)
+      }
       // 菜单关闭后把焦点还给卡；tabindex=-1 只接受程序聚焦，不占 Tab 序列。
       card.tabIndex = -1
       if (spec.style) card.dataset.style = spec.style
 
       const body = node('div', 'dbutler-body')
       body.dataset.body = '1'
+      if (denied) {
+        // 原因写在卡体最上面一行（不是 title 提示）：title 要悬停才看得见，
+        // 而"我为什么点不动"是用户第一眼就要的答案。
+        body.appendChild(node('div', 'dbutler-denied-note', surfaceDenyReason(type)))
+      }
       // 时钟与便签卡要当尺寸容器：里面所有尺寸都是 cqmin/cqw，
       // 没有 container-type 的话卡缩小内容不会跟着缩，会溢出。
       if (type === 'clock') body.dataset.chrome = 'clock'
@@ -3424,6 +3657,11 @@ window.__ModuleLoader__.load({
       card.appendChild(grip)
       card.appendChild(handle)
 
+      // 整张卡都能拖，不再只认顶上那条 grip。
+      //
+      // 用户原话「只能点按最上边进行拖动」。grip 只有 10px 高，真机上很难戳中，
+      // 而卡片大部分面积是空白的，拖不动反直觉。改成绑在 card 上、内部排除
+      // 按钮/输入/链接/可编辑区——那些地方要能正常点击与选中文字。
       attachDrag(card, grip, spec)
       attachResize(card, handle, spec)
       card.addEventListener('contextmenu', (event) => { openMenu(event, spec) })
@@ -3448,6 +3686,22 @@ window.__ModuleLoader__.load({
 
     function renderBody(spec) {
       const type = typeOfSpec(spec)
+      // deny 的卡只画那句原因，**不画数据**。
+      //
+      // 两个理由，都不是洁癖：
+      //   1. 画了就会去拉数据。而端点那边是按动作层判的（它认的是岗位，不是这张卡），
+      //      拉回来的可能真是全公司数据 —— 界面上"禁用"只挡了点击，挡不住读取。
+      //   2. 半张卡（原因 + 一串点不动的数字）比整块禁用更让人困惑：
+      //      用户会以为"数据在但按钮坏了"，而真相是"这个岗位连看都不该看"。
+      const deniedGuard = surfaceStateOf(type) === 'deny'
+      if (deniedGuard) {
+        const bodyEl = bodies.get(bodyKeyOf(spec, spec.key))
+        if (bodyEl) {
+          bodyEl.textContent = ''
+          bodyEl.appendChild(node('div', 'dbutler-denied-note', surfaceDenyReason(type)))
+        }
+        return
+      }
       // 一律把 spec 传下去：同一个类型可以开两张卡（第二张存在 state.extra 里），
       // 不传 spec 会退回默认 key、两张卡画到同一格。
       if (type === 'board') { renderBoard(spec); return }
@@ -3456,6 +3710,18 @@ window.__ModuleLoader__.load({
       if (type === 'dashboard') { renderDashboard(spec); return }
       if (type === 'notes') { renderNotesBody(spec); return }
       if (type === 'external') { renderExternal(spec); return }
+      // 预留位：类型登记了但画法还没做。如实写一句，不留空白格。
+      //
+      // 为什么不留空：空白卡在用户眼里是「加载失败」，而真相是「这块还没做」。
+      // 两者要修的东西完全不同，界面上必须能分开。
+      if (WIDGET_TYPES[type] && WIDGET_TYPES[type].pending === true) {
+        const bodyEl = bodies.get(bodyKeyOf(spec, spec.key))
+        if (bodyEl) {
+          bodyEl.textContent = ''
+          bodyEl.appendChild(node('div', 'dbutler-denied-note', '「' + WIDGET_TYPES[type].title + '」这一块界面还没做：位置留好了，功能随后接。'))
+        }
+        return
+      }
     }
 
     // 第三方组件：容器给出去，它自己往里画；一个组件抛错只让这一格留空并写明原因，
@@ -3599,7 +3865,45 @@ window.__ModuleLoader__.load({
     // 取宿主输入区矩形，换算成**相对 overlay** 的坐标。
     // 类名是 CSS Module 哈希前缀 + 语义后缀，只能按后缀匹配。
     // 必须换算：overlay 铺在 _centerCol 上（左边界不是 0），而 placeCard 算的是 overlay 内坐标。
+    /**
+     * 拖动期间冻结几何测量。
+     *
+     * 为什么需要：`layoutCard` 每次都会走 `measureComposer` → `composerRect`，
+     * 那里一次 `querySelector` + 最多 5 次 `getBoundingClientRect`。拖动时每次
+     * mousemove 都跑一遍，而且刚写完 style 就去读布局 —— 浏览器必须先把样式
+     * 结算掉才能回答矩形，这叫强制同步布局，帧时间直接翻几倍。
+     *
+     * 拖动全程 composer 的几何不会变（用户没在拖输入框），所以量一次就够。
+     * 返回的函数用来解冻；解冻时清缓存，下一次测量重新取真值。
+     *
+     * @returns {() => void} 解冻
+     */
+    let measureFrozen = false
+    let measureCache = null
+    // 拖动时每帧还会读 overlay.getBoundingClientRect() 与 clientWidth/clientHeight。
+    // 只用 measureComposer 冻结是不够的 —— 那一处只覆盖了「输入区在哪」，
+    // 这三处覆盖的是「卡片能在多大范围里走」，它们同样是同步 reflow 的来源。
+    // 一起冻：拖动中 overlay 的尺寸与位置不会变。
+    let overlayBoxCache = null
+    function frozenOverlayBox() {
+      if (!measureFrozen || !overlay) return null
+      if (overlayBoxCache === null) overlayBoxCache = overlay.getBoundingClientRect()
+      return overlayBoxCache
+    }
+    function beginMeasureFreeze() {
+      measureFrozen = true
+      measureCache = null
+      overlayBoxCache = null
+      return () => {
+        measureFrozen = false
+        measureCache = null
+        overlayBoxCache = null
+      }
+    }
+
     function measureComposer(box) {
+      // 冻结期（拖动中）复用同一份快照，不再逐帧量 DOM。
+      if (measureFrozen && measureCache) return measureCache
       // 量的是「看得见的输入框」，不是它外面那些容器。踩过两次：
       //   1. `_composerSeat` 是通栏容器（宽 1721px），把两侧空白也算成禁压区；
       //   2. `_composerStack` 在 hero 态把上面那行「探索未至之境」也包进来了
@@ -3609,12 +3913,14 @@ window.__ModuleLoader__.load({
       // 3 倍就停（含底部那排按钮），拿不到才退回旧的两个容器。
       const rect = composerRect()
       if (!rect) return null
-      return {
+      const measured = {
         top: rect.top - box.top,
         bottom: rect.bottom - box.top,
         left: rect.left - box.left,
         right: rect.right - box.left
       }
+      if (measureFrozen) measureCache = measured
+      return measured
     }
 
     function composerRect() {
@@ -3646,6 +3952,12 @@ window.__ModuleLoader__.load({
       // 贴底那条灯柱是常驻的，会盖住贴底的卡。它的高度由 CHROME_FOOTPRINT 占掉：不是改
       // placeCard（它是纯函数、有 22 条断言钉着），而是把可用高度缩小一档再交给它 ——
       // 贴底的卡自然上移到灯柱之上。
+      //
+      // 冻结期用快照：clientWidth/clientHeight 是布局属性，每帧读一次就是一次同步 reflow。
+      const box = frozenOverlayBox()
+      if (box !== null) {
+        return { w: box.width, h: Math.max(MIN_H, box.height - CHROME_FOOTPRINT) }
+      }
       return { w: overlay.clientWidth, h: Math.max(MIN_H, overlay.clientHeight - CHROME_FOOTPRINT) }
     }
 
@@ -3789,7 +4101,9 @@ window.__ModuleLoader__.load({
 
     function layoutCard(card, spec) {
       if (!overlay) return
-      applyCardRect(card, computeCard(layoutViewport(), measureComposer(overlay.getBoundingClientRect()), spec))
+      // overlay 的矩形同样走冻结快照：拖动的每一帧都读它 = 每帧一次同步 reflow。
+      const box = frozenOverlayBox() ?? overlay.getBoundingClientRect()
+      applyCardRect(card, computeCard(layoutViewport(), measureComposer(box), spec))
     }
 
     function injectStyle() {
@@ -3824,7 +4138,20 @@ window.__ModuleLoader__.load({
       for (const spec of state.extra) {
         if (state.hidden.indexOf(spec.key) === -1) out.push(spec)
       }
-      return out
+      // 岗位裁面的第一道闸：hide 的**整张卡不进这个列表**。
+      //
+      // 位置很要紧：这里是"所有要画的东西"的唯一来源 —— render()、layoutAll()、
+      // renderAllOfType()、nextSlot() 的占用面积、设置页的小组件行全都从它取。
+      // 放在渲染里各判一次，就会漏掉 settings 页那一栏（用户在那里看到"审计流"
+      // 一个开关，点开也没有东西，只能判成插件坏了）。
+      //
+      // external（第三方注册的组件）没有对应的面 id：它的去留由注册方自己管，
+      // 这里不裁 —— 给一个不存在的面 id 去判 hide 等于凭空禁掉别人的组件。
+      return out.filter((spec) => {
+        const type = typeOfSpec(spec)
+        if (type === 'external') return true
+        return surfaceVisible(type)
+      })
     }
 
     function findSpec(key) {
@@ -4354,6 +4681,10 @@ window.__ModuleLoader__.load({
       }
       if (root && root.parentNode) root.parentNode.removeChild(root)
       root = null
+      // 槽位里的节点必须单独清：它们是宿主渲染的树，不在我们自己的 root 底下。
+      // 宿主没有「移除 slot entry」的 API（docs/交接.md 实测记录），所以只能清 DOM。
+      // 不清的后果是用户可见的：禁用插件后小组件、鲸鱼、封板键还留在界面上。
+      clearMountedSlots()
       overlay = null
       cards = new Map()
       bodies = new Map()
@@ -4702,12 +5033,55 @@ window.__ModuleLoader__.load({
     //
     // 整条链只跑一次：bootRan 是这一趟的判据，失败也不清它。
     // 首启自检失败该安静下来（只 warn），不能变成每次挂载都重试一遍的隐式轮询。
+    /**
+     * 接住服务端下发的面投影并据此重画界面。
+     *
+     * 三件事，顺序不能换：
+     *   1. 先确认这份投影**可用**（known === true 且 render 是数组）。不可用就整条
+     *      丢掉 —— 拿一份坏数据去裁界面，结果是"什么都没了"，而用户没有任何线索。
+     *   2. 比对：与上一份逐字段相同就**不重画**。bootstrap 只跑一次，但换 session
+     *      或热重载会重跑；每次重画都会把用户拖到一半的卡弹回原位。
+     *   3. 重画。裁面改的是"建不建节点"，只有重建才能生效。
+     *
+     * @param {object} payload /bootstrap 的扁平回包
+     */
+    function applySurfacePolicy(payload) {
+      const surfaces = isPlainObject(payload) ? payload.surfaces : null
+      if (!isPlainObject(surfaces) || surfaces.known !== true || !Array.isArray(surfaces.render)) {
+        // 没配岗位 / 没这个字段：不裁。**不清空已有策略** —— 一份坏的投影不该把
+        // 上一份好的抹掉（那会突然把按钮全放出来）。
+        return false
+      }
+      const next = {
+        roleId: textOf(surfaces.roleId),
+        known: true,
+        render: surfaces.render.map((item) => ({
+          id: textOf(item && item.id),
+          title: textOf(item && item.title),
+          kind: textOf(item && item.kind),
+          state: item && item.state === 'deny' ? 'deny' : 'show',
+          denyReason: textOf(item && item.denyReason),
+        })),
+        hiddenCount: Number.isFinite(surfaces.hiddenCount) ? surfaces.hiddenCount : 0,
+        note: textOf(surfaces.note),
+      }
+      const encoded = JSON.stringify(next)
+      if (surfacePolicy !== null && JSON.stringify(surfacePolicy) === encoded) return false
+      surfacePolicy = next
+      render()
+      return true
+    }
+
     let bootRan = false
     async function bootBootstrap() {
       if (bootRan) return null
       bootRan = true
       try {
         const payload = await callBridgeFlat('bootstrap', 'POST')
+        // 岗位面投影：**在同一个回包里**，不另发一条请求。
+        // 位置在这里而不是 apply 首屏那段：首屏要在 100ms 内出东西，而这条要等一次
+        // HTTP。晚到的策略会重画一次界面（见 applySurfacePolicy 里的说明）。
+        applySurfacePolicy(payload)
         const exists = isPlainObject(payload) && payload.butlerWorkspaceExists === true
         const saved = isPlainObject(payload) ? textOf(payload.butlerSessionId) : ''
         // 目录在、编号也记着：什么都不用做，连设置都不用再读一次。
@@ -5434,6 +5808,32 @@ window.__ModuleLoader__.load({
           // 值从端上读（settingsState 就是 /settings 的整份回包），写走去 saveSilent。
           // hint 里那句「重开桌面端」不是客套 —— silent 在装配期读一次，热改不会生效，
           // 藏掉这句，用户点完开关发现它还在动，只会判这个开关坏了。
+          // 权限档位：这一行以前不存在 —— describeMode 写了没人调、settings.json 里也没有
+          // 这个字段。后果是"用户改了档位不知道它是什么意思"，而且改了也不生效
+          //（真正判定的 gateFor 认的是装配期那份 config.butler.permission.mode）。
+          //
+          // 现在这一行做三件事：显示当前档位、旁边写清那句人话、可改并落 settings.json。
+          // 改完如果端回 appliesAfterRestart，提示原话显示（不自己改写）。
+          row('权限档位', modeLabelOf(modeNow()) || '读不到这一档的说明：先重开桌面端，或看 /whoami 的回包',
+            selectBox('permission-mode', modeNow(),
+              modeOptions().map((mode) => ({
+                value: mode,
+                // 选项文字只有档位 id：三档的说明都很长（一行二十几个字），
+                // 塞进下拉会把宽度撑开、还会被截断成半句 —— 半句话比没有话更误导。
+                // 完整那句放在这一行的 hint 里（见 row 的第二个参数），永远完整可见。
+                text: mode,
+              })),
+              (value) => {
+                modeNotice = null
+                savePermissionMode(value).then(() => force((value) => value + 1))
+              }), 'permission-mode'),
+          modeNotice
+            ? h('div', {
+              key: 'permission-mode-status',
+              className: 'dbw-set-status',
+              'data-tone': modeNotice.ok ? 'ok' : 'warn',
+            }, modeNotice.text)
+            : null,
           row('静默模式', '不再主动巡台、不订阅终态事件、不在后台替你投递；入口、设置页与卡片刷新照旧。改完要重开桌面端才生效',
             toggle(silentNow(), (next) => {
               silentNotice = null
@@ -5928,9 +6328,86 @@ window.__ModuleLoader__.load({
       //
       // 主界面面板挂在这一层里：它跟着小组件卡一起出现、一起消失，
       // 不需要宿主另开一个槽，也就不会在插件卸载后留一块孤立的 DOM。
-      return h('div', { className: 'dbw-layer', 'data-butler-layer': '1', style: { pointerEvents: 'none' } }, [
+      // `data-butler-slot` 是卸载时定位自己节点的首选判据（见 clearMountedSlots）。
+      // 它必须打在**根节点**上：cleanMountedSlots 按这个属性 num 到节点就直接 remove，
+      // 打在子节点上会留下一个空壳容器。
+      return h('div', { className: 'dbw-layer', 'data-butler-layer': '1', 'data-butler-slot': 'shell.overlay', style: { pointerEvents: 'none' } }, [
         h(ButlerHome, { key: 'home' }),
       ])
+    }
+
+    /**
+     * 本插件往哪些 slot 里挂过东西（`spec.name` + 组件根节点的类名）。
+     *
+     * ## 为什么需要这张表
+     *
+     * 宿主给的 slot 注册面**没有移除方法**（`docs/交接.md` 记的实测：`ui-sidebar`
+     * 只有 `entriesOfSlot / inject / register / resolveSlotLabel / subscribe`，
+     * `ui-layout` 只有 `entries / provideRoot / register / subscribe`）。
+     * 也就是说：`slots.register()` 之后，插件侧没有任何 API 能撤回它。
+     *
+     * 后果是真实的用户可见缺陷：**禁用插件后小组件、鲸鱼、封板键仍然显示在界面上。**
+     * 它们留在宿主已渲染的 DOM 里，而 `dispose()` 只删了自己 `appendChild` 的 `root`，
+     * 完全没碰 slot 里的节点（实测：`dispose()` 里对 slot / dbw-layer 的引用为 0）。
+     *
+     * 修法不是在 dispose 里调一个不存在的 unregister，而是**把自己渲染进 slot 的
+     * 根节点全部清掉**。React 会跟着节点一起没（宿主那棵树重渲染时发现容器空了
+     * 就重挂），所以清 DOM 就够了。
+     *
+     * 登记 `spec.name` 是为了知道「去哪个 slot 里找」，登记 `className` 是为了
+     * 只清自己的、不碰宿主或别的插件的东西 —— 这是这张表存在的全部理由。
+     */
+    const mountedSlots = []
+
+    /**
+     * slot id → 组件根节点的类名。**只用于卸载时兜底清 DOM**。
+     *
+     * 为什么需要它：`data-butler-slot` 属性是首选判据（本插件自己打的，最准），
+     * 但老版本渲染出去的节点没有那个属性 —— 热重载时上一版留下的节点就属于这种。
+     * 那时按类名兜底能找到。
+     *
+     * 类名必须与各组件真实用的 `className` 逐字一致，写错了兜底就失效
+     * （但不会误删别人的东西 —— 找不到就只留一行 warn，这是刻意的保守）。
+     */
+    const SLOT_CLASS_OF_ID = {
+      'dsh-butler-overlay': 'dbw-layer',
+      'dsh-butler-whale': 'dbw-whale',
+      'dsh-butler-seal': 'dbw-seal',
+      'dsh-butler-settings': 'dbw-settings',
+      'dsh-butler-entry': 'dbw-entry',
+    }
+
+    /**
+     * 卸载时把自己塞进各 slot 的节点清掉。
+     *
+     * 逐条策略（都包 try：一个槽清不掉不能连累后面的）：
+     *   1. 按 `data-butler-slot="<name>"` 精确找（本插件给根节点打了这个属性）；
+     *   2. 兜底按已知类名找（`.dbw-layer` / `.dbw-whale` / `.dbw-seal` / `.dbw-settings` / `.dbw-entry`）；
+     *   3. 都不中就算了 —— 清不掉比清错好，但会留一行 warn 说明哪个槽没清干净。
+     */
+    function clearMountedSlots() {
+      if (typeof document === 'undefined' || !document) return
+      for (const record of mountedSlots) {
+        try {
+          let removed = 0
+          const marked = document.querySelectorAll('[data-butler-slot="' + record.name + '"]')
+          for (const node of marked) {
+            if (node.parentNode) { node.parentNode.removeChild(node); removed += 1 }
+          }
+          if (removed === 0 && record.className) {
+            const byClass = document.querySelectorAll('.' + record.className)
+            for (const node of byClass) {
+              if (node.parentNode) { node.parentNode.removeChild(node); removed += 1 }
+            }
+          }
+          if (removed === 0) {
+            console.warn('[dsh-butler] 卸载时没能在 slot ' + record.name + ' 里找到自己的节点（可能宿主已重渲染，影响不大）')
+          }
+        } catch (error) {
+          console.warn('[dsh-butler] 清理 slot ' + record.name + ' 出错：' + (error && error.message ? error.message : error))
+        }
+      }
+      mountedSlots.length = 0
     }
 
     // 挂槽：ctx.effect 保证插件卸载时 register 一并撤掉；slot 服务缺失时静默跳过。
@@ -5949,11 +6426,34 @@ window.__ModuleLoader__.load({
         }
       }
       const mount = (spec, Component, note) => {
+        // 给组件的根节点自动打 `data-butler-slot="<slot 名>"`。
+        //
+        // 为什么不逐个组件手写：五个组件、五种根元素（div / svg / button / section），
+        // 手写五处必然有一两处漏，而漏掉的那个恰恰是「禁用后还留在界面上」的那个。
+        // 在这里包一层，所有组件（含以后新加的）自动带上，不需要记得去改。
+        //
+        // 实现：克隆根元素的 props 加一个属性，再把 children 原样传回去。
+        // 不改任何组件内部、不改渲染结果（多一个 data-* 属性不影响样式与行为）。
+        // 组件返回 null / 数组时原样返回 —— 那种情况没有根节点可打标，靠类名兜底。
+        const Tagged = (props) => {
+          const rendered = Component(props)
+          if (!h || rendered === null || rendered === undefined) return rendered
+          if (Array.isArray(rendered)) return rendered
+          if (typeof rendered !== 'object' || !rendered.props) return rendered
+          const nextProps = { ...rendered.props, 'data-butler-slot': spec.name }
+          return h(rendered.type, nextProps)
+        }
+        Tagged.displayName = (Component.displayName || Component.name || 'Butler') + 'Tagged'
+
         const register = () => {
           // register 正常返回才计数：抛出去的那种由 guard 吞掉，不算数。
           let ok = false
-          guard('slot ' + spec.name + ' 注册', () => { slots.register(spec, Component); ok = true })
-          if (ok) registered += 1
+          guard('slot ' + spec.name + ' 注册', () => { slots.register(spec, Tagged); ok = true })
+          if (ok) {
+            registered += 1
+            // 登记下来供 dispose 清 DOM —— 宿主没有移除 slot entry 的 API（见 mountedSlots 注释）。
+            mountedSlots.push({ name: spec.name, className: SLOT_CLASS_OF_ID[spec.id] || '' })
+          }
         }
         if (typeof ctx.effect === 'function' && typeof slots.inject === 'function') {
           guard('slot ' + spec.name + ' 注入', () => ctx.effect(() => slots.inject(spec.name, register), note))

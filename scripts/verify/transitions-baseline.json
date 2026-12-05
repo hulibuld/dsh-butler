@@ -1,0 +1,165 @@
+{
+  "_note": "零改动判据的基线。必须在被审的改动**之前**生成；事后补记不算证据。",
+  "_capturedFrom": "<家目录>/Documents/deepseek-harness/default-workspace/plugins/dsh-butler",
+  "hashes": {
+    "STATE_MACHINE_VERSION": "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+    "TRANSITIONS": "82c446d0017e8c404ad623a0af5155b04ff622776a9364563a740932c28d8b1e",
+    "PROMOTERS": "0efed49e2069a815271e76b87488e57424a3575cca1100100fdaca75a452996e",
+    "STATUSES": "75ff1edb3cd2d6dbd116029d2133312043752686e207272259c32635b30daba1",
+    "TERMINAL_STATUSES": "3c3d62fd65d345379a0a508d72e6dd6d5725b7d4bf1293c3331db928f53e6937",
+    "PROMOTER_IDENTITIES": "54cca0c8da2a1f062bc2c6ecc243cbb0873ce103362214a50b00f5076bede153",
+    "TIME_THRESHOLDS": "8a1f14c2ce792d72ed70f883293eb7d60f4895c7aba1bec34eed1286b38ce8ff"
+  },
+  "tables": {
+    "STATE_MACHINE_VERSION": 1,
+    "TRANSITIONS": {
+      "abandoned": [
+        "closed",
+        "cancelled"
+      ],
+      "cancelled": [],
+      "closed": [],
+      "confirmed": [
+        "dispatched",
+        "cancelled",
+        "abandoned"
+      ],
+      "dispatched": [
+        "running",
+        "expired",
+        "cancelled"
+      ],
+      "draft": [
+        "confirmed",
+        "cancelled",
+        "abandoned"
+      ],
+      "expired": [
+        "closed",
+        "cancelled"
+      ],
+      "failed": [
+        "closed",
+        "cancelled"
+      ],
+      "interrupted": [
+        "running",
+        "cancelled"
+      ],
+      "reported": [
+        "closed",
+        "cancelled"
+      ],
+      "running": [
+        "reported",
+        "failed",
+        "cancelled",
+        "interrupted"
+      ]
+    },
+    "PROMOTERS": {
+      "abandoned->cancelled": [
+        "user"
+      ],
+      "abandoned->closed": [
+        "user",
+        "auto-archive"
+      ],
+      "confirmed->abandoned": [
+        "butler:scan"
+      ],
+      "confirmed->cancelled": [
+        "user"
+      ],
+      "confirmed->dispatched": [
+        "butler"
+      ],
+      "dispatched->cancelled": [
+        "user"
+      ],
+      "dispatched->expired": [
+        "butler:scan"
+      ],
+      "dispatched->running": [
+        "executor"
+      ],
+      "draft->abandoned": [
+        "butler:scan"
+      ],
+      "draft->cancelled": [
+        "user"
+      ],
+      "draft->confirmed": [
+        "user"
+      ],
+      "expired->cancelled": [
+        "user"
+      ],
+      "expired->closed": [
+        "user",
+        "auto-archive"
+      ],
+      "failed->cancelled": [
+        "user"
+      ],
+      "failed->closed": [
+        "user",
+        "auto-archive"
+      ],
+      "interrupted->cancelled": [
+        "user"
+      ],
+      "interrupted->running": [
+        "user"
+      ],
+      "reported->cancelled": [
+        "user"
+      ],
+      "reported->closed": [
+        "user",
+        "auto-archive"
+      ],
+      "running->cancelled": [
+        "user"
+      ],
+      "running->failed": [
+        "executor"
+      ],
+      "running->interrupted": [
+        "butler:scan"
+      ],
+      "running->reported": [
+        "executor"
+      ]
+    },
+    "STATUSES": [
+      "abandoned",
+      "cancelled",
+      "closed",
+      "confirmed",
+      "dispatched",
+      "draft",
+      "expired",
+      "failed",
+      "interrupted",
+      "reported",
+      "running"
+    ],
+    "TERMINAL_STATUSES": [
+      "cancelled",
+      "closed"
+    ],
+    "PROMOTER_IDENTITIES": [
+      "auto-archive",
+      "butler",
+      "butler:scan",
+      "executor",
+      "user"
+    ],
+    "TIME_THRESHOLDS": {
+      "ABANDONED_MS": 259200000,
+      "EXPIRED_CLAIM_MS": 21600000,
+      "INTERRUPTED_STALE_MS": 86400000
+    }
+  }
+}

@@ -93,7 +93,41 @@ async function main() {
   ok('commands 注册了 3 条', registered.commands.length === 3, `实际 ${registered.commands.length}`)
   ok('注册名不带斜杠', registered.commands[0]?.name === 'dev-hub', String(registered.commands[0]?.name))
   ok('tools 注册了 4 个', registered.tools.length === 4, `实际 ${registered.tools.length}`)
-  ok('effects 注册了 1 个', registered.effects === 2, `实际 ${registered.effects}`)
+  // 断言名与判据曾经不一致（名字写 1 个，判的是 === 2）。现在按订阅类型分开数：
+  // 只读广播两条（commands/change、tools/change），加一条拦截点（tools/pre-execute）。
+  // 分开数的理由：以后再加订阅时，这条不该跟着误伤 —— 它守的是「三类都订上了」。
+  const watched = registered.listeners.filter((n) => n === 'commands/change' || n === 'tools/change')
+  const gated = registered.listeners.filter((n) => n === 'tools/pre-execute')
+
+  // 只读广播两条是**无条件**要的：它们只是旁听，不拦任何东西。
+  ok('effects 注册：只读广播两条（commands/change + tools/change）',
+    watched.length === 2,
+    `广播 ${watched.length}（${watched.join(',')}）`)
+
+  // 闸门挂不挂**取决于有没有审查能力**，不是无条件一条。
+  //
+  // 这里原先写 `gated.length === 1`，等于要求「不管有没有 reviewer 都得挂上」——
+  // 而那正是那次事故的形状：本套件的 host 没有配 reviewer，挂上闸门之后
+  // judge() 会把每一次工具调用判成 ask，宿主审批策略是 never 时等于全部拒绝。
+  //
+  // 改成两分支都断言，两个方向都钉住：
+  //   没有 reviewer → 宁可**不挂**（不替用户做判断）
+  //   有 reviewer   → 必须挂上（功能不能被修掉）
+  //
+  // `suite-gate.mjs ⑯` 里有同源的两组断言，这里这条守的是「本套件这个 host 的装配形状」。
+  // 这个文本替身没有网关配置（没有 routing.provider / routing.model），
+  // 所以 apply() 装配出来的 reviewer 一定是 null —— 判据直接按事实写，
+  // 不去猜一个不存在的字段。
+  const hasReviewer = false
+  if (hasReviewer) {
+    ok('effects 注册：配了审查模型 → 闸门必须挂上（tools/pre-execute 一条）',
+      gated.length === 1,
+      `闸门 ${gated.length}（${gated.join(',')}）`)
+  } else {
+    ok('effects 注册：没配审查模型 → 闸门不挂（挂上会把每个工具调用判成 ask）',
+      gated.length === 0,
+      `闸门 ${gated.length}（${gated.join(',')}）—— 若有值说明在无审查能力时仍挂了闸`)
+  }
   ok('工具名正确', registered.tools[0]?.name === 'dev_hub_route', String(registered.tools[0]?.name))
 
   // 2. 帮助文本：六条链各自指到 skill
@@ -481,7 +515,6 @@ async function main() {
       toMs(undefined) === null,
     `${toMs(1794237000000)} / ${toMs('2026-11-09T00:00:00.000Z')} / ${toMs('')}`,
   )
-
 
   // 16. 工作区健康（t7）：三个字段各自取真源；拿不到就整个键不出现，绝不填 0。
   ok(
